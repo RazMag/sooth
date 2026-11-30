@@ -14,6 +14,10 @@
 //! | `GET /api/v1/units/{file}/status` | a paired hub | `UnitStatus` |
 //! | `POST /api/v1/units/{file}/{start,stop,restart}` | a hub with Full access | `UnitStatus` afterwards |
 //! | `GET /api/v1/units/{file}/logs?lines=N` | a paired hub | `[LogLine]` (default 200, at most [`MAX_LOG_LINES`]) |
+//! | `POST /api/v1/key` | a hub with Full access | [`NextKey`]: the key a commit would switch to |
+//! | `POST /api/v1/key/commit` | a hub with Full access | [`KeyChoice`] in; the agent serves that key from now on |
+//!
+//! The two key routes rotate this agent's key (see `link::rotate`).
 //!
 //! A failure answers with its HTTP status and `{"error": "..."}`.
 
@@ -31,6 +35,7 @@ use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use super::{Action, Facts, MAX_LOG_LINES, Machine};
 use crate::error::AppError;
 use crate::link::listener::Peer;
+use crate::link::rotate::{AgentKey, CommitRefused};
 use crate::link::trust::{HubStore, Permission, TrustedHub};
 use crate::link::{API_VERSION, Fingerprint};
 use crate::quadlet::UnitKind;
@@ -42,6 +47,7 @@ pub const PREFIX: &str = "/api/v1";
 pub struct ApiState {
     pub machine: Machine,
     pub hubs: Arc<HubStore>,
+    pub key: Arc<AgentKey>,
 }
 
 pub fn router(state: ApiState) -> Router {
@@ -51,7 +57,9 @@ pub fn router(state: ApiState) -> Router {
         .route("/info", get(info))
         .route("/units", get(units))
         .route("/units/{file}/status", get(status))
-        .route("/units/{file}/logs", get(logs));
+        .route("/units/{file}/logs", get(logs))
+        .route("/key", post(next_key))
+        .route("/key/commit", post(commit_key));
     for action in actions {
         paired = paired.route(
             &format!("/units/{{file}}/{}", action.as_str()),
@@ -247,18 +255,23 @@ async fn status(
     Ok(Json(s.machine.status(&file).await?))
 }
 
-async fn act(
-    State(s): State<ApiState>,
-    Extension(hub): Extension<TrustedHub>,
-    Path(file): Path<String>,
-    action: Action,
-) -> Result<Json<crate::systemd::UnitStatus>, ApiError> {
+fn require_full(hub: &TrustedHub) -> Result<(), ApiError> {
     if hub.permission == Permission::ReadOnly {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "this hub has read-only access to this machine".into(),
         ));
     }
+    Ok(())
+}
+
+async fn act(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+    Path(file): Path<String>,
+    action: Action,
+) -> Result<Json<crate::systemd::UnitStatus>, ApiError> {
+    require_full(&hub)?;
     tracing::info!(unit = %file, action = action.as_str(), hub = %hub.name, "agent API action");
     Ok(Json(s.machine.act(&file, action).await?))
 }
@@ -275,6 +288,65 @@ async fn logs(
 ) -> Result<impl IntoResponse, ApiError> {
     let lines = q.lines.unwrap_or(200).clamp(1, MAX_LOG_LINES);
     Ok(Json(s.machine.logs(&file, lines).await?))
+}
+
+/// The key this agent would switch to.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NextKey {
+    pub fingerprint: Fingerprint,
+    /// The other hubs paired with this machine: they pinned the old key, so
+    /// each has to pair again once the new one is committed.
+    pub other_hubs: Vec<String>,
+}
+
+/// The key a hub tells this agent to use.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct KeyChoice {
+    pub fingerprint: Fingerprint,
+}
+
+async fn next_key(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+) -> Result<Json<NextKey>, ApiError> {
+    require_full(&hub)?;
+    let fingerprint = s
+        .key
+        .begin()
+        .map_err(|e| AppError::Remote(format!("couldn't make a new key: {e:#}")))?;
+    let other_hubs = s
+        .hubs
+        .hubs()
+        .into_iter()
+        .filter(|h| h.fingerprint != hub.fingerprint)
+        .map(|h| h.name)
+        .collect();
+    Ok(Json(NextKey {
+        fingerprint,
+        other_hubs,
+    }))
+}
+
+async fn commit_key(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+    Json(choice): Json<KeyChoice>,
+) -> Result<StatusCode, ApiError> {
+    require_full(&hub)?;
+    match s.key.commit(&choice.fingerprint) {
+        Ok(()) => {
+            tracing::info!(hub = %hub.name, "the hub committed a new key for this machine");
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Err(CommitRefused::Unknown) => Err(ApiError(
+            StatusCode::CONFLICT,
+            "that isn't the key this machine made; start the rotation again".into(),
+        )),
+        Err(CommitRefused::Failed(why)) => Err(ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("couldn't save the new key: {why}"),
+        )),
+    }
 }
 
 #[cfg(test)]

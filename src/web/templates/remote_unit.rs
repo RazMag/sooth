@@ -242,6 +242,7 @@ mod tests {
             address: "https://10.0.0.5:8421".into(),
             agent_port: None,
             fingerprint: Identity::generate().unwrap().fingerprint,
+            rotating_from: None,
             permission,
             added_at: 0,
         }

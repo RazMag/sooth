@@ -1,6 +1,7 @@
 //! The Machines page (`/machines`) and its Add machine flow: address and
 //! code (`/machines/add`, which probes the agent), then the fingerprint
-//! check and a name (`/machines/pair`). Rename and unpair are plain POSTs.
+//! check and a name (`/machines/pair`). Rename, rotate key and unpair are
+//! plain POSTs.
 
 use axum::Form;
 use axum::extract::State;
@@ -22,9 +23,22 @@ const FLASH_KEY: &str = "machines.flash";
 
 #[derive(Debug, Serialize, Deserialize)]
 enum Flash {
-    Paired { name: String, access: String },
-    Unpaired { name: String, confirmed: bool },
-    Renamed { name: String },
+    Paired {
+        name: String,
+        access: String,
+    },
+    Unpaired {
+        name: String,
+        confirmed: bool,
+    },
+    Renamed {
+        name: String,
+    },
+    Rotated {
+        name: String,
+        fingerprint: String,
+        other_hubs: Vec<String>,
+    },
 }
 
 async fn stash(session: &Session, flash: Flash) {
@@ -88,6 +102,18 @@ async fn render_list(
                 }
             },
             Flash::Renamed { name } => html! { "Renamed to " strong { (name) } "." },
+            Flash::Rotated {
+                name,
+                fingerprint,
+                other_hubs,
+            } => html! {
+                strong { (name) } " has a new key: " code.fingerprint { (fingerprint) } "."
+                @if !other_hubs.is_empty() {
+                    " It was also paired with " (other_hubs.join(", "))
+                    ", which " (if other_hubs.len() == 1 { "has" } else { "have" })
+                    " to pair with it again."
+                }
+            },
         });
     let hub_name = MachineInfo::detect().hostname;
     (
@@ -302,4 +328,49 @@ pub async fn remove(
     let confirmed = state.fleet.remove(&form.id).await?;
     stash(&session, Flash::Unpaired { name, confirmed }).await;
     Ok(Redirect::to("/machines").into_response())
+}
+
+#[derive(Deserialize)]
+pub struct RotateForm {
+    csrf_token: String,
+    id: String,
+}
+
+/// Gives a machine a new key (see `Fleet::rotate_key`). A failure is shown
+/// on the page; the old key keeps working unless the hub had already saved
+/// the new one, in which case the next check finishes the switch.
+pub async fn rotate(
+    State(state): State<AppState>,
+    session: Session,
+    Form(form): Form<RotateForm>,
+) -> Result<Response, PageError> {
+    check_csrf(&session, &form.csrf_token).await?;
+    let name = state
+        .fleet
+        .get(&form.id)
+        .map(|m| m.entry.name)
+        .ok_or_else(|| AppError::NotFound(form.id.clone()))?;
+    match state.fleet.rotate_key(&form.id).await {
+        Ok((fingerprint, other_hubs)) => {
+            stash(
+                &session,
+                Flash::Rotated {
+                    name,
+                    fingerprint: fingerprint.to_string(),
+                    other_hubs,
+                },
+            )
+            .await;
+            Ok(Redirect::to("/machines").into_response())
+        }
+        Err(e) => {
+            let message = format!("Couldn't change {name}'s key: {}", e.user_message());
+            let status = if e.status() == StatusCode::UNPROCESSABLE_ENTITY {
+                StatusCode::UNPROCESSABLE_ENTITY
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            Ok(render_list(&state, &session, "", Some(&message), status).await)
+        }
+    }
 }

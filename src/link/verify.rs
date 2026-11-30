@@ -13,28 +13,34 @@ use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
 use super::Fingerprint;
 
 /// The hub's check of an agent: its certificate must have the pinned
-/// fingerprint. With no pin (the first look at a machine being added), any
-/// certificate passes and its fingerprint is kept in [`PinnedServer::seen`]
-/// for the person to confirm.
+/// fingerprint (or one of two, while the agent's key is being rotated, see
+/// `link::rotate`). With no pin (the first look at a machine being added),
+/// any certificate passes. Either way the fingerprint shown is kept in
+/// [`PinnedServer::seen`].
 #[derive(Debug)]
 pub struct PinnedServer {
-    pin: Option<Fingerprint>,
+    pins: Vec<Fingerprint>,
     seen: Mutex<Option<Fingerprint>>,
     algs: WebPkiSupportedAlgorithms,
 }
 
 impl PinnedServer {
     pub fn pinned(pin: Fingerprint, provider: &CryptoProvider) -> Arc<Self> {
-        Self::make(Some(pin), provider)
+        Self::make(vec![pin], provider)
+    }
+
+    /// Accepts any of `pins` (the first is the one named when none match).
+    pub fn pinned_any(pins: Vec<Fingerprint>, provider: &CryptoProvider) -> Arc<Self> {
+        Self::make(pins, provider)
     }
 
     pub fn learning(provider: &CryptoProvider) -> Arc<Self> {
-        Self::make(None, provider)
+        Self::make(Vec::new(), provider)
     }
 
-    fn make(pin: Option<Fingerprint>, provider: &CryptoProvider) -> Arc<Self> {
+    fn make(pins: Vec<Fingerprint>, provider: &CryptoProvider) -> Arc<Self> {
         Arc::new(Self {
-            pin,
+            pins,
             seen: Mutex::new(None),
             algs: provider.signature_verification_algorithms,
         })
@@ -57,8 +63,8 @@ impl ServerCertVerifier for PinnedServer {
     ) -> Result<ServerCertVerified, rustls::Error> {
         let got = Fingerprint::of(end_entity);
         *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(got);
-        match self.pin {
-            Some(pin) if pin != got => Err(rustls::Error::General(format!(
+        match self.pins.first() {
+            Some(pin) if !self.pins.contains(&got) => Err(rustls::Error::General(format!(
                 "the machine's key changed: expected {pin}, got {got}"
             ))),
             _ => Ok(ServerCertVerified::assertion()),

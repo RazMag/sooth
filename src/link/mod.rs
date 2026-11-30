@@ -11,9 +11,11 @@
 //! - [`listener::TlsListener`]: the agent's TLS listener, which hands each
 //!   connection's client fingerprint to the router.
 //! - [`trust`]: the agent's pinned hubs and its one-time pairing code.
+//! - [`rotate`]: the agent's key, which a hub can have it replace.
 //! - [`ssh`]: SSH tunnels to agents the hub can only reach over SSH.
 
 pub mod listener;
+pub mod rotate;
 pub mod ssh;
 pub mod trust;
 pub mod verify;
@@ -23,12 +25,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
+use rustls::ClientConfig;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::{ClientConfig, ServerConfig};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+/// This machine's link certificate and key, in `link/`.
+pub(crate) const CERT_FILE: &str = "cert.pem";
+pub(crate) const KEY_FILE: &str = "key.pem";
 
 /// The version of the agent API this build speaks. A hub refuses to pair
 /// with an agent on a different one.
@@ -140,43 +146,59 @@ impl Identity {
     /// Reads `cert.pem` and `key.pem` from `dir`, making them first if they
     /// don't exist yet. The key is written owner-only.
     pub fn load_or_create(dir: &Path) -> anyhow::Result<Self> {
-        let cert_path = dir.join("cert.pem");
-        let key_path = dir.join("key.pem");
-        if cert_path.exists() && key_path.exists() {
-            let cert = CertificateDer::from_pem_file(&cert_path)
-                .with_context(|| format!("reading {}", cert_path.display()))?;
-            let key = PrivatePkcs8KeyDer::from_pem_file(&key_path)
-                .with_context(|| format!("reading {}", key_path.display()))?;
-            return Ok(Self {
-                fingerprint: Fingerprint::of(&cert),
-                cert,
-                key,
-            });
+        if let Some(identity) = Self::read(dir, CERT_FILE, KEY_FILE)? {
+            return Ok(identity);
         }
         let identity = Self::generate()?;
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        write_private(
-            &key_path,
-            &pem("PRIVATE KEY", identity.key.secret_pkcs8_der()),
-        )?;
-        write_private(&cert_path, &pem("CERTIFICATE", identity.cert.as_ref()))?;
+        identity.write(dir, CERT_FILE, KEY_FILE)?;
         tracing::info!(fingerprint = %identity.fingerprint, "made this machine's link key");
         Ok(identity)
     }
 
-    fn key(&self) -> PrivateKeyDer<'static> {
-        PrivateKeyDer::Pkcs8(self.key.clone_key())
+    /// The certificate and key in `dir/cert` and `dir/key`, if both are
+    /// there.
+    pub(crate) fn read(dir: &Path, cert: &str, key: &str) -> anyhow::Result<Option<Self>> {
+        let cert_path = dir.join(cert);
+        let key_path = dir.join(key);
+        if !(cert_path.exists() && key_path.exists()) {
+            return Ok(None);
+        }
+        let cert = CertificateDer::from_pem_file(&cert_path)
+            .with_context(|| format!("reading {}", cert_path.display()))?;
+        let key = PrivatePkcs8KeyDer::from_pem_file(&key_path)
+            .with_context(|| format!("reading {}", key_path.display()))?;
+        Ok(Some(Self {
+            fingerprint: Fingerprint::of(&cert),
+            cert,
+            key,
+        }))
     }
 
-    /// The agent's TLS config: this certificate, and a client certificate
-    /// required from every caller (which one is the API's business).
-    pub fn server_config(&self) -> anyhow::Result<ServerConfig> {
-        let provider = provider();
-        let verifier = Arc::new(verify::AnyClient::new(provider.clone()));
-        Ok(ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()?
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(vec![self.cert.clone()], self.key())?)
+    /// Saves the key (owner-only) and then the certificate as `dir/key` and
+    /// `dir/cert`, each replaced in one rename.
+    pub(crate) fn write(&self, dir: &Path, cert: &str, key: &str) -> anyhow::Result<()> {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        write_private(
+            &dir.join(key),
+            &pem("PRIVATE KEY", self.key.secret_pkcs8_der()),
+        )?;
+        write_private(&dir.join(cert), &pem("CERTIFICATE", self.cert.as_ref()))
+    }
+
+    /// The certificate and key as rustls serves them.
+    pub(crate) fn certified_key(&self) -> anyhow::Result<Arc<rustls::sign::CertifiedKey>> {
+        let signer = provider()
+            .key_provider
+            .load_private_key(self.key())
+            .map_err(|e| anyhow::anyhow!("loading the link key: {e}"))?;
+        Ok(Arc::new(rustls::sign::CertifiedKey::new(
+            vec![self.cert.clone()],
+            signer,
+        )))
+    }
+
+    fn key(&self) -> PrivateKeyDer<'static> {
+        PrivateKeyDer::Pkcs8(self.key.clone_key())
     }
 
     /// The hub's TLS config for one agent: present this certificate, and
@@ -274,7 +296,7 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
-        assert!(first.server_config().is_ok());
+        assert!(first.certified_key().is_ok());
     }
 
     #[test]

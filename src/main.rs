@@ -184,7 +184,7 @@ async fn run_agent() -> anyhow::Result<()> {
     logging::init(config.log_filter.as_deref());
 
     let link_dir = link::dir_beside(&config_path);
-    let identity = link::Identity::load_or_create(&link_dir)?;
+    let key = Arc::new(link::rotate::AgentKey::load(&link_dir)?);
     let hubs = Arc::new(link::trust::HubStore::load(&link_dir)?);
 
     let quadlet_dir = config.resolved_quadlet_dir()?;
@@ -201,12 +201,13 @@ async fn run_agent() -> anyhow::Result<()> {
     let app = machine::api::router(machine::api::ApiState {
         machine,
         hubs: hubs.clone(),
+        key: key.clone(),
     });
 
     let addr = config.agent_bind_addr;
     let tcp = tokio::net::TcpListener::bind(addr).await?;
-    let listener = link::listener::TlsListener::new(tcp, identity.server_config()?)?;
-    info!(%addr, url = %format!("https://{addr}"), fingerprint = %identity.fingerprint, "sooth agent listening");
+    let listener = link::listener::TlsListener::new(tcp, key.server_config()?)?;
+    info!(%addr, url = %format!("https://{addr}"), fingerprint = %key.fingerprint(), "sooth agent listening");
     if hubs.hubs().is_empty() {
         let code = hubs.issue_code(link::trust::Permission::Full)?;
         info!(
