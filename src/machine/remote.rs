@@ -13,7 +13,7 @@ use reqwest::{Method, StatusCode, Url};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::api::{ApiErrorBody, Hello, PREFIX, PairRequest, Paired};
+use super::api::{ApiErrorBody, Hello, KeyChoice, NextKey, PREFIX, PairRequest, Paired};
 use super::{Action, Facts, UnitRecord};
 use crate::error::AppError;
 use crate::journal::LogLine;
@@ -164,10 +164,39 @@ pub async fn pair(
 impl RemoteMachine {
     /// A linked machine: the agent at `base`, whose key must be `pin`.
     pub fn new(base: &str, identity: &Identity, pin: Fingerprint) -> Result<Self, AppError> {
-        let server = PinnedServer::pinned(pin, &crate::link::provider());
+        Self::accepting(base, identity, vec![pin])
+    }
+
+    /// A linked machine whose key may be any of `pins` (two while its key is
+    /// being rotated).
+    pub fn accepting(
+        base: &str,
+        identity: &Identity,
+        pins: Vec<Fingerprint>,
+    ) -> Result<Self, AppError> {
+        let server = PinnedServer::pinned_any(pins, &crate::link::provider());
         Ok(Self {
             agent: Agent::new(base, identity, server)?,
         })
+    }
+
+    /// Has the agent make its next key (see `link::rotate`).
+    pub async fn next_key(&self) -> Result<NextKey, AppError> {
+        self.agent
+            .call(Method::POST, self.agent.url(&["key"]), None::<&()>, "key")
+            .await
+    }
+
+    /// Tells the agent to switch to the key `fingerprint`.
+    pub async fn commit_key(&self, fingerprint: Fingerprint) -> Result<(), AppError> {
+        self.agent
+            .call(
+                Method::POST,
+                self.agent.url(&["key", "commit"]),
+                Some(&KeyChoice { fingerprint }),
+                "key",
+            )
+            .await
     }
 
     async fn get<T: DeserializeOwned>(&self, url: Url, subject: &str) -> Result<T, AppError> {
@@ -223,6 +252,7 @@ impl RemoteMachine {
 pub mod tests {
     use super::*;
     use crate::link::listener::TlsListener;
+    use crate::link::rotate::AgentKey;
     use crate::link::trust::{HubStore, Permission};
     use crate::machine::Machine;
     use crate::machine::api::{ApiState, router};
@@ -231,22 +261,23 @@ pub mod tests {
     /// An agent serving the real API over mutual TLS on a loopback port.
     pub struct TestAgent {
         pub url: String,
-        pub identity: Identity,
+        pub key: Arc<AgentKey>,
         pub hubs: Arc<HubStore>,
         _dir: tempfile::TempDir,
     }
 
     pub async fn spawn_agent(fake: FakeMachine) -> TestAgent {
         let dir = tempfile::tempdir().unwrap();
-        let identity = Identity::generate().unwrap();
+        let key = Arc::new(AgentKey::load(dir.path()).unwrap());
         let hubs = Arc::new(HubStore::load(dir.path()).unwrap());
         let app = router(ApiState {
             machine: Machine::Fake(fake),
             hubs: hubs.clone(),
+            key: key.clone(),
         });
         let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = tcp.local_addr().unwrap();
-        let listener = TlsListener::new(tcp, identity.server_config().unwrap()).unwrap();
+        let listener = TlsListener::new(tcp, key.server_config().unwrap()).unwrap();
         tokio::spawn(async move {
             axum::serve(
                 listener,
@@ -257,7 +288,7 @@ pub mod tests {
         });
         TestAgent {
             url: format!("https://{addr}"),
-            identity,
+            key,
             hubs,
             _dir: dir,
         }
@@ -275,7 +306,7 @@ pub mod tests {
         let hub = Identity::generate().unwrap();
         let code = agent.hubs.issue_code(permission).unwrap();
         let (fp, hello) = probe(&agent.url, &hub).await.unwrap();
-        assert_eq!(fp, agent.identity.fingerprint);
+        assert_eq!(fp, agent.key.fingerprint());
         assert_eq!(hello.hostname, "fake01");
         let paired = pair(&agent.url, &hub, fp, &code, "hub01").await.unwrap();
         assert_eq!(paired.permission, permission);
@@ -338,8 +369,7 @@ pub mod tests {
 
         // A hub that never paired can say hello but nothing else.
         let stranger = Identity::generate().unwrap();
-        let unpaired =
-            RemoteMachine::new(&agent.url, &stranger, agent.identity.fingerprint).unwrap();
+        let unpaired = RemoteMachine::new(&agent.url, &stranger, agent.key.fingerprint()).unwrap();
         assert!(matches!(
             unpaired.facts().await,
             Err(AppError::Remote(m)) if m.contains("isn't paired")
@@ -347,7 +377,7 @@ pub mod tests {
 
         // A wrong code pairs nothing.
         agent.hubs.issue_code(Permission::Full).unwrap();
-        let fp = agent.identity.fingerprint;
+        let fp = agent.key.fingerprint();
         assert!(matches!(
             pair(&agent.url, &stranger, fp, "AAAA-BBBB-CCCC", "x").await,
             Err(AppError::Remote(m)) if m.contains("wrong")

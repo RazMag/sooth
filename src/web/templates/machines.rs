@@ -7,6 +7,7 @@ use super::{BannerKind, Icon, NavItem, banner, csrf_input, icon, page_header, sh
 use crate::fleet::MachineEntry;
 pub use crate::fleet::Reach;
 use crate::health::Health;
+use crate::link::trust::Permission;
 use crate::machine::api::Hello;
 
 pub struct Row {
@@ -140,7 +141,12 @@ fn machine_row(row: &Row, csrf: &str) -> Markup {
                     " " span.chip.chip-muted title="Through an SSH tunnel" { "SSH" }
                 }
             }
-            td.nowrap { (e.permission.label()) }
+            td.nowrap {
+                (e.permission.label())
+                @if e.rotating_from.is_some() {
+                    div.field-hint { "Switching to a new key; finishes when it next answers." }
+                }
+            }
             td.registry-row-actions {
                 details.inline-rename {
                     summary.btn-icon.btn-icon-sm title="Rename" aria-label={"Rename " (e.name)} {
@@ -151,6 +157,17 @@ fn machine_row(row: &Row, csrf: &str) -> Markup {
                         input type="hidden" name="id" value=(e.id);
                         input.input.input-sm type="text" name="name" value=(e.name) required maxlength="40";
                         button.btn.btn-sm type="submit" { "Save" }
+                    }
+                }
+                @if e.permission == Permission::Full {
+                    form.inline-form method="post" action="/machines/rotate"
+                        onsubmit="return confirm('Give this machine a new key? The old key stops working once it has switched. Any other hub paired with it will have to pair again.')" {
+                        (csrf_input(csrf))
+                        input type="hidden" name="id" value=(e.id);
+                        button.btn-icon.btn-icon-sm type="submit"
+                            aria-label={"Rotate the key of " (e.name)} title="Rotate key" {
+                            (icon(Icon::Key))
+                        }
                     }
                 }
                 form.inline-form method="post" action="/machines/remove"
@@ -285,6 +302,7 @@ mod tests {
             address: "https://10.0.0.5:8421".into(),
             agent_port: None,
             fingerprint: Identity::generate().unwrap().fingerprint,
+            rotating_from: None,
             permission: Permission::ReadOnly,
             added_at: 0,
         }
@@ -320,6 +338,35 @@ mod tests {
         assert!(html.contains(r#"action="/machines/remove""#));
         assert!(html.contains(r#"action="/machines/add""#));
         assert!(html.contains(r#"aria-current="page""#));
+        assert!(
+            !html.contains("/machines/rotate"),
+            "a read-only hub can't change the machine's key"
+        );
+
+        let mut full = entry();
+        full.permission = Permission::Full;
+        full.rotating_from = Some(full.fingerprint);
+        let rows = [Row {
+            entry: full,
+            reach: Reach::Offline {
+                reason: "couldn't reach it".into(),
+            },
+            via: "HTTPS",
+        }];
+        let html = machines_page(MachinesPage {
+            csrf: "tok",
+            hub_name: "hub01",
+            hub_fingerprint: "ab12".into(),
+            rows: &rows,
+            address: "",
+            notice: None,
+            error: None,
+            ssh_key: None,
+            health: Health::default(),
+        })
+        .into_string();
+        assert!(html.contains(r#"action="/machines/rotate""#));
+        assert!(html.contains("Switching to a new key"));
     }
 
     #[test]

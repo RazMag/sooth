@@ -96,6 +96,10 @@ pub struct MachineEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_port: Option<u16>,
     pub fingerprint: Fingerprint,
+    /// The key it had before a rotation that hasn't been confirmed yet
+    /// (see [`Fleet::rotate_key`]); either key is accepted meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotating_from: Option<Fingerprint>,
     /// What the agent granted at pairing.
     pub permission: Permission,
     pub added_at: u64,
@@ -146,6 +150,14 @@ impl Linked {
             Some(TunnelState::Down(why)) => format!("SSH: {why}"),
             Some(TunnelState::Starting) => "SSH: still connecting".into(),
             _ => e.user_message(),
+        }
+    }
+
+    /// Where its client connects: the SSH tunnel's local end, or the address.
+    fn base(&self) -> String {
+        match &self.tunnel {
+            Some(t) => t.url(),
+            None => self.entry.address.clone(),
         }
     }
 
@@ -298,12 +310,21 @@ impl Fleet {
         } else {
             (entry.address.clone(), None)
         };
-        let remote = RemoteMachine::new(&base, &self.inner.identity, entry.fingerprint)?;
+        let remote = self.client(&base, &entry)?;
         Ok(Linked {
             entry,
             remote,
             tunnel,
         })
+    }
+
+    /// A client for `entry` at `base`, accepting its key -- or either key,
+    /// mid-rotation.
+    fn client(&self, base: &str, entry: &MachineEntry) -> Result<RemoteMachine, AppError> {
+        let pins = std::iter::once(entry.fingerprint)
+            .chain(entry.rotating_from)
+            .collect();
+        RemoteMachine::accepting(base, &self.inner.identity, pins)
     }
 
     /// Where the agent at `address` is reached from here: the address
@@ -403,6 +424,12 @@ impl Fleet {
             },
         };
         self.record(&linked.entry.id, reach.clone());
+        if reach.is_online()
+            && linked.entry.rotating_from.is_some()
+            && let Err(e) = self.finish_rotation(&linked.entry.id).await
+        {
+            tracing::warn!(machine = %linked.entry.name, error = %e, "couldn't finish rotating the machine's key");
+        }
         reach
     }
 
@@ -566,6 +593,7 @@ impl Fleet {
             address: saved,
             agent_port,
             fingerprint,
+            rotating_from: None,
             permission: paired.permission,
             added_at: now_secs(),
         };
@@ -646,6 +674,96 @@ impl Fleet {
     }
 }
 
+impl Fleet {
+    /// Changes machine `id`'s saved entry with `change`, gives it a fresh
+    /// client to match (over the same tunnel), and saves.
+    fn update_entry(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut MachineEntry),
+    ) -> Result<Linked, AppError> {
+        let mut machines = self
+            .inner
+            .machines
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let m = machines
+            .iter_mut()
+            .find(|m| m.entry.id == id)
+            .ok_or_else(|| AppError::NotFound(id.to_string()))?;
+        let mut entry = m.entry.clone();
+        change(&mut entry);
+        m.remote = self.client(&m.base(), &entry)?;
+        m.entry = entry;
+        let linked = m.clone();
+        self.save(&machines)?;
+        Ok(linked)
+    }
+
+    /// Gives machine `id` a new key: the agent makes it, the hub saves it
+    /// (still accepting the old one), then tells the agent to switch and
+    /// stops accepting the old one. If the connection drops after the hub
+    /// saved the new key, the next check finishes the job
+    /// ([`Fleet::finish_rotation`]). Answers the new key and the other hubs
+    /// that pinned the old one and now have to pair again.
+    pub async fn rotate_key(&self, id: &str) -> Result<(Fingerprint, Vec<String>), AppError> {
+        let linked = self
+            .get(id)
+            .ok_or_else(|| AppError::NotFound(id.to_string()))?;
+        if linked.entry.permission != Permission::Full {
+            return Err(invalid(
+                "this hub has read-only access to that machine, so it can't change its key",
+            ));
+        }
+        let next = match linked.remote.next_key().await {
+            Ok(next) => next,
+            Err(AppError::NotFound(_)) => {
+                return Err(invalid(format!(
+                    "{} runs a sooth too old to change its key; update it first",
+                    linked.entry.name
+                )));
+            }
+            Err(e) => return Err(AppError::Remote(linked.reason(&e))),
+        };
+        let new = next.fingerprint;
+        if new != linked.entry.fingerprint {
+            self.update_entry(id, |e| {
+                e.rotating_from = Some(e.fingerprint);
+                e.fingerprint = new;
+            })?;
+        }
+        self.finish_rotation(id).await?;
+        tracing::info!(machine = %linked.entry.name, old = %linked.entry.fingerprint, %new, "machine key rotated");
+        self.announce();
+        Ok((new, next.other_hubs))
+    }
+
+    /// Tells machine `id`'s agent to switch to the key the hub saved, and
+    /// once it has, stops accepting the old one. Nothing to do when no
+    /// rotation is under way.
+    pub async fn finish_rotation(&self, id: &str) -> Result<(), AppError> {
+        let linked = self
+            .get(id)
+            .ok_or_else(|| AppError::NotFound(id.to_string()))?;
+        if linked.entry.rotating_from.is_none() {
+            return Ok(());
+        }
+        linked
+            .remote
+            .commit_key(linked.entry.fingerprint)
+            .await
+            .map_err(|e| AppError::Remote(linked.reason(&e)))?;
+        let linked = self.update_entry(id, |e| e.rotating_from = None)?;
+        // A fresh connection, which must now show the new key.
+        linked
+            .remote
+            .facts()
+            .await
+            .map_err(|e| AppError::Remote(linked.reason(&e)))?;
+        Ok(())
+    }
+}
+
 /// A machine id and a set of kinds.
 type ListingKey = (String, Vec<String>);
 
@@ -673,6 +791,7 @@ mod tests {
             address: address.into(),
             agent_port: None,
             fingerprint: Identity::generate().unwrap().fingerprint,
+            rotating_from: None,
             permission: Permission::Full,
             added_at: 0,
         };
@@ -822,7 +941,7 @@ mod tests {
         let address = format!("{user}@127.0.0.1:{ssh_port}");
 
         let (fp, hello) = fleet.probe(&address, Some(agent_port)).await.unwrap();
-        assert_eq!(fp, agent.identity.fingerprint);
+        assert_eq!(fp, agent.key.fingerprint());
         assert_eq!(hello.hostname, "fake01");
 
         let code = agent.hubs.issue_code(Permission::Full).unwrap();
@@ -918,5 +1037,96 @@ mod tests {
         assert!(reloaded.remove("pi-garage").await.unwrap());
         assert!(agent.hubs.hubs().is_empty());
         assert!(Fleet::load(&config, "hub01").unwrap().machines().is_empty());
+    }
+
+    /// A fleet in a temp dir with `agent` added as "Pi" (id `pi`).
+    async fn paired(
+        agent: &crate::machine::remote::tests::TestAgent,
+        hub: &str,
+        permission: Permission,
+    ) -> (tempfile::TempDir, Fleet) {
+        let dir = tempfile::tempdir().unwrap();
+        let fleet = Fleet::load(&dir.path().join("config.toml"), hub).unwrap();
+        let code = agent.hubs.issue_code(permission).unwrap();
+        let (fp, _) = fleet.probe(&agent.url, None).await.unwrap();
+        fleet.add(&agent.url, None, fp, &code, "Pi").await.unwrap();
+        (dir, fleet)
+    }
+
+    #[tokio::test]
+    async fn a_machines_key_is_rotated_and_other_hubs_are_named() {
+        let agent = spawn_agent(fake()).await;
+        let (dir, fleet) = paired(&agent, "hub01", Permission::Full).await;
+        let (_dir2, other) = paired(&agent, "hub02", Permission::Full).await;
+        let old = agent.key.fingerprint();
+
+        let (new, other_hubs) = fleet.rotate_key("pi").await.unwrap();
+        assert_ne!(new, old);
+        assert_eq!(agent.key.fingerprint(), new);
+        assert_eq!(other_hubs, vec!["hub02".to_string()]);
+        let entry = fleet.get("pi").unwrap().entry;
+        assert_eq!(entry.fingerprint, new);
+        assert_eq!(entry.rotating_from, None);
+        assert_eq!(
+            fleet
+                .get("pi")
+                .unwrap()
+                .remote
+                .facts()
+                .await
+                .unwrap()
+                .hostname,
+            "fake01"
+        );
+
+        // A restart pins the new key.
+        let reloaded = Fleet::load(&dir.path().join("config.toml"), "hub01").unwrap();
+        assert!(reloaded.get("pi").unwrap().remote.facts().await.is_ok());
+
+        // The other hub pinned the old key, so it's locked out.
+        let e = other.get("pi").unwrap().remote.facts().await.unwrap_err();
+        assert!(e.to_string().contains("key changed"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_rotation_cut_short_is_finished_by_the_next_check() {
+        let agent = spawn_agent(fake()).await;
+        let (_dir, fleet) = paired(&agent, "hub01", Permission::Full).await;
+
+        // The commit never reached the agent.
+        let next = fleet.get("pi").unwrap().remote.next_key().await.unwrap();
+        fleet
+            .update_entry("pi", |e| {
+                e.rotating_from = Some(e.fingerprint);
+                e.fingerprint = next.fingerprint;
+            })
+            .unwrap();
+        assert!(fleet.get("pi").unwrap().remote.facts().await.is_ok());
+        assert!(fleet.check(&fleet.get("pi").unwrap()).await.is_online());
+        assert_eq!(agent.key.fingerprint(), next.fingerprint);
+        assert_eq!(fleet.get("pi").unwrap().entry.rotating_from, None);
+
+        // The agent switched, but its answer was lost.
+        let next = fleet.get("pi").unwrap().remote.next_key().await.unwrap();
+        fleet
+            .update_entry("pi", |e| {
+                e.rotating_from = Some(e.fingerprint);
+                e.fingerprint = next.fingerprint;
+            })
+            .unwrap();
+        agent.key.commit(&next.fingerprint).unwrap();
+        assert!(fleet.check(&fleet.get("pi").unwrap()).await.is_online());
+        assert_eq!(fleet.get("pi").unwrap().entry.rotating_from, None);
+    }
+
+    #[tokio::test]
+    async fn a_read_only_hub_cant_rotate_a_machines_key() {
+        let agent = spawn_agent(fake()).await;
+        let (_dir, fleet) = paired(&agent, "hub01", Permission::ReadOnly).await;
+        let old = agent.key.fingerprint();
+        assert!(fleet.rotate_key("pi").await.is_err());
+        // Nor by calling the agent directly.
+        assert!(fleet.get("pi").unwrap().remote.next_key().await.is_err());
+        assert_eq!(agent.key.fingerprint(), old);
     }
 }

@@ -40,6 +40,12 @@ All notable changes to sooth are documented here. The format follows
   access; the bulk bar works across machines too. A machine that stops
   answering keeps showing what it last reported, marked offline, with its
   actions off and a Retry.
+- **Rotate a machine's key (v2 work in progress).** Machines has a key
+  button per machine that has its agent make a new key and switch to it
+  while running. The hub saves the new key first and accepts either until
+  the switch is confirmed, so a dropped connection is finished at the next
+  check. Other hubs paired with that machine are named, since they have to
+  pair again.
 - **Overview and Ports cover every machine (v2 work in progress).** The
   Overview has a card per machine, counts every machine's services in its
   headline and tiles, and lists failed units and machines that aren't

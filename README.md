@@ -354,6 +354,14 @@ on the wire. The agent listens on `127.0.0.1:8421` by default; set
 to reach it. Unpairing from the Machines page also makes the agent forget
 the hub.
 
+**Rotating a machine's key.** The key button on a machine's row (with Full
+access) has its agent make a new key and switch to it, without a restart.
+The hub saves the new key before asking the agent to switch and accepts
+either one meanwhile, so a connection dropped halfway is finished at the
+next check rather than leaving the machine unreachable. Any other hub
+paired with that machine pinned the old key, so it has to pair again; the
+notice after rotating names them.
+
 **Where this lives.** Each sooth keeps its key in `link/` beside its config
 file (`~/.config/sooth/link/`: `cert.pem`, and `key.pem` readable only by
 you). The hub's paired machines are in `~/.config/sooth/machines.toml`; an
