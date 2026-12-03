@@ -100,6 +100,11 @@ pub struct MachineEntry {
     /// (see [`Fleet::rotate_key`]); either key is accepted meanwhile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotating_from: Option<Fingerprint>,
+    /// It still knows this hub by the key it had before rotating (see
+    /// [`Fleet::rotate_hub_key`]), so the hub calls it with that one until
+    /// it's been told the new one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub old_hub_key: bool,
     /// What the agent granted at pairing.
     pub permission: Permission,
     pub added_at: u64,
@@ -153,14 +158,6 @@ impl Linked {
         }
     }
 
-    /// Where its client connects: the SSH tunnel's local end, or the address.
-    fn base(&self) -> String {
-        match &self.tunnel {
-            Some(t) => t.url(),
-            None => self.entry.address.clone(),
-        }
-    }
-
     /// How the hub reaches it, for the Machines page.
     pub fn via(&self) -> &'static str {
         if self.tunnel.is_some() {
@@ -180,7 +177,11 @@ pub struct Fleet {
 }
 
 struct Inner {
-    identity: Identity,
+    /// This hub's key.
+    identity: RwLock<Arc<Identity>>,
+    /// The key it had before it rotated, kept for the machines that
+    /// haven't been told the new one (`MachineEntry::old_hub_key`).
+    previous: RwLock<Option<Arc<Identity>>>,
     path: PathBuf,
     /// `link/` beside the config file.
     link_dir: PathBuf,
@@ -231,6 +232,7 @@ impl Fleet {
     pub fn load(config_path: &Path, hub_name: &str) -> anyhow::Result<Self> {
         let link_dir = crate::link::dir_beside(config_path);
         let identity = Identity::load_or_create(&link_dir)?;
+        let previous = Identity::read(&link_dir, PREVIOUS_CERT_FILE, PREVIOUS_KEY_FILE)?;
         let path = config_path
             .parent()
             .unwrap_or_else(|| Path::new("."))
@@ -246,7 +248,8 @@ impl Fleet {
         };
         let fleet = Self {
             inner: Arc::new(Inner {
-                identity,
+                identity: RwLock::new(Arc::new(identity)),
+                previous: RwLock::new(previous.map(Arc::new)),
                 path,
                 link_dir,
                 ssh: Mutex::new(None),
@@ -324,7 +327,12 @@ impl Fleet {
         let pins = std::iter::once(entry.fingerprint)
             .chain(entry.rotating_from)
             .collect();
-        RemoteMachine::accepting(base, &self.inner.identity, pins)
+        let identity = if entry.old_hub_key {
+            self.previous().unwrap_or_else(|| self.identity())
+        } else {
+            self.identity()
+        };
+        RemoteMachine::accepting(base, &identity, pins)
     }
 
     /// Where the agent at `address` is reached from here: the address
@@ -430,6 +438,12 @@ impl Fleet {
         {
             tracing::warn!(machine = %linked.entry.name, error = %e, "couldn't finish rotating the machine's key");
         }
+        if reach.is_online()
+            && linked.entry.old_hub_key
+            && let Err(e) = self.tell_hub_key(&linked.entry.id).await
+        {
+            tracing::warn!(machine = %linked.entry.name, error = %e, "couldn't tell the machine this hub's new key");
+        }
         reach
     }
 
@@ -500,7 +514,23 @@ impl Fleet {
     }
 
     pub fn fingerprint(&self) -> Fingerprint {
-        self.inner.identity.fingerprint
+        self.identity().fingerprint
+    }
+
+    fn identity(&self) -> Arc<Identity> {
+        self.inner
+            .identity
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn previous(&self) -> Option<Arc<Identity>> {
+        self.inner
+            .previous
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn machines(&self) -> Vec<Linked> {
@@ -536,7 +566,7 @@ impl Fleet {
         if self.machines().iter().any(|m| m.entry.address == saved) {
             return Err(invalid(format!("{saved} is already one of your machines")));
         }
-        let (fingerprint, hello) = remote::probe(&url, &self.inner.identity).await?;
+        let (fingerprint, hello) = remote::probe(&url, &self.identity()).await?;
         if hello.api_version != API_VERSION {
             return Err(invalid(format!(
                 "{} runs sooth {} (agent API v{}); this hub speaks v{API_VERSION}. \
@@ -564,13 +594,13 @@ impl Fleet {
         let (url, saved, tunnel) = self.reach(address, agent_port).await?;
         let paired = remote::pair(
             &url,
-            &self.inner.identity,
+            &self.identity(),
             fingerprint,
             code,
             &self.inner.hub_name,
         )
         .await?;
-        let remote = RemoteMachine::new(&url, &self.inner.identity, fingerprint)?;
+        let remote = RemoteMachine::new(&url, &self.identity(), fingerprint)?;
         let agent_port = tunnel
             .as_ref()
             .map(|_| agent_port.unwrap_or(DEFAULT_AGENT_PORT));
@@ -594,6 +624,7 @@ impl Fleet {
             agent_port,
             fingerprint,
             rotating_from: None,
+            old_hub_key: false,
             permission: paired.permission,
             added_at: now_secs(),
         };
@@ -693,7 +724,11 @@ impl Fleet {
             .ok_or_else(|| AppError::NotFound(id.to_string()))?;
         let mut entry = m.entry.clone();
         change(&mut entry);
-        m.remote = self.client(&m.base(), &entry)?;
+        let base = match &m.tunnel {
+            Some(t) => t.url(),
+            None => entry.address.clone(),
+        };
+        m.remote = self.client(&base, &entry)?;
         m.entry = entry;
         let linked = m.clone();
         self.save(&machines)?;
@@ -764,6 +799,144 @@ impl Fleet {
     }
 }
 
+/// The hub's key before its last rotation, in `link/`.
+const PREVIOUS_CERT_FILE: &str = "previous-cert.pem";
+const PREVIOUS_KEY_FILE: &str = "previous-key.pem";
+
+impl Fleet {
+    /// The machines that still know this hub by its previous key.
+    pub fn on_old_hub_key(&self) -> Vec<MachineEntry> {
+        self.machines()
+            .into_iter()
+            .filter(|m| m.entry.old_hub_key)
+            .map(|m| m.entry)
+            .collect()
+    }
+
+    /// Gives this hub a new key. Every machine is marked as still knowing
+    /// the old one (and called with it) until it's told the new one, which
+    /// happens now for those that answer and at the next check for the
+    /// rest. Answers the new key and the machines that are still waiting.
+    ///
+    /// The steps are ordered so a crash anywhere leaves each machine called
+    /// with a key it trusts: the marks are saved first (with no previous key
+    /// on disk the current one is used, which is still the old one), then
+    /// the old key as `previous-*.pem`, then the new one.
+    pub async fn rotate_hub_key(&self) -> Result<(Fingerprint, Vec<String>), AppError> {
+        let waiting = self.on_old_hub_key();
+        if !waiting.is_empty() {
+            let names: Vec<String> = waiting.into_iter().map(|e| e.name).collect();
+            return Err(invalid(format!(
+                "{} still {} this hub's previous key; once {} been told the new one you can rotate \
+                 again (or unpair {})",
+                names.join(", "),
+                if names.len() == 1 { "knows" } else { "know" },
+                if names.len() == 1 {
+                    "it has"
+                } else {
+                    "they have"
+                },
+                if names.len() == 1 { "it" } else { "them" },
+            )));
+        }
+        let fail =
+            |e: anyhow::Error| AppError::Remote(format!("couldn't save this hub's key: {e:#}"));
+        let next = Identity::generate().map_err(fail)?;
+        let new = next.fingerprint;
+        {
+            let mut machines = self
+                .inner
+                .machines
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            for m in machines.iter_mut() {
+                m.entry.old_hub_key = true;
+            }
+            self.save(&machines)?;
+        }
+        let old = self.identity();
+        old.write(&self.inner.link_dir, PREVIOUS_CERT_FILE, PREVIOUS_KEY_FILE)
+            .map_err(fail)?;
+        *self
+            .inner
+            .previous
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(old.clone());
+        next.write(
+            &self.inner.link_dir,
+            crate::link::CERT_FILE,
+            crate::link::KEY_FILE,
+        )
+        .map_err(fail)?;
+        *self
+            .inner
+            .identity
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Arc::new(next);
+        tracing::info!(old = %old.fingerprint, %new, "this hub has a new key");
+
+        let ids: Vec<String> = self.machines().into_iter().map(|m| m.entry.id).collect();
+        join_all(ids.iter().map(|id| async move {
+            if let Err(e) = self.tell_hub_key(id).await {
+                tracing::info!(machine = %id, error = %e, "will tell the machine this hub's new key when it answers");
+            }
+        }))
+        .await;
+        self.announce();
+        let waiting = self.on_old_hub_key().into_iter().map(|e| e.name).collect();
+        Ok((new, waiting))
+    }
+
+    /// Tells machine `id` this hub's new key (calling with the old one),
+    /// then calls with the new one, which the agent pins in place of the
+    /// old. Once no machine needs the old key, it's deleted.
+    pub async fn tell_hub_key(&self, id: &str) -> Result<(), AppError> {
+        let linked = self
+            .get(id)
+            .ok_or_else(|| AppError::NotFound(id.to_string()))?;
+        if !linked.entry.old_hub_key {
+            return Ok(());
+        }
+        let new = self.fingerprint();
+        match linked.remote.announce_hub_key(new).await {
+            Ok(()) => {}
+            Err(AppError::NotFound(_)) => {
+                return Err(invalid(format!(
+                    "{} runs a sooth too old to learn this hub's new key; update it",
+                    linked.entry.name
+                )));
+            }
+            Err(e) => return Err(AppError::Remote(linked.reason(&e))),
+        }
+        let linked = self.update_entry(id, |e| e.old_hub_key = false)?;
+        // The first call with the new key is what makes the agent pin it.
+        let answered = linked.remote.facts().await;
+        if self.on_old_hub_key().is_empty() {
+            self.forget_previous_key();
+        }
+        answered
+            .map(|_| ())
+            .map_err(|e| AppError::Remote(linked.reason(&e)))
+    }
+
+    fn forget_previous_key(&self) {
+        if self
+            .inner
+            .previous
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .is_none()
+        {
+            return;
+        }
+        for f in [PREVIOUS_CERT_FILE, PREVIOUS_KEY_FILE] {
+            let _ = std::fs::remove_file(self.inner.link_dir.join(f));
+        }
+        tracing::info!("every machine knows this hub's new key; the old one is deleted");
+    }
+}
+
 /// A machine id and a set of kinds.
 type ListingKey = (String, Vec<String>);
 
@@ -792,6 +965,7 @@ mod tests {
             agent_port: None,
             fingerprint: Identity::generate().unwrap().fingerprint,
             rotating_from: None,
+            old_hub_key: false,
             permission: Permission::Full,
             added_at: 0,
         };
@@ -1128,5 +1302,52 @@ mod tests {
         // Nor by calling the agent directly.
         assert!(fleet.get("pi").unwrap().remote.next_key().await.is_err());
         assert_eq!(agent.key.fingerprint(), old);
+    }
+
+    #[tokio::test]
+    async fn this_hubs_key_is_rotated_and_a_silent_machine_is_told_later() {
+        let pi = spawn_agent(fake()).await;
+        let nas = spawn_agent(fake()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        let fleet = Fleet::load(&config, "hub01").unwrap();
+        for (agent, name) in [(&pi, "Pi"), (&nas, "NAS")] {
+            let code = agent.hubs.issue_code(Permission::ReadOnly).unwrap();
+            let (fp, _) = fleet.probe(&agent.url, None).await.unwrap();
+            fleet.add(&agent.url, None, fp, &code, name).await.unwrap();
+        }
+        let old = fleet.fingerprint();
+
+        // NAS is unreachable while the hub rotates.
+        fleet
+            .update_entry("nas", |e| e.address = "https://127.0.0.1:1".into())
+            .unwrap();
+        let (new, waiting) = fleet.rotate_hub_key().await.unwrap();
+        assert_ne!(new, old);
+        assert_eq!(fleet.fingerprint(), new);
+        assert_eq!(waiting, vec!["NAS".to_string()]);
+        assert_eq!(pi.hubs.hubs()[0].fingerprint, new, "Pi pinned the new key");
+        assert_eq!(nas.hubs.hubs()[0].fingerprint, old);
+        assert!(
+            fleet.rotate_hub_key().await.is_err(),
+            "not again while a machine still knows the old key"
+        );
+
+        // A restart keeps both keys and calls NAS with the old one.
+        let fleet = Fleet::load(&config, "hub01").unwrap();
+        assert_eq!(fleet.fingerprint(), new);
+        fleet
+            .update_entry("nas", |e| e.address = nas.url.clone())
+            .unwrap();
+        assert!(fleet.get("pi").unwrap().remote.facts().await.is_ok());
+        assert!(fleet.get("nas").unwrap().remote.facts().await.is_ok());
+
+        // NAS answers again, is told, and the old key goes.
+        assert!(fleet.check(&fleet.get("nas").unwrap()).await.is_online());
+        assert_eq!(nas.hubs.hubs()[0].fingerprint, new);
+        assert!(fleet.on_old_hub_key().is_empty());
+        assert!(!dir.path().join("link").join(PREVIOUS_CERT_FILE).exists());
+        let fleet = Fleet::load(&config, "hub01").unwrap();
+        assert!(fleet.get("nas").unwrap().remote.facts().await.is_ok());
     }
 }

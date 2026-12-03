@@ -9,6 +9,7 @@
 //! | `GET /api/v1/hello` | anyone | [`Hello`] |
 //! | `POST /api/v1/pair` | anyone with the code | [`Paired`], and the caller is pinned |
 //! | `DELETE /api/v1/pair` | a paired hub | the hub is forgotten |
+//! | `POST /api/v1/pair/key` | a paired hub | [`KeyChoice`] in: the hub's next key, trusted from now on and pinned once it calls with it |
 //! | `GET /api/v1/info` | a paired hub | [`Facts`](super::Facts) |
 //! | `GET /api/v1/units?kinds=container,pod` | a paired hub | `[UnitRecord]` (status only for `kinds`) |
 //! | `GET /api/v1/units/{file}/status` | a paired hub | `UnitStatus` |
@@ -54,6 +55,7 @@ pub fn router(state: ApiState) -> Router {
     let actions = [Action::Start, Action::Stop, Action::Restart];
     let mut paired = Router::new()
         .route("/pair", axum::routing::delete(unpair))
+        .route("/pair/key", post(announce_hub_key))
         .route("/info", get(info))
         .route("/units", get(units))
         .route("/units/{file}/status", get(status))
@@ -212,6 +214,18 @@ async fn unpair(
 ) -> Result<StatusCode, ApiError> {
     s.hubs.remove(&hub.fingerprint)?;
     tracing::info!(hub = %hub.name, "a hub unpaired itself");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn announce_hub_key(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+    Json(choice): Json<KeyChoice>,
+) -> Result<StatusCode, ApiError> {
+    s.hubs
+        .announce(&hub.fingerprint, choice.fingerprint)
+        .map_err(|e| ApiError(StatusCode::CONFLICT, format!("{e:#}")))?;
+    tracing::info!(hub = %hub.name, next = %choice.fingerprint, "a hub announced its next key");
     Ok(StatusCode::NO_CONTENT)
 }
 
