@@ -362,6 +362,14 @@ next check rather than leaving the machine unreachable. Any other hub
 paired with that machine pinned the old key, so it has to pair again; the
 notice after rotating names them.
 
+**Rotating this hub's key.** *Rotate key* next to the hub's own key on the
+Machines page gives the hub a new key and tells each machine, calling with
+the old key one last time; the machine trusts the new key from then on and
+drops the old one the first time the hub calls with it. A machine that's
+offline keeps being called with the old key, and is told when it next
+answers. The old key is kept as `link/previous-*.pem` until every machine
+has been told, then deleted.
+
 **Where this lives.** Each sooth keeps its key in `link/` beside its config
 file (`~/.config/sooth/link/`: `cert.pem`, and `key.pem` readable only by
 you). The hub's paired machines are in `~/.config/sooth/machines.toml`; an

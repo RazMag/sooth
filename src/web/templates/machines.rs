@@ -37,9 +37,20 @@ pub fn machines_page(p: MachinesPage<'_>) -> Markup {
         (page_header("Machines", html! {
             a.btn.btn-sm.btn-primary href="#add" { (icon(Icon::Plus)) span { "Add machine" } }
         }))
-        p.page-meta {
-            "This hub: " strong { (p.hub_name) } " · key "
-            code.fingerprint { (p.hub_fingerprint) }
+        div.page-meta.hub-key {
+            span {
+                "This hub: " strong { (p.hub_name) } " · key "
+                code.fingerprint { (p.hub_fingerprint) }
+            }
+            @if !p.rows.is_empty() {
+                form.inline-form method="post" action="/machines/rotate-hub"
+                    onsubmit="return confirm('Give this hub a new key? Each machine is told the new key; one that is offline is told when it next answers.')" {
+                    (csrf_input(p.csrf))
+                    button.btn.btn-ghost.btn-sm type="submit" title="Rotate this hub's key" {
+                        (icon(Icon::Key)) span { "Rotate key" }
+                    }
+                }
+            }
         }
         @if let Some(msg) = p.notice { div.banner.banner-success { (msg) } }
         @if let Some(msg) = p.error { (banner(BannerKind::Error, msg)) }
@@ -145,6 +156,9 @@ fn machine_row(row: &Row, csrf: &str) -> Markup {
                 (e.permission.label())
                 @if e.rotating_from.is_some() {
                     div.field-hint { "Switching to a new key; finishes when it next answers." }
+                }
+                @if e.old_hub_key {
+                    div.field-hint { "Knows this hub's old key; it's told the new one when it next answers." }
                 }
             }
             td.registry-row-actions {
@@ -303,6 +317,7 @@ mod tests {
             agent_port: None,
             fingerprint: Identity::generate().unwrap().fingerprint,
             rotating_from: None,
+            old_hub_key: false,
             permission: Permission::ReadOnly,
             added_at: 0,
         }
@@ -339,13 +354,14 @@ mod tests {
         assert!(html.contains(r#"action="/machines/add""#));
         assert!(html.contains(r#"aria-current="page""#));
         assert!(
-            !html.contains("/machines/rotate"),
+            !html.contains(r#"action="/machines/rotate""#),
             "a read-only hub can't change the machine's key"
         );
 
         let mut full = entry();
         full.permission = Permission::Full;
         full.rotating_from = Some(full.fingerprint);
+        full.old_hub_key = true;
         let rows = [Row {
             entry: full,
             reach: Reach::Offline {
@@ -367,6 +383,8 @@ mod tests {
         .into_string();
         assert!(html.contains(r#"action="/machines/rotate""#));
         assert!(html.contains("Switching to a new key"));
+        assert!(html.contains(r#"action="/machines/rotate-hub""#));
+        assert!(html.contains("Knows this hub's old key"));
     }
 
     #[test]

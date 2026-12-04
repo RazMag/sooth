@@ -40,6 +40,10 @@ pub struct TrustedHub {
     pub name: String,
     pub permission: Permission,
     pub paired_at: u64,
+    /// The key the hub said it's moving to; trusted too, and becomes
+    /// `fingerprint` the first time the hub calls with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Fingerprint>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -127,13 +131,50 @@ impl HubStore {
         self.hubs.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// The hub with this key -- its pinned one, or the next one it
+    /// announced, which is then pinned in place of the old.
     pub fn find(&self, fingerprint: &Fingerprint) -> Option<TrustedHub> {
-        self.hubs
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        {
+            let hubs = self.hubs.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(hub) = hubs.iter().find(|h| &h.fingerprint == fingerprint) {
+                return Some(hub.clone());
+            }
+            if !hubs.iter().any(|h| h.next.as_ref() == Some(fingerprint)) {
+                return None;
+            }
+        }
+        let mut hubs = self.hubs.write().unwrap_or_else(|e| e.into_inner());
+        let hub = hubs
+            .iter_mut()
+            .find(|h| h.next.as_ref() == Some(fingerprint))?;
+        let old = std::mem::replace(&mut hub.fingerprint, *fingerprint);
+        hub.next = None;
+        let found = hub.clone();
+        if let Err(e) = self.save(&hubs) {
+            tracing::error!(error = %e, "couldn't save the hub's new key");
+        }
+        tracing::info!(hub = %found.name, %old, new = %fingerprint, "a hub moved to its new key");
+        Some(found)
+    }
+
+    /// Notes the next key the hub `current` will call with.
+    pub fn announce(&self, current: &Fingerprint, next: Fingerprint) -> anyhow::Result<()> {
+        let mut hubs = self.hubs.write().unwrap_or_else(|e| e.into_inner());
+        if hubs
             .iter()
-            .find(|h| &h.fingerprint == fingerprint)
-            .cloned()
+            .any(|h| h.fingerprint == next && h.fingerprint != *current)
+        {
+            anyhow::bail!("that key belongs to another hub");
+        }
+        let hub = hubs
+            .iter_mut()
+            .find(|h| &h.fingerprint == current)
+            .ok_or_else(|| anyhow::anyhow!("this hub isn't paired"))?;
+        if hub.fingerprint == next {
+            return Ok(());
+        }
+        hub.next = Some(next);
+        self.save(&hubs)
     }
 
     fn save(&self, hubs: &[TrustedHub]) -> anyhow::Result<()> {
@@ -184,6 +225,7 @@ impl HubStore {
             name: name.chars().take(64).collect(),
             permission: current.permission,
             paired_at: now_secs(),
+            next: None,
         };
         let mut hubs = self.hubs.write().unwrap_or_else(|e| e.into_inner());
         hubs.retain(|h| h.fingerprint != fingerprint);
@@ -283,5 +325,33 @@ mod tests {
             store.pair("AAAA-BBBB-CCCC", fp(), "x"),
             Err(PairRefused::Expired)
         );
+    }
+
+    #[test]
+    fn a_hub_announces_its_next_key_which_is_pinned_on_first_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = HubStore::load(dir.path()).unwrap();
+        let (old, new, other) = (
+            crate::link::Identity::generate().unwrap().fingerprint,
+            crate::link::Identity::generate().unwrap().fingerprint,
+            crate::link::Identity::generate().unwrap().fingerprint,
+        );
+        let code = store.issue_code(Permission::Full).unwrap();
+        store.pair(&code, old, "hub01").unwrap();
+        let code = store.issue_code(Permission::ReadOnly).unwrap();
+        store.pair(&code, other, "hub02").unwrap();
+
+        assert!(store.announce(&old, other).is_err(), "another hub's key");
+        store.announce(&old, new).unwrap();
+        assert!(
+            store.find(&old).is_some(),
+            "the old key works until the new one is used"
+        );
+        let hub = store.find(&new).unwrap();
+        assert_eq!((hub.name.as_str(), hub.fingerprint), ("hub01", new));
+        assert!(store.find(&old).is_none());
+
+        let reloaded = HubStore::load(dir.path()).unwrap();
+        assert_eq!(reloaded.find(&new).unwrap().permission, Permission::Full);
     }
 }

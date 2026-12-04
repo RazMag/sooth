@@ -243,6 +243,7 @@ mod tests {
             agent_port: None,
             fingerprint: Identity::generate().unwrap().fingerprint,
             rotating_from: None,
+            old_hub_key: false,
             permission,
             added_at: 0,
         }

@@ -235,6 +235,18 @@ impl RemoteMachine {
         self.get(url, file_name).await
     }
 
+    /// Tells the agent the key this hub will call with from now on.
+    pub async fn announce_hub_key(&self, fingerprint: Fingerprint) -> Result<(), AppError> {
+        self.agent
+            .call(
+                Method::POST,
+                self.agent.url(&["pair", "key"]),
+                Some(&KeyChoice { fingerprint }),
+                "pair",
+            )
+            .await
+    }
+
     /// Asks the agent to forget this hub.
     pub async fn unpair(&self) -> Result<(), AppError> {
         self.agent

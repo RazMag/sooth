@@ -40,6 +40,11 @@ All notable changes to sooth are documented here. The format follows
   access; the bulk bar works across machines too. A machine that stops
   answering keeps showing what it last reported, marked offline, with its
   actions off and a Retry.
+- **Rotate this hub's key (v2 work in progress).** *Rotate key* beside the
+  hub's key on Machines gives the hub a new one and tells every machine.
+  A machine that's offline is still called with the old key and is told
+  when it comes back; the old key is deleted once every machine knows the
+  new one.
 - **Rotate a machine's key (v2 work in progress).** Machines has a key
   button per machine that has its agent make a new key and switch to it
   while running. The hub saves the new key first and accepts either until

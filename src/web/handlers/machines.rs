@@ -39,6 +39,10 @@ enum Flash {
         fingerprint: String,
         other_hubs: Vec<String>,
     },
+    HubRotated {
+        fingerprint: String,
+        waiting: Vec<String>,
+    },
 }
 
 async fn stash(session: &Session, flash: Flash) {
@@ -112,6 +116,20 @@ async fn render_list(
                     " It was also paired with " (other_hubs.join(", "))
                     ", which " (if other_hubs.len() == 1 { "has" } else { "have" })
                     " to pair with it again."
+                }
+            },
+            Flash::HubRotated {
+                fingerprint,
+                waiting,
+            } => html! {
+                "This hub has a new key: " code.fingerprint { (fingerprint) } "."
+                @if waiting.is_empty() {
+                    " Every machine has been told."
+                } @else {
+                    " " (waiting.join(", ")) " didn't answer and "
+                    (if waiting.len() == 1 { "is" } else { "are" })
+                    " called with the old key until told, when "
+                    (if waiting.len() == 1 { "it next answers" } else { "they next answer" }) "."
                 }
             },
         });
@@ -371,6 +389,38 @@ pub async fn rotate(
                 StatusCode::BAD_GATEWAY
             };
             Ok(render_list(&state, &session, "", Some(&message), status).await)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct RotateHubForm {
+    csrf_token: String,
+}
+
+/// Gives this hub a new key and tells every machine (see
+/// `Fleet::rotate_hub_key`).
+pub async fn rotate_hub(
+    State(state): State<AppState>,
+    session: Session,
+    Form(form): Form<RotateHubForm>,
+) -> Result<Response, PageError> {
+    check_csrf(&session, &form.csrf_token).await?;
+    match state.fleet.rotate_hub_key().await {
+        Ok((fingerprint, waiting)) => {
+            stash(
+                &session,
+                Flash::HubRotated {
+                    fingerprint: fingerprint.to_string(),
+                    waiting,
+                },
+            )
+            .await;
+            Ok(Redirect::to("/machines").into_response())
+        }
+        Err(e) => {
+            let message = format!("Couldn't change this hub's key: {}", e.user_message());
+            Ok(render_list(&state, &session, "", Some(&message), e.status()).await)
         }
     }
 }
