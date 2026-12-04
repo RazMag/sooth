@@ -247,6 +247,18 @@ pub fn shell(title: &str, active: Option<NavItem>, health: Option<Health>, body:
                                 }
                             }
                         }
+                        // How the live connections stand: this browser's to
+                        // the hub (`frontend/connection.js` shows the first
+                        // line while the event stream is down) and the hub's
+                        // to its machines (`handlers::machines::status`).
+                        div.conn {
+                            div.conn-hub role="status" {
+                                span.machine-dot.is-offline aria-hidden="true" {}
+                                "Reconnecting to this hub…"
+                            }
+                            div.conn-machines hx-get="/machines/status"
+                                hx-trigger="load, sse:machines-changed" hx-swap="innerHTML" {}
+                        }
                         div.sidebar-version { "v" (env!("CARGO_PKG_VERSION")) }
                         div.sidebar-footer {
                             a class={

@@ -15,6 +15,11 @@ pub struct Row {
     pub reach: Reach,
     /// `HTTPS` or `SSH`.
     pub via: &'static str,
+    /// When it last answered, as "3m ago"; `None` if it hasn't since the
+    /// hub started.
+    pub last_answered: Option<String>,
+    /// Why the hub won't act on it (`Fleet::version_gap`).
+    pub gap: Option<String>,
 }
 
 pub struct MachinesPage<'a> {
@@ -133,6 +138,10 @@ fn machine_row(row: &Row, csrf: &str) -> Markup {
                         @if let Some(os) = &facts.os { " · " (os) }
                     }
                 }
+                @let key = e.fingerprint.to_string();
+                div.machine-sub title={"Its key: " (key)} {
+                    "key " code.fingerprint { (key.get(..14).unwrap_or(&key)) "…" }
+                }
             }
             td {
                 @match &row.reach {
@@ -142,15 +151,22 @@ fn machine_row(row: &Row, csrf: &str) -> Markup {
                     }
                     Reach::Offline { reason } => {
                         span.badge.badge-failed title=(reason) { "Offline" }
-                        div.field-hint { (reason) }
+                        div.field-hint {
+                            (reason) ". "
+                            @match &row.last_answered {
+                                Some(ago) => { "Last answered " (ago) "." }
+                                None => "It hasn't answered since this hub started.",
+                            }
+                        }
                     }
+                }
+                @if let Some(gap) = &row.gap {
+                    div.field-hint.machine-gap { (gap) }
                 }
             }
             td {
                 code { (e.address) }
-                @if row.via == "SSH" {
-                    " " span.chip.chip-muted title="Through an SSH tunnel" { "SSH" }
-                }
+                " " span.chip.chip-muted title=(if row.via == "SSH" { "Through an SSH tunnel" } else { "Straight to the agent, over HTTPS" }) { (row.via) }
             }
             td.nowrap {
                 (e.permission.label())
@@ -192,6 +208,22 @@ fn machine_row(row: &Row, csrf: &str) -> Markup {
                         aria-label={"Unpair " (e.name)} title="Unpair" {
                         (icon(Icon::Trash))
                     }
+                }
+            }
+        }
+    }
+}
+
+/// The sidebar's line about machines that aren't answering (`names`), or
+/// nothing when every machine is.
+pub fn connection_status(names: &[String]) -> Markup {
+    html! {
+        @if !names.is_empty() {
+            a.conn-line href="/machines" title="The hub asks again every 30 seconds" {
+                span.machine-dot.is-offline aria-hidden="true" {}
+                @match names {
+                    [one] => { (one) " isn't answering" },
+                    many => { (many.len()) " machines aren't answering" },
                 }
             }
         }
@@ -331,6 +363,8 @@ mod tests {
                 reason: "couldn't reach it".into(),
             },
             via: "SSH",
+            last_answered: Some("3m ago".into()),
+            gap: None,
         }];
         let html = machines_page(MachinesPage {
             csrf: "tok",
@@ -349,6 +383,7 @@ mod tests {
         assert!(html.contains(">SSH<"));
         assert!(html.contains(r#"id="machine-pi""#));
         assert!(html.contains("Offline"));
+        assert!(html.contains("Last answered 3m ago"));
         assert!(html.contains("Read-only"));
         assert!(html.contains(r#"action="/machines/remove""#));
         assert!(html.contains(r#"action="/machines/add""#));
@@ -368,6 +403,8 @@ mod tests {
                 reason: "couldn't reach it".into(),
             },
             via: "HTTPS",
+            last_answered: None,
+            gap: Some("Pi runs sooth 1.0.0, older than this hub; update sooth there to manage it from here.".into()),
         }];
         let html = machines_page(MachinesPage {
             csrf: "tok",
@@ -385,6 +422,23 @@ mod tests {
         assert!(html.contains("Switching to a new key"));
         assert!(html.contains(r#"action="/machines/rotate-hub""#));
         assert!(html.contains("Knows this hub's old key"));
+        assert!(html.contains("hasn't answered since this hub started"));
+        assert!(html.contains("update sooth there"));
+    }
+
+    #[test]
+    fn the_sidebar_says_which_machines_arent_answering() {
+        assert_eq!(connection_status(&[]).into_string(), "");
+        assert!(
+            connection_status(&["Pi".into()])
+                .into_string()
+                .contains("Pi isn't answering")
+        );
+        assert!(
+            connection_status(&["Pi".into(), "NAS".into()])
+                .into_string()
+                .contains("2 machines aren't answering")
+        );
     }
 
     #[test]

@@ -456,6 +456,18 @@ impl Fleet {
         .await
     }
 
+    /// Why the hub won't act on machine `id`, when the agent API version it
+    /// last reported isn't this hub's: an older agent may not understand
+    /// what the hub sends, and a newer one may expect more.
+    pub fn version_gap(&self, id: &str) -> Option<String> {
+        let seen = self.seen(id)?;
+        let Reach::Online { facts, .. } = &seen.reach else {
+            return None;
+        };
+        let name = self.get(id).map(|m| m.entry.name).unwrap_or_default();
+        version_gap(&name, facts)
+    }
+
     /// The last units of `kinds` the machine `id` gave, without asking it.
     pub fn cached(&self, id: &str, kinds: &[UnitKind]) -> Option<UnitListing> {
         self.inner
@@ -750,6 +762,9 @@ impl Fleet {
                 "this hub has read-only access to that machine, so it can't change its key",
             ));
         }
+        if let Some(gap) = self.version_gap(id) {
+            return Err(invalid(gap));
+        }
         let next = match linked.remote.next_key().await {
             Ok(next) => next,
             Err(AppError::NotFound(_)) => {
@@ -796,6 +811,22 @@ impl Fleet {
             .await
             .map_err(|e| AppError::Remote(linked.reason(&e)))?;
         Ok(())
+    }
+}
+
+/// See [`Fleet::version_gap`].
+pub fn version_gap(name: &str, facts: &Facts) -> Option<String> {
+    use std::cmp::Ordering;
+    match facts.api_version.cmp(&API_VERSION) {
+        Ordering::Equal => None,
+        Ordering::Less => Some(format!(
+            "{name} runs sooth {}, older than this hub; update sooth there to manage it from here.",
+            facts.sooth_version
+        )),
+        Ordering::Greater => Some(format!(
+            "{name} runs sooth {}, newer than this hub; update this hub to manage it.",
+            facts.sooth_version
+        )),
     }
 }
 
@@ -955,6 +986,24 @@ fn no_answer() -> String {
 mod tests {
     use super::*;
     use crate::machine::remote::tests::{fake, spawn_agent};
+
+    #[test]
+    fn a_machine_on_another_api_version_says_which_side_to_update() {
+        let mut facts = fake().facts();
+        assert_eq!(version_gap("Pi", &facts), None);
+        facts.api_version = 0;
+        assert!(
+            version_gap("Pi", &facts)
+                .unwrap()
+                .contains("update sooth there")
+        );
+        facts.api_version = API_VERSION + 1;
+        assert!(
+            version_gap("Pi", &facts)
+                .unwrap()
+                .contains("update this hub")
+        );
+    }
 
     #[test]
     fn a_machines_host_comes_from_its_address() {

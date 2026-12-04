@@ -40,6 +40,13 @@ All notable changes to sooth are documented here. The format follows
   access; the bulk bar works across machines too. A machine that stops
   answering keeps showing what it last reported, marked offline, with its
   actions off and a Retry.
+- **Machine details and connection state (v2 work in progress).** The
+  Machines page shows each machine's sooth version, how the hub reaches it
+  (HTTPS or SSH), its latency and key, and when an offline machine last
+  answered. A machine whose sooth speaks another agent API version is
+  shown read-only, with which side to update. The sidebar says
+  "Reconnecting to this hub…" while the browser's live connection is
+  down, and which machines aren't answering.
 - **Rotate this hub's key (v2 work in progress).** *Rotate key* beside the
   hub's key on Machines gives the hub a new one and tells every machine.
   A machine that's offline is still called with the old key and is told

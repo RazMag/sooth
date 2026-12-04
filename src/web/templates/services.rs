@@ -138,6 +138,9 @@ pub struct MachineHeader<'a> {
     /// This hub's own machine.
     pub local: bool,
     pub state: HeaderState<'a>,
+    /// Why its units can't be acted on from here, when its sooth speaks
+    /// another agent API version (`Fleet::version_gap`).
+    pub gap: Option<&'a str>,
 }
 
 /// The row heading one machine's units on a page that lists several. Its
@@ -173,6 +176,7 @@ pub fn machine_row(h: &MachineHeader, colspan: usize, retry: &str) -> Markup {
                             span.machine-head-warn { "Offline: " (reason) "." }
                         }
                     }
+                    @if let Some(gap) = h.gap { span.machine-head-warn { (gap) } }
                     @if !online {
                         button.btn.btn-sm.btn-ghost type="button" hx-get=(retry)
                             hx-target={"#" (super::list::ROWS_ID)} hx-swap="innerHTML" {
@@ -239,6 +243,7 @@ mod tests {
                 name: "Pi",
                 local: false,
                 state: HeaderState::Live { count: 1 },
+                gap: None,
             },
             6,
             "/services/rows",
@@ -258,6 +263,7 @@ mod tests {
                     ago: "5m ago".into(),
                     reason: "no answer within 4 seconds",
                 },
+                gap: None,
             },
             6,
             "/services/rows",
@@ -273,6 +279,7 @@ mod tests {
                 name: "Pi",
                 local: false,
                 state: HeaderState::Unreachable { reason: "refused" },
+                gap: None,
             },
             6,
             "/services/rows",

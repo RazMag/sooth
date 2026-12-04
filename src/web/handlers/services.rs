@@ -82,6 +82,8 @@ enum Block {
     Remote {
         linked: Linked,
         listing: Listing,
+        /// See `Fleet::version_gap`.
+        gap: Option<String>,
     },
 }
 
@@ -90,7 +92,12 @@ async fn load_blocks(state: &AppState, scope: &Scope) -> Result<Vec<Block>, AppE
     let remotes = scope.remotes(&state.fleet);
     let remote = join_all(remotes.into_iter().map(|linked| async move {
         let listing = state.fleet.listing(&linked, KINDS).await;
-        Block::Remote { linked, listing }
+        let gap = state.fleet.version_gap(&linked.entry.id);
+        Block::Remote {
+            linked,
+            listing,
+            gap,
+        }
     }));
     let local = async {
         if !scope.includes_local() {
@@ -135,6 +142,7 @@ fn render_rows(blocks: &[Block], csrf: &str, view: ListView, scope: &Scope) -> M
                             name: &hub_name,
                             local: true,
                             state: HeaderState::Live { count: listed(units) },
+                            gap: None,
                         }, spec.width(), &retry))
                     }
                     (list_rows(spec, units, csrf, all, &ListContext {
@@ -148,7 +156,7 @@ fn render_rows(blocks: &[Block], csrf: &str, view: ListView, scope: &Scope) -> M
                         on: None,
                     }))
                 }
-                Block::Remote { linked, listing } => {
+                Block::Remote { linked, listing, gap } => {
                     @let entry = &linked.entry;
                     @let state = match listing {
                         Listing::Live((units, _)) => HeaderState::Live { count: listed(units) },
@@ -159,11 +167,11 @@ fn render_rows(blocks: &[Block], csrf: &str, view: ListView, scope: &Scope) -> M
                         },
                         Listing::Unreachable { reason } => HeaderState::Unreachable { reason },
                     };
-                    (machine_row(&MachineHeader { id: &entry.id, name: &entry.name, local: false, state }, spec.width(), &retry))
+                    (machine_row(&MachineHeader { id: &entry.id, name: &entry.name, local: false, state, gap: gap.as_deref() }, spec.width(), &retry))
                     @if let Some((units, all)) = listing.units() {
                         @let on = OnMachine {
                             id: &entry.id,
-                            actions: listing.is_live() && entry.permission == Permission::Full,
+                            actions: listing.is_live() && entry.permission == Permission::Full && gap.is_none(),
                         };
                         (list_rows(spec, units, csrf, all, &ListContext {
                             known: &[],
@@ -378,6 +386,9 @@ async fn act_remote(
         .get(machine)
         .ok_or_else(|| AppError::NotFound(format!("machine '{machine}'")))?;
     let action = Action::parse(action).ok_or_else(|| AppError::NotFound(action.to_string()))?;
+    if let Some(gap) = state.fleet.version_gap(machine) {
+        return Err(AppError::Remote(gap));
+    }
     linked.machine().act(file, action).await?;
     Ok(())
 }

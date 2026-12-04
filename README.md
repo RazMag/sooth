@@ -354,6 +354,12 @@ on the wire. The agent listens on `127.0.0.1:8421` by default; set
 to reach it. Unpairing from the Machines page also makes the agent forget
 the hub.
 
+**Versions.** Each machine reports the agent API version its sooth
+speaks. One on another version than the hub (an older sooth there, or an
+older hub) is shown read-only, with which side to update; Machines lists
+each machine's sooth version, link, latency and key, and the sidebar
+says which machines aren't answering.
+
 **Rotating a machine's key.** The key button on a machine's row (with Full
 access) has its agent make a new key and switch to it, without a restart.
 The hub saves the new key before asking the agent to switch and accepts

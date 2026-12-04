@@ -41,6 +41,7 @@ impl LocalMachine {
             sooth_version: env!("CARGO_PKG_VERSION").to_string(),
             quadlet_dir: self.quadlet_dir.display().to_string(),
             health: self.health.get(),
+            api_version: crate::link::API_VERSION,
         }
     }
 
