@@ -18,6 +18,7 @@ use super::api::{
 };
 use super::{Action, Facts, UnitRecord};
 use crate::error::AppError;
+use crate::events::MachineChange;
 use crate::journal::LogLine;
 use crate::link::verify::PinnedServer;
 use crate::link::{Fingerprint, Identity};
@@ -115,6 +116,38 @@ impl Agent {
     }
 }
 
+/// What [`RemoteMachine::watch`] hands its caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Watched {
+    /// The stream is open: the agent answered and is pinned.
+    Open,
+    Change(MachineChange),
+}
+
+/// How long the event stream may stay silent: the agent sends a keep-alive
+/// every `EVENTS_KEEP_ALIVE`, so three missed means the link is gone.
+pub const WATCH_IDLE: Duration = Duration::from_secs(45);
+
+/// Splits complete Server-Sent Events off the front of `buf` and returns
+/// each one's data (its `data:` lines joined). Comments, other fields and
+/// events without data are dropped.
+fn take_events(buf: &mut Vec<u8>) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Some(end) = buf.windows(2).position(|w| w == b"\n\n") {
+        let block: Vec<u8> = buf.drain(..end + 2).collect();
+        let text = String::from_utf8_lossy(&block);
+        let data: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("data:"))
+            .map(|d| d.strip_prefix(' ').unwrap_or(d))
+            .collect();
+        if !data.is_empty() {
+            out.push(data.join("\n"));
+        }
+    }
+    out
+}
+
 /// The innermost cause too: reqwest's own message for a refused handshake
 /// is just "error sending request".
 fn error_chain(e: &dyn std::error::Error) -> String {
@@ -199,6 +232,63 @@ impl RemoteMachine {
                 "key",
             )
             .await
+    }
+
+    /// Follows the agent's event stream, handing each change to `on`, until
+    /// the stream ends (`Ok`) or fails. `on` gets [`Watched::Open`] first,
+    /// once the agent has answered.
+    pub async fn watch(&self, mut on: impl FnMut(Watched)) -> Result<(), AppError> {
+        let lost = |e: &dyn std::error::Error| {
+            AppError::Remote(format!("lost {}: {}", self.agent.base, error_chain(e)))
+        };
+        let mut res = self
+            .agent
+            .http
+            .get(self.agent.url(&["events"]))
+            // The stream is meant to stay open; silence is caught below.
+            .timeout(Duration::from_secs(24 * 60 * 60))
+            .send()
+            .await
+            .map_err(|e| {
+                AppError::Remote(format!(
+                    "couldn't reach {}: {}",
+                    self.agent.base,
+                    error_chain(&e)
+                ))
+            })?;
+        if !res.status().is_success() {
+            let status = res.status();
+            let message = res
+                .json::<ApiErrorBody>()
+                .await
+                .map(|b| b.error)
+                .unwrap_or_else(|_| status.to_string());
+            return Err(AppError::Remote(message));
+        }
+        on(Watched::Open);
+        let mut buf = Vec::new();
+        loop {
+            let chunk = match tokio::time::timeout(WATCH_IDLE, res.chunk()).await {
+                Ok(Ok(Some(chunk))) => chunk,
+                Ok(Ok(None)) => return Ok(()),
+                Ok(Err(e)) => return Err(lost(&e)),
+                Err(_) => {
+                    return Err(AppError::Remote(format!(
+                        "{} went quiet for {} seconds",
+                        self.agent.base,
+                        WATCH_IDLE.as_secs()
+                    )));
+                }
+            };
+            buf.extend_from_slice(&chunk);
+            for data in take_events(&mut buf) {
+                match serde_json::from_str(&data) {
+                    Ok(change) => on(Watched::Change(change)),
+                    // A newer agent's kind of change: skip it.
+                    Err(e) => tracing::debug!(error = %e, "skipped an unknown agent event"),
+                }
+            }
+        }
     }
 
     async fn get<T: DeserializeOwned>(&self, url: Url, subject: &str) -> Result<T, AppError> {
@@ -304,6 +394,9 @@ pub mod tests {
         pub url: String,
         pub key: Arc<AgentKey>,
         pub hubs: Arc<HubStore>,
+        /// The agent's own event channel: what's sent here reaches `/events`.
+        pub events: crate::events::EventSender,
+        _shutdown: tokio::sync::watch::Sender<bool>,
         _dir: tempfile::TempDir,
     }
 
@@ -311,10 +404,14 @@ pub mod tests {
         let dir = tempfile::tempdir().unwrap();
         let key = Arc::new(AgentKey::load(dir.path()).unwrap());
         let hubs = Arc::new(HubStore::load(dir.path()).unwrap());
+        let (events, _) = tokio::sync::broadcast::channel(16);
+        let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
         let app = router(ApiState {
             machine: Machine::Fake(fake),
             hubs: hubs.clone(),
             key: key.clone(),
+            events: events.clone(),
+            shutdown: shutdown_rx,
         });
         let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = tcp.local_addr().unwrap();
@@ -331,6 +428,8 @@ pub mod tests {
             url: format!("https://{addr}"),
             key,
             hubs,
+            events,
+            _shutdown: shutdown,
             _dir: dir,
         }
     }
@@ -480,6 +579,65 @@ pub mod tests {
 
         // Plain http is refused before any connection.
         assert!(RemoteMachine::new("http://127.0.0.1:1", &stranger, fp).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_paired_hub_follows_the_agents_changes() {
+        use crate::events::DashboardEvent;
+        let agent = spawn_agent(fake()).await;
+        let (_hub, remote) = linked(&agent, Permission::ReadOnly).await;
+        let Machine::Remote(r) = remote else {
+            unreachable!()
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let watching = tokio::spawn(async move { r.watch(|w| tx.send(w).unwrap()).await });
+        assert_eq!(rx.recv().await, Some(Watched::Open));
+
+        let status = UnitStatus::not_found();
+        agent
+            .events
+            .send(DashboardEvent::Status {
+                service: "web.service".into(),
+                status: status.clone(),
+            })
+            .unwrap();
+        // Only changes to its units travel; this hub's own kinds don't.
+        agent.events.send(DashboardEvent::GitSyncChanged).unwrap();
+        agent.events.send(DashboardEvent::UnitsChanged).unwrap();
+        assert_eq!(
+            rx.recv().await,
+            Some(Watched::Change(MachineChange::Status {
+                service: "web.service".into(),
+                status
+            }))
+        );
+        assert_eq!(
+            rx.recv().await,
+            Some(Watched::Change(MachineChange::UnitsChanged))
+        );
+        watching.abort();
+    }
+
+    #[tokio::test]
+    async fn a_stranger_gets_no_events() {
+        let agent = spawn_agent(fake()).await;
+        let stranger = Identity::generate().unwrap();
+        let r = RemoteMachine::new(&agent.url, &stranger, agent.key.fingerprint()).unwrap();
+        let mut opened = false;
+        let res = r.watch(|_| opened = true).await;
+        assert!(matches!(res, Err(AppError::Remote(m)) if m.contains("isn't paired")));
+        assert!(!opened);
+    }
+
+    #[test]
+    fn events_are_split_off_as_they_complete() {
+        let mut buf =
+            b": keep-alive\n\ndata: {\"a\":1}\n\ndata: one\ndata: two\n\ndata: par".to_vec();
+        assert_eq!(take_events(&mut buf), vec!["{\"a\":1}", "one\ntwo"]);
+        assert_eq!(buf, b"data: par");
+        buf.extend_from_slice(b"tial\n\n");
+        assert_eq!(take_events(&mut buf), vec!["partial"]);
+        assert!(buf.is_empty());
     }
 
     #[tokio::test]

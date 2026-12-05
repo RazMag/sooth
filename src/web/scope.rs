@@ -59,6 +59,32 @@ impl Scope {
     }
 
     /// The paired machines in scope.
+    /// The htmx triggers that redraw a fragment showing the paired
+    /// machines in scope, or `None` when there are none: one coming or
+    /// going, an action on one from this page, a change each one's agent
+    /// reported (`fleet::relay`), and every two minutes in case a stream
+    /// is quietly down. `local` is put in front: what redraws it for this
+    /// hub's own changes.
+    pub fn refresh_on(&self, fleet: &Fleet, local: &str) -> String {
+        let remotes = self.remotes(fleet);
+        if remotes.is_empty() {
+            return local.to_string();
+        }
+        let mut triggers: Vec<String> = Vec::new();
+        if !local.is_empty() {
+            triggers.push(local.to_string());
+        }
+        triggers.push("sse:machines-changed".into());
+        triggers.push("machine-units-changed from:body".into());
+        triggers.extend(
+            remotes
+                .iter()
+                .map(|m| format!("sse:machine-{} delay:500ms", m.entry.id)),
+        );
+        triggers.push("every 120s".into());
+        triggers.join(", ")
+    }
+
     pub fn remotes(&self, fleet: &Fleet) -> Vec<Linked> {
         match self {
             Self::All => fleet.machines(),

@@ -126,6 +126,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/machines/status", get(machines::status))
         .route("/machines/{id}/units/{file_name}", get(remote_unit::show))
         .route(
+            "/machines/{id}/units/{file_name}/live",
+            get(remote_unit::live),
+        )
+        .route(
             "/machines/{id}/units/{file_name}/edit",
             get(remote_unit::edit_form).post(remote_unit::edit_submit),
         )

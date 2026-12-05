@@ -246,16 +246,9 @@ fn now_secs() -> u64 {
     now_usec() / 1_000_000
 }
 
-/// What redraws the body: this hub's own changes, and -- since other
-/// machines don't push theirs yet -- a machine coming or going and every
-/// 30 seconds while any is in scope.
-fn refresh_trigger(scope: &Scope, state: &AppState) -> &'static str {
-    if scope.remotes(&state.fleet).is_empty() {
-        "sse:units-changed, sse:any-status delay:500ms, sse:image-tags-changed"
-    } else {
-        "sse:units-changed, sse:any-status delay:500ms, sse:image-tags-changed, sse:machines-changed, machine-units-changed from:body, every 30s"
-    }
-}
+/// What redraws the body for this hub's own changes; see
+/// [`Scope::refresh_on`] for the other machines'.
+const LOCAL_REFRESH: &str = "sse:units-changed, sse:any-status delay:500ms, sse:image-tags-changed";
 
 pub async fn page(
     State(state): State<AppState>,
@@ -271,7 +264,7 @@ pub async fn page(
         now: now_secs(),
         scopes: scope.choices(&state.fleet, "/"),
         body_route: &body_route,
-        refresh: refresh_trigger(&scope, &state),
+        refresh: &scope.refresh_on(&state.fleet, LOCAL_REFRESH),
         creates: scope.includes_local(),
         health: state.health.get(),
     }))
