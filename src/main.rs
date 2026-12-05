@@ -193,6 +193,19 @@ async fn run_agent() -> anyhow::Result<()> {
     let systemd_client = systemd::Client::connect().await?;
     let health = health::HealthCell::new(health::Health::check());
 
+    // The same live watches a hub runs, relayed to paired hubs by
+    // `GET /api/v1/events`.
+    let (events_tx, _rx) = broadcast::channel(256);
+    let watch_task = systemd::watch::spawn(
+        systemd_client.clone(),
+        events_tx.clone(),
+        quadlet_dir.clone(),
+    )
+    .await?;
+    let (_watcher, fs_watch_task) =
+        watch_quadlets(&quadlet_dir, systemd_client.clone(), events_tx.clone())?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+
     let machine = machine::Machine::Local(machine::local::LocalMachine::new(
         Arc::new(quadlet_dir),
         Arc::new(systemd_client),
@@ -202,6 +215,8 @@ async fn run_agent() -> anyhow::Result<()> {
         machine,
         hubs: hubs.clone(),
         key: key.clone(),
+        events: events_tx,
+        shutdown: shutdown_rx,
     });
 
     let addr = config.agent_bind_addr;
@@ -221,7 +236,6 @@ async fn run_agent() -> anyhow::Result<()> {
         }
     }
 
-    let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<link::listener::Peer>(),
@@ -232,8 +246,40 @@ async fn run_agent() -> anyhow::Result<()> {
         Arc::new(AtomicBool::new(false)),
     ))
     .await?;
+    watch_task.abort();
+    fs_watch_task.abort();
     info!("agent shut down cleanly");
     Ok(())
+}
+
+/// Watches the quadlet directory itself, debounces bursts (editors
+/// write-then-rename), then reloads systemd and announces
+/// `DashboardEvent::UnitsChanged`. The watcher must be kept alive; the task
+/// is aborted on shutdown.
+fn watch_quadlets(
+    quadlet_dir: &std::path::Path,
+    systemd_client: systemd::Client,
+    events_tx: events::EventSender,
+) -> anyhow::Result<(notify::RecommendedWatcher, tokio::task::JoinHandle<()>)> {
+    let (fs_changed_tx, mut fs_changed_rx) = broadcast::channel(16);
+    let watcher = quadlet::discovery::watch(quadlet_dir, fs_changed_tx)?;
+    let task = tokio::spawn(async move {
+        loop {
+            if fs_changed_rx.recv().await.is_err() {
+                break;
+            }
+            // Debounce: collapse a burst of events (e.g. an editor's
+            // write-then-rename) into a single reload + refresh.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            while fs_changed_rx.try_recv().is_ok() {}
+
+            if let Err(e) = systemd_client.reload().await {
+                error!(error = %e, "failed to reload systemd after external quadlet change");
+            }
+            let _ = events_tx.send(events::DashboardEvent::UnitsChanged);
+        }
+    });
+    Ok((watcher, task))
 }
 
 /// Prompts for a password on stderr (not echoed) and prints an argon2 hash
@@ -357,31 +403,9 @@ async fn run() -> anyhow::Result<()> {
     )
     .await?;
 
-    // External-edit detection: watch the quadlet directory itself, debounce
-    // bursts (editors write-then-rename), then reload systemd and notify the
-    // UI that the unit list may have changed.
-    let (fs_changed_tx, mut fs_changed_rx) = broadcast::channel(16);
-    let _watcher = quadlet::discovery::watch(&quadlet_dir, fs_changed_tx)?;
-    let fs_watch_task = {
-        let systemd_client = systemd_client.clone();
-        let events_tx = events_tx.clone();
-        tokio::spawn(async move {
-            loop {
-                if fs_changed_rx.recv().await.is_err() {
-                    break;
-                }
-                // Debounce: collapse a burst of events (e.g. an editor's
-                // write-then-rename) into a single reload + refresh.
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                while fs_changed_rx.try_recv().is_ok() {}
-
-                if let Err(e) = systemd_client.reload().await {
-                    error!(error = %e, "failed to reload systemd after external quadlet change");
-                }
-                let _ = events_tx.send(events::DashboardEvent::UnitsChanged);
-            }
-        })
-    };
+    // External-edit detection: see `watch_quadlets`.
+    let (_watcher, fs_watch_task) =
+        watch_quadlets(&quadlet_dir, systemd_client.clone(), events_tx.clone())?;
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
@@ -395,6 +419,7 @@ async fn run() -> anyhow::Result<()> {
     info!(fingerprint = %fleet.fingerprint(), machines = fleet.machines().len(), "hub link key");
     fleet.notify_on(events_tx.clone());
     let fleet_task = fleet::monitor::spawn(fleet.clone());
+    let relay_task = fleet::relay::spawn(fleet.clone());
     let machine = machine::Machine::Local(machine::local::LocalMachine::new(
         quadlet_dir.clone(),
         systemd_client.clone(),
@@ -444,6 +469,7 @@ async fn run() -> anyhow::Result<()> {
     fs_watch_task.abort();
     activity_task.abort();
     fleet_task.abort();
+    relay_task.abort();
     state_fleet.close_tunnels();
     git_sync.abort_all();
     self_update.abort();

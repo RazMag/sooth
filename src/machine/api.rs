@@ -18,6 +18,7 @@
 //! | `POST /api/v1/units/{file}/move` | a hub with Full access | [`GroupChoice`] in: the group to file it under |
 //! | `DELETE /api/v1/units/{file}` | a hub with Full access | the quadlet is deleted |
 //! | `GET /api/v1/units/{file}/logs?lines=N` | a paired hub | `[LogLine]` (default 200, at most [`MAX_LOG_LINES`]) |
+//! | `GET /api/v1/events` | a paired hub | Server-Sent Events, each a JSON [`MachineChange`] (a unit's new status, or the set of quadlets changed), with a keep-alive comment every 15 s |
 //! | `POST /api/v1/key` | a hub with Full access | [`NextKey`]: the key a commit would switch to |
 //! | `POST /api/v1/key/commit` | a hub with Full access | [`KeyChoice`] in; the agent serves that key from now on |
 //!
@@ -30,14 +31,17 @@ use std::sync::Arc;
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use tower_http::trace::{DefaultOnResponse, TraceLayer};
 
 use super::{Action, Facts, MAX_LOG_LINES, Machine};
 use crate::error::AppError;
+use crate::events::{EventSender, MachineChange};
 use crate::link::listener::Peer;
 use crate::link::rotate::{AgentKey, CommitRefused};
 use crate::link::trust::{HubStore, Permission, TrustedHub};
@@ -52,7 +56,16 @@ pub struct ApiState {
     pub machine: Machine,
     pub hubs: Arc<HubStore>,
     pub key: Arc<AgentKey>,
+    /// This machine's own changes, fed by the same systemd and quadlet
+    /// watches a hub runs; `/events` relays them.
+    pub events: EventSender,
+    /// Flips to `true` on shutdown, ending open `/events` streams so the
+    /// server's graceful shutdown doesn't wait on them forever.
+    pub shutdown: tokio::sync::watch::Receiver<bool>,
 }
+
+/// How often an idle `/events` stream sends a keep-alive comment.
+pub const EVENTS_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(15);
 
 pub fn router(state: ApiState) -> Router {
     let actions = [Action::Start, Action::Stop, Action::Restart];
@@ -60,6 +73,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/pair", axum::routing::delete(unpair))
         .route("/pair/key", post(announce_hub_key))
         .route("/info", get(info))
+        .route("/events", get(events))
         .route("/units", get(units))
         .route(
             "/units/{file}",
@@ -247,6 +261,24 @@ async fn announce_hub_key(
 
 async fn info(State(s): State<ApiState>) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(s.machine.facts().await?))
+}
+
+/// This machine's changes as they happen. A hub that falls behind skips
+/// what it missed; it re-reads the units on every change anyway.
+async fn events(
+    State(s): State<ApiState>,
+) -> Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>> {
+    use futures_util::StreamExt;
+    let mut shutdown = s.shutdown.clone();
+    let stream = tokio_stream::wrappers::BroadcastStream::new(s.events.subscribe())
+        .filter_map(|event| async move {
+            let change = MachineChange::from_event(event.ok()?)?;
+            Event::default().json_data(change).ok().map(Ok)
+        })
+        .take_until(async move {
+            let _ = shutdown.wait_for(|done| *done).await;
+        });
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(EVENTS_KEEP_ALIVE))
 }
 
 #[derive(Deserialize)]

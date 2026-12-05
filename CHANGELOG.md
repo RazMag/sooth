@@ -40,6 +40,12 @@ All notable changes to sooth are documented here. The format follows
   access; the bulk bar works across machines too. A machine that stops
   answering keeps showing what it last reported, marked offline, with its
   actions off and a Retry.
+- **Live updates from other machines (v2 work in progress).** Agents now
+  stream their changes to the hub, so Services, the Overview, Ports and
+  another machine's unit page redraw within a second when a unit there
+  starts, stops, fails or its file changes, instead of every 30 seconds.
+  Other machines' starts, stops and failures show up in the Activity feed
+  too, marked with the machine's name.
 - **Change units on other machines (v2 work in progress).** Another
   machine's unit page has Edit, a group picker and Delete when the hub has
   full access. Edit opens the quadlet's text in the same editor as this

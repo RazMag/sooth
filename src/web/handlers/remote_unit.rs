@@ -12,7 +12,7 @@ use serde::Deserialize;
 use tower_sessions::Session;
 
 use crate::config::AppState;
-use crate::error::{AppError, PageError};
+use crate::error::{AppError, FragmentError, PageError};
 use crate::fleet::{Linked, Listing, REACH_TIMEOUT};
 use crate::link::trust::Permission;
 use crate::machine::Action;
@@ -97,6 +97,53 @@ pub async fn show(
         gap: state.fleet.version_gap(&id).as_deref(),
         known_groups: &known_groups,
     })
+    .into_response())
+}
+
+/// The status block on its own, as the machine has it now: what the page
+/// redraws when the machine reports a change.
+pub async fn live(
+    State(state): State<AppState>,
+    session: Session,
+    Path((id, file_name)): Path<(String, String)>,
+) -> Result<Response, FragmentError> {
+    let linked = state
+        .fleet
+        .get(&id)
+        .ok_or_else(|| AppError::NotFound(format!("machine '{id}'")))?;
+    let cached = state
+        .fleet
+        .cached(&id, ALL_KINDS)
+        .and_then(|(units, _)| units.into_iter().find(|(u, _)| u.file_name == file_name));
+    let asked = tokio::time::timeout(REACH_TIMEOUT, linked.machine().status(&file_name)).await;
+    let (status, message) = match asked {
+        Ok(Ok(status)) => (status, None),
+        Ok(Err(e)) => (UnitStatus::not_found(), Some(e.user_message())),
+        Err(_) => (
+            cached
+                .as_ref()
+                .map_or_else(UnitStatus::not_found, |(_, s)| s.clone()),
+            Some("No answer in time.".to_string()),
+        ),
+    };
+    let live = message.is_none();
+    let gap = state.fleet.version_gap(&id);
+    let blocked = match &cached {
+        Some((unit, _)) => blocked_for(&linked.entry, unit, live, gap.as_deref()),
+        None if live => gap,
+        None => Some("The machine isn't answering.".to_string()),
+    };
+    let csrf = crate::auth::csrf::current(&session)
+        .await
+        .unwrap_or_default();
+    Ok(live_block(
+        &linked.entry,
+        &file_name,
+        &status,
+        blocked.as_deref(),
+        message.as_deref().map(Err),
+        &csrf,
+    )
     .into_response())
 }
 

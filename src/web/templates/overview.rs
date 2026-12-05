@@ -487,7 +487,11 @@ pub fn activity_items(entries: &[Entry], now: u64) -> Markup {
         @for e in entries {
             li class=(match e.kind { Kind::Problem => "act-item act-problem", Kind::Change => "act-item act-change" }) {
                 span.act-dot aria-hidden="true" {}
-                span.act-text { strong { (e.subject) } " " (e.text) }
+                span.act-text {
+                    strong { (e.subject) }
+                    @if let Some(m) = &e.machine { " " span.act-machine { "on " (m) } }
+                    " " (e.text)
+                }
                 span.act-time title=(e.at) {
                     @if e.at <= now { (rough_span((now - e.at) * 1_000_000)) " ago" }
                 }
@@ -730,9 +734,20 @@ mod tests {
             kind: Kind::Problem,
             subject: "radarr".into(),
             text: "exited with status 1".into(),
+            machine: None,
         }];
         let html = activity_items(&entries, 1_000 + 3 * 3600).into_string();
         assert!(html.contains("act-problem"));
+        assert!(!html.contains("act-machine"));
+        let remote = [Entry {
+            machine: Some("Pi".into()),
+            ..entries[0].clone()
+        }];
+        assert!(
+            activity_items(&remote, 1_000)
+                .into_string()
+                .contains(r#"<span class="act-machine">on Pi</span>"#)
+        );
         assert!(html.contains("3h ago"));
         assert!(activity_items(&[], 0).into_string().contains("Nothing yet"));
     }

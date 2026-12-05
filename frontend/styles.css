@@ -2249,6 +2249,7 @@
   .act-problem .act-dot { background: var(--color-danger); }
   .act-change .act-dot { background: var(--color-ok); }
   .act-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .act-machine { color: var(--color-muted); }
   .act-time { flex: none; color: var(--color-faint); font-size: 0.78rem; }
   .act-empty { padding: 0.4rem 0; font-size: 0.85rem; }
   .activity:has([value="problem"]:checked) .act-change,
