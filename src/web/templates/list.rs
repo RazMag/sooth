@@ -1374,8 +1374,13 @@ mod tests {
             // A unit of the same name here must not update these rows.
             assert!(!html.contains("sse-swap"), "{view:?}");
             assert!(!html.contains("sse:status-"), "{view:?}");
-            // Nothing here edits, moves or deletes there yet.
-            assert!(!html.contains("/edit"), "{view:?}");
+            // Edit goes to that machine's edit page, never this hub's, and
+            // rows there can't be dragged into groups here.
+            assert!(html.contains(r#"href="/machines/pi/units/solo.container/edit""#));
+            assert!(
+                !html.contains("/containers/solo.container/edit"),
+                "{view:?}"
+            );
             assert!(!html.contains("drag-handle"), "{view:?}");
             assert!(
                 html.contains(r#"hx-post="/machines/pi/units/solo.container/start?style=menu""#)
@@ -1398,6 +1403,7 @@ mod tests {
         );
         assert!(html.contains(r#"data-pod="pi/web.pod""#));
         assert!(html.contains(r#"data-pod="pi/:standalone""#));
+        assert!(!html.contains("/edit"), "no Edit without access");
         assert!(!html.contains("hx-post"), "no actions when it can't act");
         assert!(!html.contains("row-select"));
     }

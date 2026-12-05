@@ -1,21 +1,27 @@
-//! A unit on another machine: its page (`/machines/{id}/units/{file}`) and
-//! start / stop / restart there. Everything goes through the machine's
-//! agent; the agent itself refuses actions from a read-only hub.
+//! A unit on another machine: its page (`/machines/{id}/units/{file}`),
+//! start / stop / restart there, and editing, moving and deleting its
+//! quadlet. Everything goes through the machine's agent; the agent itself
+//! refuses changes from a read-only hub, and this hub refuses them first
+//! while the machine's sooth doesn't match its own.
 
 use axum::Form;
 use axum::extract::{Path, Query, State};
-use axum::response::{IntoResponse, Response};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use tower_sessions::Session;
 
 use crate::config::AppState;
 use crate::error::{AppError, PageError};
-use crate::fleet::{Listing, REACH_TIMEOUT};
+use crate::fleet::{Linked, Listing, REACH_TIMEOUT};
+use crate::link::trust::Permission;
 use crate::machine::Action;
-use crate::quadlet::UnitKind;
+use crate::quadlet::{QuadletUnit, UnitKind, naming};
 use crate::systemd::UnitStatus;
+use crate::web::templates::list::remote_unit_url;
 use crate::web::templates::remote_unit::{
-    Freshness, LOG_LINES, RemoteUnitPage, blocked_for, live_block, menu_result, remote_unit_page,
+    Freshness, LOG_LINES, RemoteEditPage, RemoteUnitPage, blocked_for, live_block, menu_result,
+    remote_edit_page, remote_unit_page,
 };
 
 /// Every kind, so any unit there can be found by its file name.
@@ -79,6 +85,7 @@ pub async fn show(
     let csrf = crate::auth::csrf::current(&session)
         .await
         .unwrap_or_default();
+    let known_groups = groups_of(units.iter().map(|(u, _)| u));
     Ok(remote_unit_page(RemoteUnitPage {
         machine: &linked.entry,
         unit,
@@ -88,8 +95,188 @@ pub async fn show(
         csrf: &csrf,
         health: state.health.get(),
         gap: state.fleet.version_gap(&id).as_deref(),
+        known_groups: &known_groups,
     })
     .into_response())
+}
+
+/// Every group the units are filed under, and each group above those.
+fn groups_of<'a>(units: impl Iterator<Item = &'a QuadletUnit>) -> Vec<String> {
+    let mut groups = std::collections::BTreeSet::new();
+    for unit in units {
+        let mut group = unit.group.as_str();
+        while !group.is_empty() {
+            groups.insert(group.to_string());
+            group = group.rsplit_once('/').map_or("", |(parent, _)| parent);
+        }
+    }
+    groups.into_iter().collect()
+}
+
+/// The machine `id`, if this hub may change its units now: Full access and
+/// a sooth that matches this hub's. Whether it answers is found out by
+/// asking.
+fn writable(state: &AppState, id: &str) -> Result<Linked, AppError> {
+    let linked = state
+        .fleet
+        .get(id)
+        .ok_or_else(|| AppError::NotFound(format!("machine '{id}'")))?;
+    if linked.entry.permission == Permission::ReadOnly {
+        return Err(AppError::Remote(format!(
+            "This hub has read-only access to {}.",
+            linked.entry.name
+        )));
+    }
+    if let Some(gap) = state.fleet.version_gap(id) {
+        return Err(AppError::Remote(gap));
+    }
+    Ok(linked)
+}
+
+#[derive(Deserialize)]
+pub struct EditForm {
+    csrf_token: String,
+    contents: String,
+}
+
+fn edit_page(
+    state: &AppState,
+    linked: &Linked,
+    file_name: &str,
+    raw: &str,
+    csrf: &str,
+    error: Option<&str>,
+) -> Response {
+    let status = if error.is_some() {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::OK
+    };
+    let page = remote_edit_page(RemoteEditPage {
+        machine: &linked.entry,
+        file_name,
+        raw,
+        csrf,
+        error,
+        health: state.health.get(),
+    });
+    (status, page).into_response()
+}
+
+/// The quadlet's text as the machine has it now, in the editor.
+pub async fn edit_form(
+    State(state): State<AppState>,
+    session: Session,
+    Path((id, file_name)): Path<(String, String)>,
+) -> Result<Response, PageError> {
+    let linked = writable(&state, &id)?;
+    let listing = state.fleet.listing(&linked, ALL_KINDS).await;
+    let units = match &listing {
+        Listing::Live((units, _)) => units,
+        Listing::Stale { reason, .. } | Listing::Unreachable { reason } => {
+            return Err(AppError::Remote(format!(
+                "{} isn't answering ({reason}), so its units can't be changed from here.",
+                linked.entry.name
+            ))
+            .into());
+        }
+    };
+    let (unit, _) = units
+        .iter()
+        .find(|(u, _)| u.file_name == file_name)
+        .ok_or_else(|| AppError::NotFound(format!("{file_name} on {}", linked.entry.name)))?;
+    let csrf = crate::auth::csrf::current(&session)
+        .await
+        .unwrap_or_default();
+    Ok(edit_page(
+        &state, &linked, &file_name, &unit.raw, &csrf, None,
+    ))
+}
+
+/// Saves the text on the machine, which checks it first; a refused file
+/// comes back in the editor with the reason.
+pub async fn edit_submit(
+    State(state): State<AppState>,
+    session: Session,
+    Path((id, file_name)): Path<(String, String)>,
+    Form(form): Form<EditForm>,
+) -> Result<Response, PageError> {
+    if !crate::auth::csrf::verify(&session, &form.csrf_token).await {
+        return Err(AppError::Csrf.into());
+    }
+    let linked = writable(&state, &id)?;
+    match linked
+        .machine()
+        .write_unit(&file_name, &form.contents)
+        .await
+    {
+        Ok(()) => {
+            tracing::info!(machine = %linked.entry.name, file = %file_name, "quadlet edited on another machine");
+            Ok(Redirect::to(&remote_unit_url(&id, &file_name)).into_response())
+        }
+        Err(AppError::Quadlet(e)) if e.is_client_error() => {
+            let csrf = crate::auth::csrf::current(&session)
+                .await
+                .unwrap_or_default();
+            let error = e.to_string();
+            Ok(edit_page(
+                &state,
+                &linked,
+                &file_name,
+                &form.contents,
+                &csrf,
+                Some(&error),
+            ))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct MoveForm {
+    csrf_token: String,
+    #[serde(default)]
+    group: String,
+}
+
+/// Files the quadlet under another group there (blank for the root), then
+/// shows its page again.
+pub async fn move_group(
+    State(state): State<AppState>,
+    session: Session,
+    Path((id, file_name)): Path<(String, String)>,
+    Form(form): Form<MoveForm>,
+) -> Result<Response, PageError> {
+    if !crate::auth::csrf::verify(&session, &form.csrf_token).await {
+        return Err(AppError::Csrf.into());
+    }
+    let group = form.group.trim();
+    if !naming::valid_group(group) {
+        return Err(AppError::from(crate::quadlet::QuadletError::Validation(format!(
+            "invalid group '{group}': use path segments of letters, digits, '_', '-', '.'; no '..'"
+        )))
+        .into());
+    }
+    let linked = writable(&state, &id)?;
+    linked.machine().move_unit(&file_name, group).await?;
+    tracing::info!(machine = %linked.entry.name, file = %file_name, group, "quadlet moved on another machine");
+    Ok(Redirect::to(&remote_unit_url(&id, &file_name)).into_response())
+}
+
+/// Deletes the quadlet there, then shows that machine's services.
+pub async fn delete(
+    State(state): State<AppState>,
+    session: Session,
+    Path((id, file_name)): Path<(String, String)>,
+    Form(form): Form<ActForm>,
+) -> Result<Response, PageError> {
+    if !crate::auth::csrf::verify(&session, &form.csrf_token).await {
+        return Err(AppError::Csrf.into());
+    }
+    let linked = writable(&state, &id)?;
+    linked.machine().delete_unit(&file_name).await?;
+    tracing::info!(machine = %linked.entry.name, file = %file_name, "quadlet deleted on another machine");
+    Ok(Redirect::to(&format!("/services?m={id}")).into_response())
 }
 
 #[derive(Deserialize)]
@@ -183,4 +370,27 @@ pub async fn act(
         ),
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::UnitRecord;
+
+    #[test]
+    fn move_offers_each_group_and_the_groups_above_it() {
+        let unit = |group: &str| {
+            UnitRecord {
+                file_name: "web.container".into(),
+                group: group.into(),
+                raw: "[Container]\n".into(),
+                status: None,
+            }
+            .into_unit(std::path::Path::new("/"))
+            .unwrap()
+            .0
+        };
+        let units = [unit(""), unit("media/tv"), unit("media"), unit("apps")];
+        assert_eq!(groups_of(units.iter()), vec!["apps", "media", "media/tv"]);
+    }
 }

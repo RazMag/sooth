@@ -11,6 +11,14 @@ use super::{QuadletError, naming, parser};
 /// file name or a `group/.../name` path; only its final component is inspected
 /// here, and the generator dry-run keys off that name too.
 pub fn validate(rel_path: &str, contents: &str) -> Result<(), QuadletError> {
+    validate_structure(rel_path, contents)?;
+    check_against_generator(naming::basename(rel_path))?;
+    Ok(())
+}
+
+/// [`validate`] without the generator dry-run: a known extension, sections
+/// that parse, and the kind's required section.
+pub fn validate_structure(rel_path: &str, contents: &str) -> Result<(), QuadletError> {
     let file_name = naming::basename(rel_path);
     if contents.trim().is_empty() {
         return Err(QuadletError::Validation("file is empty".into()));
@@ -29,7 +37,6 @@ pub fn validate(rel_path: &str, contents: &str) -> Result<(), QuadletError> {
             kind.extension()
         )));
     }
-    check_against_generator(file_name)?;
     Ok(())
 }
 

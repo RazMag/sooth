@@ -1,6 +1,7 @@
 //! One machine sooth manages, wherever it is. Everything the UI needs from a
-//! host -- its facts, its quadlets with their live status, start/stop/restart
-//! and the journal -- goes through [`Machine`], so a page renders the same
+//! host -- its facts, its quadlets with their live status, start/stop/restart,
+//! editing, moving and deleting a quadlet, and the journal -- goes through
+//! [`Machine`], so a page renders the same
 //! whether the units live on this host ([`local::LocalMachine`]) or on an
 //! agent reached over its API ([`remote::RemoteMachine`], speaking to
 //! [`api::router`] on the far side).
@@ -203,6 +204,37 @@ impl Machine {
             Self::Remote(m) => m.logs(file_name, lines).await,
             #[cfg(test)]
             Self::Fake(m) => m.logs(file_name),
+        }
+    }
+
+    /// Replaces the text of the existing quadlet `file_name`, in its group.
+    /// The text is checked first; a bad file is a `QuadletError::Validation`.
+    pub async fn write_unit(&self, file_name: &str, contents: &str) -> Result<(), AppError> {
+        match self {
+            Self::Local(m) => m.write_unit(file_name, contents).await,
+            Self::Remote(m) => m.write_unit(file_name, contents).await,
+            #[cfg(test)]
+            Self::Fake(m) => m.write_unit(file_name, contents),
+        }
+    }
+
+    /// Files the quadlet `file_name` under `group` (blank for the root).
+    pub async fn move_unit(&self, file_name: &str, group: &str) -> Result<(), AppError> {
+        match self {
+            Self::Local(m) => m.move_unit(file_name, group).await,
+            Self::Remote(m) => m.move_unit(file_name, group).await,
+            #[cfg(test)]
+            Self::Fake(m) => m.move_unit(file_name, group),
+        }
+    }
+
+    /// Deletes the quadlet `file_name`.
+    pub async fn delete_unit(&self, file_name: &str) -> Result<(), AppError> {
+        match self {
+            Self::Local(m) => m.delete_unit(file_name).await,
+            Self::Remote(m) => m.delete_unit(file_name).await,
+            #[cfg(test)]
+            Self::Fake(m) => m.delete_unit(file_name),
         }
     }
 

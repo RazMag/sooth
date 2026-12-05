@@ -1,5 +1,10 @@
 //! The machine sooth itself runs on: quadlets read from disk, systemd over the
 //! user D-Bus session, logs from `journalctl`.
+//!
+//! The write calls ([`LocalMachine::write_unit`], [`LocalMachine::move_unit`],
+//! [`LocalMachine::delete_unit`]) are what an agent runs for a hub. This
+//! hub's own pages write through `web::core`, which adds the CSRF check,
+//! Git Sync's guards and the live events around the same steps.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,7 +13,7 @@ use super::{Action, Facts, UnitListing, UnitRecord};
 use crate::error::AppError;
 use crate::health::HealthCell;
 use crate::journal::{self, LogLine};
-use crate::quadlet::{UnitKind, discovery};
+use crate::quadlet::{QuadletError, UnitKind, discovery, envfile, naming, portnotes, writer};
 use crate::systemd::{Client, UnitStatus};
 use crate::web::templates::overview::MachineInfo;
 
@@ -98,5 +103,58 @@ impl LocalMachine {
     pub async fn logs(&self, file_name: &str, lines: u32) -> Result<Vec<LogLine>, AppError> {
         let service = self.service_of(file_name)?;
         Ok(journal::tail_recent(&service, lines).await?)
+    }
+
+    /// Replaces the text of the existing quadlet `file_name`, in its group.
+    pub async fn write_unit(&self, file_name: &str, contents: &str) -> Result<(), AppError> {
+        let rel_path = discovery::load_by_name(&self.quadlet_dir, file_name)?.rel_path();
+        writer::write_atomic(&self.quadlet_dir, &rel_path, contents)?;
+        self.systemd.reload().await?;
+        tracing::info!(file = %rel_path, "quadlet edited for a hub");
+        Ok(())
+    }
+
+    /// Files the quadlet `file_name` under `group` (blank for the root). Its
+    /// service keeps its name; a no-op when it's already there.
+    pub async fn move_unit(&self, file_name: &str, group: &str) -> Result<(), AppError> {
+        let group = group.trim();
+        if !naming::valid_group(group) {
+            return Err(QuadletError::Validation(format!(
+                "invalid group '{group}': use path segments of letters, digits, '_', '-', '.'; no '..'"
+            ))
+            .into());
+        }
+        let unit = discovery::load_by_name(&self.quadlet_dir, file_name)?;
+        if unit.group == group {
+            return Ok(());
+        }
+        let to_rel = naming::compose_rel_path(group, file_name);
+        writer::move_file(&self.quadlet_dir, &unit.rel_path(), &to_rel)?;
+        self.systemd.reload().await?;
+        tracing::info!(file = file_name, from = %unit.group, to = group, "quadlet moved for a hub");
+        Ok(())
+    }
+
+    /// Deletes the quadlet `file_name`, with its port notes and its
+    /// environment file if it has one.
+    pub async fn delete_unit(&self, file_name: &str) -> Result<(), AppError> {
+        let unit = discovery::load_by_name(&self.quadlet_dir, file_name)?;
+        let rel_path = unit.rel_path();
+        writer::delete(&self.quadlet_dir, &rel_path)?;
+        // Both best-effort: a leftover is harmless, just inherited by a
+        // later unit of the same name.
+        if let Err(e) = portnotes::update(&self.quadlet_dir, |notes| {
+            notes.remove(file_name);
+        }) {
+            tracing::warn!(file = %rel_path, error = %e, "couldn't drop the unit's port notes");
+        }
+        if matches!(unit.kind, UnitKind::Container | UnitKind::Build)
+            && let Err(e) = envfile::delete(&self.quadlet_dir, naming::stem(file_name))
+        {
+            tracing::warn!(file = %rel_path, error = %e, "couldn't remove the env file");
+        }
+        self.systemd.reload().await?;
+        tracing::info!(file = %rel_path, "quadlet deleted for a hub");
+        Ok(())
     }
 }
