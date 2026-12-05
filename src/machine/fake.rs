@@ -45,6 +45,7 @@ impl FakeMachine {
             sooth_version: env!("CARGO_PKG_VERSION").into(),
             quadlet_dir: "/fake".into(),
             health: Health::default(),
+            api_version: crate::link::API_VERSION,
         }
     }
 

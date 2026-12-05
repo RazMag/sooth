@@ -24,6 +24,7 @@ import { initPortLinks } from "./ports.js";
 import { initSecrets } from "./secrets.js";
 import { initSettingsForm } from "./settings.js";
 import { initTooltips } from "./tooltip.js";
+import { initConnection } from "./connection.js";
 
 window.htmx = htmx;
 
@@ -52,6 +53,7 @@ function boot() {
   initSettingsForm();
   initSecrets();
   initTooltips();
+  initConnection();
 }
 
 if (document.readyState === "loading") {

@@ -123,6 +123,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/machines/rotate", post(machines::rotate))
         .route("/machines/rotate-hub", post(machines::rotate_hub))
         .route("/machines/nav", get(machines::nav))
+        .route("/machines/status", get(machines::status))
         .route("/machines/{id}/units/{file_name}", get(remote_unit::show))
         .route(
             "/machines/{id}/units/{file_name}/{action}",

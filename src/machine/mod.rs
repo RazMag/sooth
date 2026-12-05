@@ -40,6 +40,10 @@ pub struct Facts {
     pub sooth_version: String,
     pub quadlet_dir: String,
     pub health: Health,
+    /// The agent API version it speaks (`link::API_VERSION`); 0 from an
+    /// agent too old to say.
+    #[serde(default)]
+    pub api_version: u32,
 }
 
 /// A quadlet as it travels between machines.

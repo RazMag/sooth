@@ -87,6 +87,7 @@ pub async fn show(
         logs: logs.as_deref().map_err(Clone::clone),
         csrf: &csrf,
         health: state.health.get(),
+        gap: state.fleet.version_gap(&id).as_deref(),
     })
     .into_response())
 }
@@ -129,7 +130,10 @@ pub async fn act(
         .get(&id)
         .ok_or_else(|| AppError::NotFound(format!("machine '{id}'")))?;
     let machine = linked.machine();
-    let outcome = machine.act(&file_name, action).await;
+    let outcome = match state.fleet.version_gap(&id) {
+        Some(gap) => Err(AppError::Remote(gap)),
+        None => machine.act(&file_name, action).await,
+    };
     let trigger = [("HX-Trigger", "machine-units-changed")];
     if query.style.as_deref() == Some("menu") {
         let message = outcome
@@ -159,14 +163,21 @@ pub async fn act(
         .fleet
         .cached(&id, ALL_KINDS)
         .and_then(|(units, _)| units.into_iter().find(|(u, _)| u.file_name == file_name))
-        .and_then(|(unit, _)| blocked_for(&linked.entry, &unit, true));
+        .and_then(|(unit, _)| {
+            blocked_for(
+                &linked.entry,
+                &unit,
+                true,
+                state.fleet.version_gap(&id).as_deref(),
+            )
+        });
     Ok((
         trigger,
         live_block(
             &linked.entry,
             &file_name,
             &status,
-            blocked,
+            blocked.as_deref(),
             Some(message.as_deref().map_err(String::as_str)),
             &csrf,
         ),

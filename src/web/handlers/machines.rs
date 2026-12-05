@@ -15,7 +15,8 @@ use crate::config::AppState;
 use crate::error::{AppError, PageError};
 use crate::link::Fingerprint;
 use crate::web::templates::machines::{
-    ConfirmPage, MachinesPage, NavMachine, Row, confirm_page, machines_page, nav_machines,
+    ConfirmPage, MachinesPage, NavMachine, Row, confirm_page, connection_status, machines_page,
+    nav_machines,
 };
 use crate::web::templates::overview::MachineInfo;
 
@@ -73,6 +74,16 @@ async fn reach_all(state: &AppState) -> Vec<Row> {
         .into_iter()
         .map(|(m, reach)| Row {
             via: m.via(),
+            last_answered: state
+                .fleet
+                .seen(&m.entry.id)
+                .and_then(|s| s.online_at)
+                .map(|at| {
+                    crate::web::templates::selfupdate::ago(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(at),
+                    )
+                }),
+            gap: state.fleet.version_gap(&m.entry.id),
             entry: m.entry,
             reach,
         })
@@ -166,6 +177,24 @@ pub async fn nav(State(state): State<AppState>) -> maud::Markup {
         })
         .collect();
     nav_machines(&items)
+}
+
+/// The sidebar's line about machines that didn't answer their last check,
+/// redrawn on `machines-changed`.
+pub async fn status(State(state): State<AppState>) -> maud::Markup {
+    let silent: Vec<String> = state
+        .fleet
+        .machines()
+        .into_iter()
+        .filter(|m| {
+            state
+                .fleet
+                .seen(&m.entry.id)
+                .is_some_and(|s| !s.reach.is_online())
+        })
+        .map(|m| m.entry.name)
+        .collect();
+    connection_status(&silent)
 }
 
 pub async fn index(State(state): State<AppState>, session: Session) -> Response {

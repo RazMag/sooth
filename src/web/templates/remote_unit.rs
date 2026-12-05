@@ -87,12 +87,20 @@ fn blocked_reason(machine: &MachineEntry, live: bool) -> Option<&'static str> {
     }
 }
 
-/// Why the hub can't act on `unit` right now, if it can't.
-pub fn blocked_for(machine: &MachineEntry, unit: &QuadletUnit, live: bool) -> Option<&'static str> {
+/// Why the hub can't act on `unit` right now, if it can't. `gap` is why
+/// the machine's sooth doesn't match this hub's (`Fleet::version_gap`).
+pub fn blocked_for(
+    machine: &MachineEntry,
+    unit: &QuadletUnit,
+    live: bool,
+    gap: Option<&str>,
+) -> Option<String> {
     if unit.is_template() {
-        Some("Template unit — managed read-only.")
+        Some("Template unit — managed read-only.".into())
+    } else if let Some(reason) = blocked_reason(machine, live) {
+        Some(reason.into())
     } else {
-        blocked_reason(machine, live)
+        gap.map(str::to_string)
     }
 }
 
@@ -146,6 +154,8 @@ pub struct RemoteUnitPage<'a> {
     pub logs: Result<&'a [LogLine], String>,
     pub csrf: &'a str,
     pub health: Health,
+    /// See [`blocked_for`].
+    pub gap: Option<&'a str>,
 }
 
 const TABS: [(&str, &str); 3] = [
@@ -158,7 +168,7 @@ pub fn remote_unit_page(p: RemoteUnitPage<'_>) -> Markup {
     let m = p.machine;
     let unit = p.unit;
     let live = matches!(p.freshness, Freshness::Live);
-    let blocked = blocked_for(m, unit, live);
+    let blocked = blocked_for(m, unit, live, p.gap);
     let scoped = format!("/services?m={}", m.id);
     let body = html! {
         (back_link(&scoped, &m.name))
@@ -174,7 +184,7 @@ pub fn remote_unit_page(p: RemoteUnitPage<'_>) -> Markup {
                 a href="?retry" { "Retry" }
             }
         }
-        (live_block(m, &unit.file_name, p.status, blocked, None, p.csrf))
+        (live_block(m, &unit.file_name, p.status, blocked.as_deref(), None, p.csrf))
 
         div.unit-tabs {
             @for (id, _) in TABS {
@@ -272,6 +282,7 @@ mod tests {
             logs: Ok(&[]),
             csrf: "tok",
             health: Health::default(),
+            gap: None,
         })
         .into_string()
     }
