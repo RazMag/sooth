@@ -14,6 +14,9 @@
 //! | `GET /api/v1/units?kinds=container,pod` | a paired hub | `[UnitRecord]` (status only for `kinds`) |
 //! | `GET /api/v1/units/{file}/status` | a paired hub | `UnitStatus` |
 //! | `POST /api/v1/units/{file}/{start,stop,restart}` | a hub with Full access | `UnitStatus` afterwards |
+//! | `PUT /api/v1/units/{file}` | a hub with Full access | [`UnitContents`] in: the quadlet's new text (checked first, 422 if bad) |
+//! | `POST /api/v1/units/{file}/move` | a hub with Full access | [`GroupChoice`] in: the group to file it under |
+//! | `DELETE /api/v1/units/{file}` | a hub with Full access | the quadlet is deleted |
 //! | `GET /api/v1/units/{file}/logs?lines=N` | a paired hub | `[LogLine]` (default 200, at most [`MAX_LOG_LINES`]) |
 //! | `POST /api/v1/key` | a hub with Full access | [`NextKey`]: the key a commit would switch to |
 //! | `POST /api/v1/key/commit` | a hub with Full access | [`KeyChoice`] in; the agent serves that key from now on |
@@ -39,7 +42,7 @@ use crate::link::listener::Peer;
 use crate::link::rotate::{AgentKey, CommitRefused};
 use crate::link::trust::{HubStore, Permission, TrustedHub};
 use crate::link::{API_VERSION, Fingerprint};
-use crate::quadlet::UnitKind;
+use crate::quadlet::{QuadletError, UnitKind};
 
 /// The version prefix every route lives under.
 pub const PREFIX: &str = "/api/v1";
@@ -58,6 +61,11 @@ pub fn router(state: ApiState) -> Router {
         .route("/pair/key", post(announce_hub_key))
         .route("/info", get(info))
         .route("/units", get(units))
+        .route(
+            "/units/{file}",
+            axum::routing::put(write_unit).delete(delete_unit),
+        )
+        .route("/units/{file}/move", post(move_unit))
         .route("/units/{file}/status", get(status))
         .route("/units/{file}/logs", get(logs))
         .route("/key", post(next_key))
@@ -100,7 +108,15 @@ impl<E: Into<AppError>> From<E> for ApiError {
         if status.is_server_error() {
             tracing::error!(error = %e, "agent API request failed");
         }
-        Self(status, e.user_message())
+        // A bad quadlet travels as the bare reason: the hub shows it under
+        // its own heading.
+        let message = match e {
+            AppError::Quadlet(QuadletError::Validation(m) | QuadletError::GeneratorRejected(m)) => {
+                m
+            }
+            e => e.user_message(),
+        };
+        Self(status, message)
     }
 }
 
@@ -288,6 +304,53 @@ async fn act(
     require_full(&hub)?;
     tracing::info!(unit = %file, action = action.as_str(), hub = %hub.name, "agent API action");
     Ok(Json(s.machine.act(&file, action).await?))
+}
+
+/// A quadlet's new text.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct UnitContents {
+    pub contents: String,
+}
+
+/// The group to file a quadlet under (blank for the root).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GroupChoice {
+    pub group: String,
+}
+
+async fn write_unit(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+    Path(file): Path<String>,
+    Json(body): Json<UnitContents>,
+) -> Result<StatusCode, ApiError> {
+    require_full(&hub)?;
+    s.machine.write_unit(&file, &body.contents).await?;
+    tracing::info!(unit = %file, hub = %hub.name, "a hub edited a unit");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn move_unit(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+    Path(file): Path<String>,
+    Json(body): Json<GroupChoice>,
+) -> Result<StatusCode, ApiError> {
+    require_full(&hub)?;
+    s.machine.move_unit(&file, &body.group).await?;
+    tracing::info!(unit = %file, group = %body.group, hub = %hub.name, "a hub moved a unit");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_unit(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+    Path(file): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    require_full(&hub)?;
+    s.machine.delete_unit(&file).await?;
+    tracing::info!(unit = %file, hub = %hub.name, "a hub deleted a unit");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

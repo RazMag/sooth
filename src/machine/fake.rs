@@ -1,5 +1,6 @@
-//! An in-memory machine for tests: a fixed set of quadlets whose status flips
-//! when they're started or stopped, and a log of the actions it was asked for.
+//! An in-memory machine for tests: a set of quadlets whose status flips when
+//! they're started or stopped, which can be edited, moved and deleted, and a
+//! log of the actions it was asked for.
 
 use std::sync::{Arc, Mutex};
 
@@ -7,7 +8,7 @@ use super::{Action, Facts, UnitRecord};
 use crate::error::AppError;
 use crate::health::Health;
 use crate::journal::LogLine;
-use crate::quadlet::{UnitKind, naming};
+use crate::quadlet::{QuadletError, UnitKind, naming, writer};
 use crate::systemd::UnitStatus;
 
 #[derive(Clone, Default)]
@@ -115,5 +116,45 @@ impl FakeMachine {
             pid: Some("42".into()),
             message: format!("hello from {file_name}"),
         }])
+    }
+
+    /// The `(group, raw)` of the unit `file_name`, if it's here.
+    pub fn unit(&self, file_name: &str) -> Option<(String, String)> {
+        let inner = self.inner.lock().unwrap();
+        let u = inner.units.iter().find(|u| u.1 == file_name)?;
+        Some((u.0.clone(), u.2.clone()))
+    }
+
+    fn with_unit<T>(
+        &self,
+        file_name: &str,
+        change: impl FnOnce(&mut Vec<(String, String, String, bool)>, usize) -> T,
+    ) -> Result<T, AppError> {
+        let mut inner = self.inner.lock().unwrap();
+        let at = inner
+            .units
+            .iter()
+            .position(|u| u.1 == file_name)
+            .ok_or_else(|| QuadletError::NotFound(file_name.to_string()))?;
+        Ok(change(&mut inner.units, at))
+    }
+
+    pub fn write_unit(&self, file_name: &str, contents: &str) -> Result<(), AppError> {
+        writer::validate_structure(file_name, contents)?;
+        self.with_unit(file_name, |units, at| units[at].2 = contents.to_string())
+    }
+
+    pub fn move_unit(&self, file_name: &str, group: &str) -> Result<(), AppError> {
+        let group = group.trim();
+        if !naming::valid_group(group) {
+            return Err(QuadletError::Validation(format!("invalid group '{group}'")).into());
+        }
+        self.with_unit(file_name, |units, at| units[at].0 = group.to_string())
+    }
+
+    pub fn delete_unit(&self, file_name: &str) -> Result<(), AppError> {
+        self.with_unit(file_name, |units, at| {
+            units.remove(at);
+        })
     }
 }

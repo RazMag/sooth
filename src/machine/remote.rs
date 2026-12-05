@@ -13,7 +13,9 @@ use reqwest::{Method, StatusCode, Url};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::api::{ApiErrorBody, Hello, KeyChoice, NextKey, PREFIX, PairRequest, Paired};
+use super::api::{
+    ApiErrorBody, GroupChoice, Hello, KeyChoice, NextKey, PREFIX, PairRequest, Paired, UnitContents,
+};
 use super::{Action, Facts, UnitRecord};
 use crate::error::AppError;
 use crate::journal::LogLine;
@@ -235,6 +237,33 @@ impl RemoteMachine {
         self.get(url, file_name).await
     }
 
+    pub async fn write_unit(&self, file_name: &str, contents: &str) -> Result<(), AppError> {
+        let body = UnitContents {
+            contents: contents.to_string(),
+        };
+        let url = self.agent.url(&["units", file_name]);
+        self.agent
+            .call(Method::PUT, url, Some(&body), file_name)
+            .await
+    }
+
+    pub async fn move_unit(&self, file_name: &str, group: &str) -> Result<(), AppError> {
+        let body = GroupChoice {
+            group: group.to_string(),
+        };
+        let url = self.agent.url(&["units", file_name, "move"]);
+        self.agent
+            .call(Method::POST, url, Some(&body), file_name)
+            .await
+    }
+
+    pub async fn delete_unit(&self, file_name: &str) -> Result<(), AppError> {
+        let url = self.agent.url(&["units", file_name]);
+        self.agent
+            .call(Method::DELETE, url, None::<&()>, file_name)
+            .await
+    }
+
     /// Tells the agent the key this hub will call with from now on.
     pub async fn announce_hub_key(&self, fingerprint: Fingerprint) -> Result<(), AppError> {
         self.agent
@@ -363,6 +392,41 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn a_full_access_hub_edits_moves_and_deletes_the_agents_units() {
+        let fake = fake();
+        let agent = spawn_agent(fake.clone()).await;
+        let (_hub, remote) = linked(&agent, Permission::Full).await;
+
+        let text = "[Container]\nImage=caddy\n";
+        remote.write_unit("web.container", text).await.unwrap();
+        assert_eq!(fake.unit("web.container").unwrap().1, text);
+
+        // A bad file is refused with the agent's reason, and nothing changes.
+        match remote.write_unit("web.container", "[Volume]\n").await {
+            Err(AppError::Quadlet(QuadletError::Validation(m))) => {
+                assert!(m.contains("[Container]"), "{m}");
+                assert!(!m.contains("not valid"), "no doubled heading: {m}");
+            }
+            other => panic!("expected a validation error, got {other:?}"),
+        }
+        assert_eq!(fake.unit("web.container").unwrap().1, text);
+
+        remote.move_unit("web.container", "media").await.unwrap();
+        assert_eq!(fake.unit("web.container").unwrap().0, "media");
+        assert!(matches!(
+            remote.move_unit("web.container", "../etc").await,
+            Err(AppError::Quadlet(QuadletError::Validation(_)))
+        ));
+
+        remote.delete_unit("data.volume").await.unwrap();
+        assert!(fake.unit("data.volume").is_none());
+        assert!(matches!(
+            remote.delete_unit("data.volume").await,
+            Err(AppError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test]
     async fn a_read_only_hub_can_look_but_not_act() {
         let fake = fake();
         let agent = spawn_agent(fake.clone()).await;
@@ -373,6 +437,16 @@ pub mod tests {
             Err(AppError::Remote(m)) if m.contains("read-only")
         ));
         assert!(fake.actions().is_empty());
+        for refused in [
+            remote
+                .write_unit("web.container", "[Container]\nImage=x\n")
+                .await,
+            remote.move_unit("web.container", "media").await,
+            remote.delete_unit("web.container").await,
+        ] {
+            assert!(matches!(refused, Err(AppError::Remote(m)) if m.contains("read-only")));
+        }
+        assert_eq!(fake.unit("web.container").unwrap().0, "");
     }
 
     #[tokio::test]

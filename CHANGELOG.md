@@ -40,6 +40,13 @@ All notable changes to sooth are documented here. The format follows
   access; the bulk bar works across machines too. A machine that stops
   answering keeps showing what it last reported, marked offline, with its
   actions off and a Retry.
+- **Change units on other machines (v2 work in progress).** Another
+  machine's unit page has Edit, a group picker and Delete when the hub has
+  full access. Edit opens the quadlet's text in the same editor as this
+  hub's units; the machine checks the file before saving it, and a refused
+  file comes back with the reason. Deleting a container also removes its
+  environment file there. Environment variables of a unit on another
+  machine can't be edited from the hub yet.
 - **Machine details and connection state (v2 work in progress).** The
   Machines page shows each machine's sooth version, how the hub reaches it
   (HTTPS or SSH), its latency and key, and when an offline machine last

@@ -1,8 +1,8 @@
 //! A unit on another machine (`/machines/{id}/units/{file}`): its status,
-//! start / stop / restart when the hub may act there, its quadlet's sections
-//! and the end of its journal. Editing, moving and deleting a unit on another
-//! machine come with the agent's write calls in a later update; this page
-//! says so instead of offering them.
+//! start / stop / restart, Edit, Move to a group and Delete when the hub may
+//! act there, its quadlet's sections and the end of its journal; and its
+//! edit page ([`remote_edit_page`]), the quadlet's text in the same editor
+//! this hub's own units get.
 //!
 //! Also the list rows' menu for such a unit ([`remote_kebab`]).
 
@@ -11,14 +11,14 @@ use maud::{Markup, html};
 use super::list::{OnMachine, remote_unit_url};
 use super::logs::log_lines;
 use super::{
-    BannerKind, Icon, NavItem, back_link, banner, csrf_input, icon, page_header,
-    plain_status_badge, section_table, shell,
+    BannerKind, EditorFileName, Icon, NavItem, back_link, banner, code_editor, csrf_input,
+    detail_links, group_picker, icon, page_header, plain_status_badge, section_table, shell,
 };
 use crate::fleet::MachineEntry;
 use crate::health::Health;
 use crate::journal::LogLine;
 use crate::link::trust::Permission;
-use crate::quadlet::QuadletUnit;
+use crate::quadlet::{QuadletUnit, UnitKind};
 use crate::systemd::UnitStatus;
 
 /// How many journal lines the page shows.
@@ -36,9 +36,9 @@ fn actions_for(status: &UnitStatus) -> Vec<(&'static str, &'static str, Icon, &'
     }
 }
 
-/// The list row's menu for another machine's unit: its actions when the hub
-/// may run them now (each answers in the menu, then redraws the list), and
-/// links to the unit's page.
+/// The list row's menu for another machine's unit: its actions and Edit
+/// when the hub may run them now (each action answers in the menu, then
+/// redraws the list), and links to the unit's page.
 pub fn remote_kebab(on: &OnMachine, unit: &QuadletUnit, status: &UnitStatus, csrf: &str) -> Markup {
     let base = remote_unit_url(on.id, &unit.file_name);
     html! {
@@ -60,6 +60,9 @@ pub fn remote_kebab(on: &OnMachine, unit: &QuadletUnit, status: &UnitStatus, csr
                     span.menu-result role="status" {}
                 }
                 a href=(base) { (icon(Icon::Info)) span { "Details" } }
+                @if on.actions {
+                    a href={(base) "/edit"} { (icon(Icon::Edit)) span { "Edit" } }
+                }
                 a href={(base) "#logs"} { (icon(Icon::Logs)) span { "Logs" } }
             }
         }
@@ -104,6 +107,13 @@ pub fn blocked_for(
     }
 }
 
+/// Whether the hub may edit, move and delete units there now: Full access,
+/// a machine that answers, and a sooth that matches this hub's. Unlike
+/// start / stop, a template's file can be changed too.
+pub fn may_write(machine: &MachineEntry, live: bool, gap: Option<&str>) -> bool {
+    blocked_reason(machine, live).is_none() && gap.is_none()
+}
+
 /// The status and action buttons, re-rendered by each action.
 pub fn live_block(
     machine: &MachineEntry,
@@ -115,7 +125,7 @@ pub fn live_block(
 ) -> Markup {
     let base = remote_unit_url(&machine.id, file_name);
     html! {
-        div #remote-unit-live .detail-toolbar {
+        div #remote-unit-live .detail-actions-live {
             (plain_status_badge(status))
             @if let Some(reason) = blocked {
                 span.muted { (reason) }
@@ -156,6 +166,8 @@ pub struct RemoteUnitPage<'a> {
     pub health: Health,
     /// See [`blocked_for`].
     pub gap: Option<&'a str>,
+    /// The groups its units are filed under, offered by Move.
+    pub known_groups: &'a [String],
 }
 
 const TABS: [(&str, &str); 3] = [
@@ -169,6 +181,8 @@ pub fn remote_unit_page(p: RemoteUnitPage<'_>) -> Markup {
     let unit = p.unit;
     let live = matches!(p.freshness, Freshness::Live);
     let blocked = blocked_for(m, unit, live, p.gap);
+    let writable = may_write(m, live, p.gap);
+    let base = remote_unit_url(&m.id, &unit.file_name);
     let scoped = format!("/services?m={}", m.id);
     let body = html! {
         (back_link(&scoped, &m.name))
@@ -184,7 +198,10 @@ pub fn remote_unit_page(p: RemoteUnitPage<'_>) -> Markup {
                 a href="?retry" { "Retry" }
             }
         }
-        (live_block(m, &unit.file_name, p.status, blocked.as_deref(), None, p.csrf))
+        div.detail-toolbar {
+            (live_block(m, &unit.file_name, p.status, blocked.as_deref(), None, p.csrf))
+            @if writable { (detail_links(&base, p.csrf)) }
+        }
 
         div.unit-tabs {
             @for (id, _) in TABS {
@@ -204,13 +221,21 @@ pub fn remote_unit_page(p: RemoteUnitPage<'_>) -> Markup {
                             tr { td { "Kind" } td { (unit.kind.primary_section()) } }
                             tr { td { "Service" } td { code { (unit.service_name()) } } }
                             tr { td { "File" } td { code { (unit.rel_path()) } } }
+                            tr {
+                                td { "Group" }
+                                td {
+                                    @if writable {
+                                        (group_picker(&base, &unit.group, p.csrf, p.known_groups))
+                                    } @else if unit.group.is_empty() {
+                                        span.muted { "root" }
+                                    } @else {
+                                        (unit.group)
+                                    }
+                                }
+                            }
                             tr { td { "Access" } td { (m.permission.label()) } }
                         }
                     } }
-                }
-                p.field-hint.remote-unit-note {
-                    "Editing, moving and deleting units on other machines comes in a later "
-                    "2.0 update. For now, change the file on " (m.name) " itself."
                 }
             }
             section.tab-panel data-panel="config" {
@@ -237,6 +262,54 @@ pub fn remote_unit_page(p: RemoteUnitPage<'_>) -> Markup {
         Some(p.health),
         body,
     )
+}
+
+pub struct RemoteEditPage<'a> {
+    pub machine: &'a MachineEntry,
+    pub file_name: &'a str,
+    /// The text in the editor: the file as the machine has it, or what was
+    /// just submitted when `error` says why it was refused.
+    pub raw: &'a str,
+    pub csrf: &'a str,
+    pub error: Option<&'a str>,
+    pub health: Health,
+}
+
+pub fn remote_edit_page(p: RemoteEditPage<'_>) -> Markup {
+    let m = p.machine;
+    let base = remote_unit_url(&m.id, p.file_name);
+    let title = format!("Edit {}", p.file_name);
+    let has_env = matches!(
+        crate::quadlet::naming::kind_of(p.file_name),
+        Some(UnitKind::Container | UnitKind::Build)
+    );
+    let body = html! {
+        (back_link(&base, p.file_name))
+        (page_header(&title, html! {
+            a.chip.chip-machine href={"/services?m=" (m.id)} title="The machine this unit is on" {
+                span.machine-dot.is-online aria-hidden="true" {}
+                (m.name)
+            }
+        }))
+        @if let Some(msg) = p.error { (banner(BannerKind::Error, msg)) }
+        form method="post" action={(base) "/edit"} {
+            (csrf_input(p.csrf))
+            div.editor-row {
+                div.editor-col {
+                    label { "Contents" }
+                    (code_editor(p.raw, EditorFileName::Fixed(p.file_name)))
+                }
+            }
+            @if has_env {
+                p.field-hint {
+                    "Its environment variables stay as they are on " (m.name)
+                    "; they can't be changed from here yet."
+                }
+            }
+            button.btn.btn-primary type="submit" { "Save on " (m.name) }
+        }
+    };
+    shell(&title, Some(NavItem::Services), Some(p.health), body)
 }
 
 #[cfg(test)]
@@ -283,6 +356,7 @@ mod tests {
             csrf: "tok",
             health: Health::default(),
             gap: None,
+            known_groups: &["media".to_string()],
         })
         .into_string()
     }
@@ -294,7 +368,13 @@ mod tests {
         assert!(html.contains("Image"), "its sections are shown");
         assert!(html.contains(r#"href="/services?m=pi""#));
         assert!(!html.contains("sse-swap"));
-        assert!(!html.contains("/edit"));
+        assert!(html.contains(r#"href="/machines/pi/units/web.container/edit""#));
+        assert!(html.contains(r#"action="/machines/pi/units/web.container/delete""#));
+        assert!(html.contains(r#"action="/machines/pi/units/web.container/move""#));
+        assert!(
+            html.contains(r#"value="media""#),
+            "known groups are offered"
+        );
     }
 
     #[test]
@@ -302,6 +382,9 @@ mod tests {
         let html = page(Permission::ReadOnly, Freshness::Live);
         assert!(!html.contains("hx-post"));
         assert!(html.contains("read-only access"));
+        assert!(!html.contains("/edit"));
+        assert!(!html.contains("/delete"));
+        assert!(!html.contains("/move"));
 
         let html = page(
             Permission::Full,
@@ -313,6 +396,33 @@ mod tests {
         assert!(!html.contains("hx-post"));
         assert!(html.contains("This is what it reported 3m ago"));
         assert!(html.contains("Retry"));
+        assert!(!html.contains("/edit"));
+    }
+
+    #[test]
+    fn a_version_gap_also_stops_changes() {
+        let m = machine(Permission::Full);
+        assert!(may_write(&m, true, None));
+        assert!(!may_write(&m, true, Some("update sooth there")));
+        assert!(!may_write(&m, false, None));
+    }
+
+    #[test]
+    fn the_edit_page_posts_back_to_the_machine() {
+        let m = machine(Permission::Full);
+        let html = remote_edit_page(RemoteEditPage {
+            machine: &m,
+            file_name: "web.container",
+            raw: "[Container]\nImage=nginx\n",
+            csrf: "tok",
+            error: Some("missing required [Container] section"),
+            health: Health::default(),
+        })
+        .into_string();
+        assert!(html.contains(r#"action="/machines/pi/units/web.container/edit""#));
+        assert!(html.contains("Image=nginx"));
+        assert!(html.contains("missing required"));
+        assert!(html.contains("environment variables stay"));
     }
 
     #[test]
