@@ -159,6 +159,7 @@ pub async fn index(
     let csrf = csrf(&session).await;
     let remotes = remote_ports(&state, &scope).await;
     let remotes_route = scope.link("/ports/machines");
+    let remotes_refresh = scope.refresh_on(&state.fleet, "");
     let hub_name = MachineInfo::detect().hostname;
     if scope.includes_local() {
         Ok(with_rows(&state, |rows, hosts| {
@@ -167,6 +168,7 @@ pub async fn index(
                 hub_name: &hub_name,
                 remotes: &remotes,
                 remotes_route: &remotes_route,
+                remotes_refresh: &remotes_refresh,
                 scopes: scope.choices(&state.fleet, "/ports"),
                 csrf: &csrf,
                 health,
@@ -179,6 +181,7 @@ pub async fn index(
             hub_name: &hub_name,
             remotes: &remotes,
             remotes_route: &remotes_route,
+            remotes_refresh: &remotes_refresh,
             scopes: scope.choices(&state.fleet, "/ports"),
             csrf: &csrf,
             health,

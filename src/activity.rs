@@ -1,12 +1,13 @@
-//! The Activity feed: what happened to this machine's units, newest first,
-//! kept in `activity.jsonl` next to the config file so it survives a
-//! restart and moves with the config folder.
+//! The Activity feed: what happened to the units of this machine and the
+//! paired ones, newest first, kept in `activity.jsonl` next to the config
+//! file so it survives a restart and moves with the config folder.
 //!
 //! Entries are derived, not reported: [`spawn`] watches the dashboard's
 //! event channel and records a unit failing, recovering, starting or
 //! stopping, and a git sync updating or failing. The first status seen for
 //! a unit after startup only sets its baseline, so a restart never floods
-//! the feed with "started".
+//! the feed with "started"; a paired machine's units take theirs each time
+//! the hub's event stream from it opens (`fleet::relay`).
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -18,9 +19,9 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::config::AppState;
-use crate::events::DashboardEvent;
-use crate::quadlet::UnitKind;
+use crate::events::{DashboardEvent, MachineChange};
 use crate::quadlet::gitsync::SyncState;
+use crate::quadlet::{QuadletUnit, UnitKind};
 use crate::systemd::UnitStatus;
 
 /// How many entries the feed keeps. The file is compacted back to this many
@@ -44,6 +45,9 @@ pub struct Entry {
     /// The unit or sync the entry is about, shown in bold before `text`.
     pub subject: String,
     pub text: String,
+    /// The paired machine it happened on, by name; none for this hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -211,6 +215,16 @@ fn short(commit: &str) -> &str {
     commit.get(..7).unwrap_or(commit)
 }
 
+/// The units of machine `id` with their status, if it answers in time.
+async fn remote_units(state: &AppState, id: &str) -> Option<Vec<(QuadletUnit, UnitStatus)>> {
+    let machine = state.fleet.get(id)?.machine();
+    let kinds = UnitKind::all();
+    match tokio::time::timeout(crate::fleet::REACH_TIMEOUT, machine.units(&kinds)).await {
+        Ok(Ok((units, _))) => Some(units),
+        _ => None,
+    }
+}
+
 /// Records entries from the event channel until the channel closes.
 /// Returns the task's handle so `main` can abort it on shutdown.
 pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
@@ -236,6 +250,9 @@ pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
             .filter(|(_, s)| matches!(s.state, SyncState::UpToDate { .. } | SyncState::Error(_)))
             .map(|(c, s)| (c.group, s.state))
             .collect();
+        // Paired machines' units, keyed by machine id and service; filled
+        // in when each machine's stream opens.
+        let mut remote: HashMap<(String, String), Settled> = HashMap::new();
         let mut recorded = false;
         loop {
             let event = match rx.recv().await {
@@ -257,6 +274,7 @@ pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
                             kind,
                             subject,
                             text,
+                            machine: None,
                         });
                         recorded = true;
                     }
@@ -276,12 +294,46 @@ pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
                                 kind,
                                 subject: format!("Git Sync {}/", config.group),
                                 text,
+                                machine: None,
                             });
                             recorded = true;
                         }
                         syncs.insert(config.group, status.state);
                     }
                 }
+                DashboardEvent::Machine { id, change } => match change {
+                    // What it says now is the baseline: whatever happened
+                    // while the hub wasn't listening isn't news any more.
+                    MachineChange::Connected => {
+                        if let Some(units) = remote_units(&state, &id).await {
+                            remote.retain(|(m, _), _| *m != id);
+                            remote.extend(units.iter().filter_map(|(u, s)| {
+                                Some(((id.clone(), u.service_name()), settle(s)?))
+                            }));
+                        }
+                    }
+                    MachineChange::Status { service, status } => {
+                        let Some(to) = settle(&status) else { continue };
+                        let from = remote
+                            .insert((id.clone(), service.clone()), to)
+                            .unwrap_or(Settled::Down);
+                        let Some((kind, text)) = unit_entry(from, to, &status) else {
+                            continue;
+                        };
+                        log.push(Entry {
+                            at: now_secs(),
+                            kind,
+                            subject: service
+                                .strip_suffix(".service")
+                                .unwrap_or(&service)
+                                .to_string(),
+                            text,
+                            machine: Some(state.fleet.get(&id).map_or(id, |m| m.entry.name)),
+                        });
+                        recorded = true;
+                    }
+                    MachineChange::UnitsChanged => {}
+                },
                 _ => {}
             }
             if std::mem::take(&mut recorded) {
@@ -301,6 +353,7 @@ mod tests {
             kind: Kind::Change,
             subject: format!("u{n}"),
             text: "started".into(),
+            machine: None,
         }
     }
 

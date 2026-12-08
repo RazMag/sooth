@@ -33,6 +33,36 @@ pub enum DashboardEvent {
     /// A paired machine came online or dropped off, or the list of machines
     /// changed (`crate::fleet`). Drives the sidebar's machine dots.
     MachinesChanged,
+    /// Something changed on the paired machine `id`, as its agent reported
+    /// it (`crate::fleet::relay`).
+    Machine { id: String, change: MachineChange },
+}
+
+/// What an agent reports on its event stream (`GET /api/v1/events`) -- the
+/// two [`DashboardEvent`]s that are about its units -- plus the hub's own
+/// note that the stream (re)opened.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum MachineChange {
+    /// [`DashboardEvent::Status`] there.
+    Status { service: String, status: UnitStatus },
+    /// [`DashboardEvent::UnitsChanged`] there.
+    UnitsChanged,
+    /// This hub's stream from it opened, or reopened after a drop: what
+    /// changed while it was closed is unknown. Never sent by an agent.
+    #[serde(skip)]
+    Connected,
+}
+
+impl MachineChange {
+    /// The change, if `event` is one an agent reports.
+    pub fn from_event(event: DashboardEvent) -> Option<Self> {
+        match event {
+            DashboardEvent::Status { service, status } => Some(Self::Status { service, status }),
+            DashboardEvent::UnitsChanged => Some(Self::UnitsChanged),
+            _ => None,
+        }
+    }
 }
 
 pub type EventSender = tokio::sync::broadcast::Sender<DashboardEvent>;

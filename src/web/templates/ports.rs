@@ -442,6 +442,8 @@ pub struct PortsPage<'a> {
     pub remotes: &'a [RemotePorts],
     /// `/ports/machines` in the page's scope.
     pub remotes_route: &'a str,
+    /// What redraws the other machines' ports (`Scope::refresh_on`).
+    pub remotes_refresh: &'a str,
     pub scopes: Option<Vec<super::scope::ScopeChoice>>,
     pub csrf: &'a str,
     pub health: Health,
@@ -462,7 +464,7 @@ pub fn ports_page(p: &PortsPage) -> Markup {
         }
         @if !p.remotes.is_empty() {
             div #ports-machines hx-get=(p.remotes_route)
-                hx-trigger="sse:machines-changed, every 30s" hx-swap="innerHTML" {
+                hx-trigger=(p.remotes_refresh) hx-swap="innerHTML" {
                 (remote_ports(p.remotes))
             }
         }

@@ -10,6 +10,7 @@
 //! background and tells open pages when one comes or goes.
 
 pub mod monitor;
+pub mod relay;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -375,6 +376,13 @@ impl Fleet {
     /// ([`DashboardEvent::MachinesChanged`]).
     pub fn notify_on(&self, events: EventSender) {
         let _ = self.inner.events.set(events);
+    }
+
+    /// Sends `event` where [`Fleet::notify_on`] said, if anywhere.
+    pub(crate) fn send(&self, event: DashboardEvent) {
+        if let Some(events) = self.inner.events.get() {
+            let _ = events.send(event);
+        }
     }
 
     fn announce(&self) {
@@ -1274,6 +1282,46 @@ mod tests {
         let (fp, _) = fleet.probe(&agent.url, None).await.unwrap();
         fleet.add(&agent.url, None, fp, &code, "Pi").await.unwrap();
         (dir, fleet)
+    }
+
+    #[tokio::test]
+    async fn the_relay_rebroadcasts_a_machines_changes_until_it_is_removed() {
+        use crate::events::MachineChange;
+        let agent = spawn_agent(fake()).await;
+        let (_dir, fleet) = paired(&agent, "hub01", Permission::ReadOnly).await;
+        let (tx, mut rx) = tokio::sync::broadcast::channel(64);
+        fleet.notify_on(tx);
+        let relay = relay::spawn(fleet.clone());
+
+        // The next change for "pi", skipping this hub's other events.
+        async fn next(rx: &mut tokio::sync::broadcast::Receiver<DashboardEvent>) -> MachineChange {
+            loop {
+                let event = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                    .await
+                    .expect("an event in time")
+                    .unwrap();
+                if let DashboardEvent::Machine { id, change } = event {
+                    assert_eq!(id, "pi");
+                    return change;
+                }
+            }
+        }
+        assert_eq!(next(&mut rx).await, MachineChange::Connected);
+        agent.events.send(DashboardEvent::UnitsChanged).unwrap();
+        assert_eq!(next(&mut rx).await, MachineChange::UnitsChanged);
+
+        // Once the machine is gone, so is its stream.
+        assert!(fleet.remove("pi").await.unwrap());
+        tokio::time::sleep(relay::RECONCILE + Duration::from_millis(500)).await;
+        while rx.try_recv().is_ok() {}
+        let _ = agent.events.send(DashboardEvent::UnitsChanged);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !std::iter::from_fn(|| rx.try_recv().ok())
+                .any(|e| matches!(e, DashboardEvent::Machine { .. })),
+            "a removed machine's changes no longer arrive"
+        );
+        relay.abort();
     }
 
     #[tokio::test]

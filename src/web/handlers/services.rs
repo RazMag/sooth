@@ -216,17 +216,6 @@ fn stats_of(blocks: &[Block]) -> Stats {
     compute_stats(&units)
 }
 
-/// What redraws the rows: this hub's own changes, a machine coming or
-/// going, an action on another machine, and -- since other machines don't
-/// push their changes yet -- every 30 seconds while any is in scope.
-fn refresh_trigger(scope: &Scope, fleet: &crate::fleet::Fleet) -> &'static str {
-    if scope.remotes(fleet).is_empty() {
-        LOCAL_REFRESH
-    } else {
-        "sse:units-changed, sse:image-tags-changed, sse:machines-changed, machine-units-changed from:body, every 30s"
-    }
-}
-
 pub async fn page(
     State(state): State<AppState>,
     session: Session,
@@ -262,7 +251,7 @@ pub async fn page(
         body: &TableBody {
             rows: render_rows(&blocks, &csrf, view, &scope),
             route: &rows_route,
-            refresh: refresh_trigger(&scope, &state.fleet),
+            refresh: &scope.refresh_on(&state.fleet, LOCAL_REFRESH),
         },
         counts_route: &counts_route,
         scopes: scope.choices(&state.fleet, "/services"),

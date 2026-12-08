@@ -325,7 +325,9 @@ UI and no password.
 
 Once paired, the machine shows up in the sidebar with a dot (green when
 it answers, a hollow red ring when it doesn't; the hub checks every 30
-seconds). **Services** lists every machine's containers and pods in one
+seconds). Each machine streams its changes to the hub, so pages showing it
+update as soon as a unit there starts, stops, fails or changes, and the
+Overview's Activity feed lists them under the machine's name. **Services** lists every machine's containers and pods in one
 table, a header row per machine; the chips above it, or `?m=<machine>` in
 the address (`?m=local` for the hub's own), narrow it to one. Another
 machine's unit page shows its status, its quadlet and the end of its

@@ -72,5 +72,13 @@ fn render_event(event: DashboardEvent) -> Vec<Result<Event, Infallible>> {
         DashboardEvent::MachinesChanged => {
             vec![Ok(Event::default().event("machines-changed").data("1"))]
         }
+        // Pages showing that machine re-fetch their own fragments; its
+        // status badges aren't swapped in by name, since a unit there can
+        // share a service name with one here.
+        DashboardEvent::Machine { id, .. } => {
+            vec![Ok(Event::default()
+                .event(format!("machine-{id}"))
+                .data("1"))]
+        }
     }
 }

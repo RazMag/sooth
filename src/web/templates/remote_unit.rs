@@ -199,7 +199,11 @@ pub fn remote_unit_page(p: RemoteUnitPage<'_>) -> Markup {
             }
         }
         div.detail-toolbar {
-            (live_block(m, &unit.file_name, p.status, blocked.as_deref(), None, p.csrf))
+            // Redrawn whenever the machine reports a change (`fleet::relay`).
+            div.detail-actions-live hx-get={(base) "/live"}
+                hx-trigger={"sse:machine-" (m.id) " delay:500ms"} hx-swap="innerHTML" {
+                (live_block(m, &unit.file_name, p.status, blocked.as_deref(), None, p.csrf))
+            }
             @if writable { (detail_links(&base, p.csrf)) }
         }
 
@@ -375,6 +379,7 @@ mod tests {
             html.contains(r#"value="media""#),
             "known groups are offered"
         );
+        assert!(html.contains(r#"hx-trigger="sse:machine-pi delay:500ms""#));
     }
 
     #[test]
