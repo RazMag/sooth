@@ -6,6 +6,8 @@ All notable changes to sooth are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-09
+
 ### Fixed
 
 - **A quadlet with a `\`-continued line was missing from the dashboard.**
@@ -387,7 +389,8 @@ All notable changes to sooth are documented here. The format follows
 
 - The detail page's move-to-group dropdown now closes on an outside click.
 
-[Unreleased]: https://github.com/RazMag/sooth/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/RazMag/sooth/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/RazMag/sooth/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/RazMag/sooth/compare/v1.0.2...v1.1.0
 [1.0.2]: https://github.com/RazMag/sooth/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/RazMag/sooth/compare/v1.0.0...v1.0.1
