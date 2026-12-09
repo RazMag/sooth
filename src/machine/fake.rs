@@ -139,6 +139,26 @@ impl FakeMachine {
         Ok(change(&mut inner.units, at))
     }
 
+    pub fn create_unit(
+        &self,
+        file_name: &str,
+        group: &str,
+        contents: &str,
+    ) -> Result<(), AppError> {
+        writer::validate_structure(file_name, contents)?;
+        let mut inner = self.inner.lock().unwrap();
+        if inner.units.iter().any(|u| u.1 == file_name) {
+            return Err(QuadletError::Validation(format!("{file_name} already exists")).into());
+        }
+        inner.units.push((
+            group.to_string(),
+            file_name.to_string(),
+            contents.to_string(),
+            false,
+        ));
+        Ok(())
+    }
+
     pub fn write_unit(&self, file_name: &str, contents: &str) -> Result<(), AppError> {
         writer::validate_structure(file_name, contents)?;
         self.with_unit(file_name, |units, at| units[at].2 = contents.to_string())

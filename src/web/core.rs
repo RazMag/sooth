@@ -956,7 +956,7 @@ fn bad_group(g: &str) -> AppError {
 /// place a unit or group can land: the next sync's `reset --hard` would
 /// just discard anything dropped there by hand. Returns the overlapping
 /// sync's group path (for the error message) rather than a bare bool.
-fn synced_destination(state: &AppState, group: &str) -> Option<String> {
+pub(crate) fn synced_destination(state: &AppState, group: &str) -> Option<String> {
     destination_overlap(&state.git_sync.synced_groups(), group)
 }
 

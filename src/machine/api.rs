@@ -14,6 +14,7 @@
 //! | `GET /api/v1/units?kinds=container,pod` | a paired hub | `[UnitRecord]` (status only for `kinds`) |
 //! | `GET /api/v1/units/{file}/status` | a paired hub | `UnitStatus` |
 //! | `POST /api/v1/units/{file}/{start,stop,restart}` | a hub with Full access | `UnitStatus` afterwards |
+//! | `POST /api/v1/units` | a hub with Full access | [`NewUnit`] in: a new quadlet (refused with 422 if its name is taken or the file is bad) |
 //! | `PUT /api/v1/units/{file}` | a hub with Full access | [`UnitContents`] in: the quadlet's new text (checked first, 422 if bad) |
 //! | `POST /api/v1/units/{file}/move` | a hub with Full access | [`GroupChoice`] in: the group to file it under |
 //! | `DELETE /api/v1/units/{file}` | a hub with Full access | the quadlet is deleted |
@@ -109,7 +110,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/pair/key", post(announce_hub_key))
         .route("/info", get(info))
         .route("/events", get(events))
-        .route("/units", get(units))
+        .route("/units", get(units).post(create_unit))
         .route(
             "/units/{file}",
             axum::routing::put(write_unit).delete(delete_unit),
@@ -372,6 +373,32 @@ async fn act(
     require_full(&hub)?;
     tracing::info!(unit = %file, action = action.as_str(), hub = %hub.name, "agent API action");
     Ok(Json(s.machine.act(&file, action).await?))
+}
+
+/// A quadlet to create.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NewUnit {
+    pub file_name: String,
+    /// Blank for the quadlet folder's root.
+    #[serde(default)]
+    pub group: String,
+    pub contents: String,
+    /// A Container's or Build's environment variables.
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+}
+
+async fn create_unit(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+    Json(body): Json<NewUnit>,
+) -> Result<StatusCode, ApiError> {
+    require_full(&hub)?;
+    s.machine
+        .create_unit(&body.file_name, &body.group, &body.contents, &body.env)
+        .await?;
+    tracing::info!(unit = %body.file_name, group = %body.group, hub = %hub.name, "a hub created a unit");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// A quadlet's new text.

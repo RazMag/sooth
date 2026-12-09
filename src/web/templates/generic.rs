@@ -70,6 +70,67 @@ pub struct NewUnitPage<'a> {
     /// The starter template the editor opened with (`?template=`), to
     /// highlight in the picker.
     pub starter: Option<&'a str>,
+    /// The machines it can be created on; empty while this hub has no
+    /// paired machines, when it goes on this hub without asking.
+    pub places: &'a [Place],
+}
+
+/// A machine the New unit form can create on.
+pub struct Place {
+    /// [`LOCAL_PLACE`] for this hub, otherwise the machine's id.
+    pub key: String,
+    pub name: String,
+    pub checked: bool,
+    /// Why it can't be chosen now (read-only access, not answering, ...).
+    pub blocked: Option<String>,
+}
+
+/// The [`Place::key`] of this hub itself.
+pub const LOCAL_PLACE: &str = "local";
+
+/// The form field a place's checkbox posts as.
+pub fn place_field(key: &str) -> String {
+    format!("place-{key}")
+}
+
+/// The "Create on" choices, with a line per chosen machine saying whether
+/// it's ready (filled in by `/units/preflight` as the form changes).
+fn place_on(places: &[Place]) -> Markup {
+    html! {
+        fieldset.field.place-on {
+            legend { "Create on" }
+            // Tells the handler the choice was offered, so none ticked is an
+            // error rather than "this hub".
+            input type="hidden" name="places_shown" value="1";
+            div.place-choices {
+                @for pl in places {
+                    label.place-choice.is-blocked[pl.blocked.is_some()] {
+                        input type="checkbox" name=(place_field(&pl.key)) value="1"
+                            checked[pl.checked && pl.blocked.is_none()]
+                            disabled[pl.blocked.is_some()];
+                        span { (pl.name) }
+                        @if let Some(why) = &pl.blocked { span.field-hint { (why) } }
+                    }
+                }
+            }
+            ul #place-preflight .place-preflight hx-post="/units/preflight" hx-include="closest form"
+                hx-trigger="load, change from:closest form, input changed delay:600ms from:#file_name, input changed delay:600ms from:#group"
+                hx-swap="innerHTML" aria-live="polite" {}
+        }
+    }
+}
+
+/// Whether the file can go on each chosen machine: `(machine, Ok(note) |
+/// Err(problem))`.
+pub fn place_preflight(lines: &[(String, Result<String, String>)]) -> Markup {
+    html! {
+        @for (name, outcome) in lines {
+            @match outcome {
+                Ok(note) => li.preflight-ok { strong { (name) } " " (note) },
+                Err(problem) => li.preflight-problem { strong { (name) } " " (problem) },
+            }
+        }
+    }
 }
 
 /// Shared by every section's "New" page -- the differences are the POST
@@ -143,6 +204,7 @@ pub fn new_unit_page(p: NewUnitPage<'_>) -> Markup {
                 }
             }
             div.host-vars-flyout { (host_vars_panel(p.host_vars)) }
+            @if !p.places.is_empty() { (place_on(p.places)) }
             button.btn.btn-primary type="submit" { "Create" }
         }
     };
@@ -189,4 +251,74 @@ pub fn edit_unit_page(
         Some(health),
         body,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(places: &[Place]) -> String {
+        new_unit_page(NewUnitPage {
+            csrf: "tok",
+            active: Some(NavItem::Services),
+            action: "/containers",
+            kind: KindChoice::Fixed(UnitKind::Container),
+            editor_body: "[Container]\n",
+            stem_prefill: "",
+            group_prefill: "",
+            known_groups: &[],
+            env_vars_body: "",
+            host_vars: &[],
+            error: None,
+            health: Health::default(),
+            starter: None,
+            places,
+        })
+        .into_string()
+    }
+
+    #[test]
+    fn create_on_is_offered_only_with_other_machines() {
+        assert!(!page(&[]).contains("Create on"));
+
+        let html = page(&[
+            Place {
+                key: LOCAL_PLACE.into(),
+                name: "hub01 (this hub)".into(),
+                checked: true,
+                blocked: None,
+            },
+            Place {
+                key: "pi".into(),
+                name: "Pi".into(),
+                checked: false,
+                blocked: None,
+            },
+            Place {
+                key: "nas".into(),
+                name: "NAS".into(),
+                checked: true,
+                blocked: Some("read-only access".into()),
+            },
+        ]);
+        assert!(html.contains("Create on"));
+        assert!(html.contains(r#"name="places_shown""#));
+        assert!(html.contains(r#"name="place-local" value="1" checked"#));
+        assert!(html.contains(r#"name="place-pi" value="1">"#));
+        // A machine it can't go on is never ticked, whatever was asked.
+        assert!(html.contains(r#"name="place-nas" value="1" disabled"#));
+        assert!(html.contains("read-only access"));
+        assert!(html.contains(r#"hx-post="/units/preflight""#));
+    }
+
+    #[test]
+    fn preflight_lines_say_ready_or_why_not() {
+        let html = place_preflight(&[
+            ("Pi".into(), Ok("is ready.".into())),
+            ("NAS".into(), Err("already has web.container.".into())),
+        ])
+        .into_string();
+        assert!(html.contains(r#"<li class="preflight-ok"><strong>Pi</strong> is ready.</li>"#));
+        assert!(html.contains("preflight-problem"));
+    }
 }

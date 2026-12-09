@@ -1,8 +1,8 @@
 //! The machine sooth itself runs on: quadlets read from disk, systemd over the
 //! user D-Bus session, logs from `journalctl`.
 //!
-//! The write calls ([`LocalMachine::write_unit`], [`LocalMachine::move_unit`],
-//! [`LocalMachine::delete_unit`]) are what an agent runs for a hub. This
+//! The write calls ([`LocalMachine::create_unit`], [`LocalMachine::write_unit`],
+//! [`LocalMachine::move_unit`], [`LocalMachine::delete_unit`]) are what an agent runs for a hub. This
 //! hub's own pages write through `web::core`, which adds the CSRF check,
 //! Git Sync's guards and the live events around the same steps.
 
@@ -103,6 +103,60 @@ impl LocalMachine {
     pub async fn logs(&self, file_name: &str, lines: u32) -> Result<Vec<LogLine>, AppError> {
         let service = self.service_of(file_name)?;
         Ok(journal::tail_recent(&service, lines).await?)
+    }
+
+    /// Writes a new quadlet `file_name` under `group` (blank for the root).
+    /// The name must be free across the whole tree, as podman keys services
+    /// off the bare file name. A Container or Build with `env` gets its
+    /// environment file and a managed `EnvironmentFile=` line, as on a hub.
+    pub async fn create_unit(
+        &self,
+        file_name: &str,
+        group: &str,
+        contents: &str,
+        env: &[(String, String)],
+    ) -> Result<(), AppError> {
+        let invalid = |m: String| AppError::from(QuadletError::Validation(m));
+        let kind = naming::kind_of(file_name)
+            .ok_or_else(|| invalid(format!("unrecognized quadlet extension: {file_name}")))?;
+        if naming::compose_file_name(naming::stem(file_name), kind)? != file_name {
+            return Err(invalid(format!("bad unit file name '{file_name}'")));
+        }
+        if !naming::valid_group(group) {
+            return Err(invalid(format!("invalid group '{group}'")));
+        }
+        if discovery::find_in_tree(&self.quadlet_dir, file_name).is_some() {
+            return Err(invalid(format!("{file_name} already exists")));
+        }
+        let stem = naming::stem(file_name);
+        let wants_env = matches!(kind, UnitKind::Container | UnitKind::Build);
+        let contents = if wants_env {
+            envfile::patch_environment_file(
+                contents,
+                kind.primary_section(),
+                &envfile::reference_value(&self.quadlet_dir, stem),
+                !env.is_empty(),
+            )
+        } else {
+            contents.to_string()
+        };
+        // The environment file first, as the generator dry-run may look
+        // for it; taken away again if the unit is refused.
+        let sidecar_existed = envfile::path_for(&self.quadlet_dir, stem).exists();
+        if wants_env {
+            envfile::save(&self.quadlet_dir, stem, env)
+                .map_err(|e| AppError::Internal(e.into()))?;
+        }
+        let rel_path = naming::compose_rel_path(group, file_name);
+        if let Err(e) = writer::write_atomic(&self.quadlet_dir, &rel_path, &contents) {
+            if wants_env && !sidecar_existed {
+                let _ = envfile::delete(&self.quadlet_dir, stem);
+            }
+            return Err(e.into());
+        }
+        self.systemd.reload().await?;
+        tracing::info!(file = %rel_path, "quadlet created for a hub");
+        Ok(())
     }
 
     /// Replaces the text of the existing quadlet `file_name`, in its group.

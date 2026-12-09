@@ -163,7 +163,7 @@ fn groups_of<'a>(units: impl Iterator<Item = &'a QuadletUnit>) -> Vec<String> {
 /// The machine `id`, if this hub may change its units now: Full access and
 /// a sooth that matches this hub's. Whether it answers is found out by
 /// asking.
-fn writable(state: &AppState, id: &str) -> Result<Linked, AppError> {
+pub(crate) fn writable(state: &AppState, id: &str) -> Result<Linked, AppError> {
     let linked = state
         .fleet
         .get(id)
