@@ -174,6 +174,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/units", get(list::all_units_page).post(raw_create::create))
         .route("/units/rows", get(list::all_units_rows))
         .route("/units/new", get(raw_create::units_new_form))
+        .route("/units/preflight", post(raw_create::preflight))
         .route("/groups", post(groups::create))
         .route("/groups/move", post(groups::move_group))
         .route("/groups/rename", post(groups::rename))

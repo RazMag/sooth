@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::api::{
-    ApiErrorBody, GroupChoice, Hello, KeyChoice, NextKey, PREFIX, PairRequest, Paired,
+    ApiErrorBody, GroupChoice, Hello, KeyChoice, NewUnit, NextKey, PREFIX, PairRequest, Paired,
     UnitContents, UpdateDone,
 };
 use super::{Action, Facts, UnitRecord};
@@ -341,6 +341,29 @@ impl RemoteMachine {
         self.get(url, file_name).await
     }
 
+    pub async fn create_unit(
+        &self,
+        file_name: &str,
+        group: &str,
+        contents: &str,
+        env: &[(String, String)],
+    ) -> Result<(), AppError> {
+        let body = NewUnit {
+            file_name: file_name.to_string(),
+            group: group.to_string(),
+            contents: contents.to_string(),
+            env: env.to_vec(),
+        };
+        self.agent
+            .call(
+                Method::POST,
+                self.agent.url(&["units"]),
+                Some(&body),
+                file_name,
+            )
+            .await
+    }
+
     pub async fn write_unit(&self, file_name: &str, contents: &str) -> Result<(), AppError> {
         let body = UnitContents {
             contents: contents.to_string(),
@@ -523,6 +546,16 @@ pub mod tests {
         let agent = spawn_agent(fake.clone()).await;
         let (_hub, remote) = linked(&agent, Permission::Full).await;
 
+        remote
+            .create_unit("new.container", "apps", "[Container]\nImage=x\n", &[])
+            .await
+            .unwrap();
+        assert_eq!(fake.unit("new.container").unwrap().0, "apps");
+        assert!(matches!(
+            remote.create_unit("web.container", "", "[Container]\nImage=x\n", &[]).await,
+            Err(AppError::Quadlet(QuadletError::Validation(m))) if m.contains("already exists")
+        ));
+
         let text = "[Container]\nImage=caddy\n";
         remote.write_unit("web.container", text).await.unwrap();
         assert_eq!(fake.unit("web.container").unwrap().1, text);
@@ -586,6 +619,9 @@ pub mod tests {
         ));
         assert!(fake.actions().is_empty());
         for refused in [
+            remote
+                .create_unit("new.container", "", "[Container]\nImage=x\n", &[])
+                .await,
             remote
                 .write_unit("web.container", "[Container]\nImage=x\n")
                 .await,

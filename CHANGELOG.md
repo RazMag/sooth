@@ -40,6 +40,13 @@ All notable changes to sooth are documented here. The format follows
   access; the bulk bar works across machines too. A machine that stops
   answering keeps showing what it last reported, marked offline, with its
   actions off and a Retry.
+- **Create units on chosen machines (v2 work in progress).** Once the hub
+  has paired machines, the New unit form asks where to create the unit
+  (this hub is ticked by default) and says, as you type, whether each
+  chosen machine is ready or already has a unit of that name. Each machine
+  checks the file itself; if some refuse it, the form comes back saying
+  where it was created and why not elsewhere, with only those machines
+  still ticked. Environment variables go along to each machine.
 - **Update sooth on other machines (v2 work in progress).** Machines has
   an update button per machine (with full access) that has its agent
   install the latest sooth release and restart into it, while its services

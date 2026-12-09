@@ -363,6 +363,14 @@ older hub) is shown read-only, with which side to update; Machines lists
 each machine's sooth version, link, latency and key, and the sidebar
 says which machines aren't answering.
 
+**Creating units on other machines.** With machines paired, the New unit
+form has a *Create on* row: tick this hub, any machine the hub has full
+access to, or several at once. Below it, each ticked machine says whether
+it's ready or already has a unit of that name. Every machine checks the
+file itself when you press Create; if some refuse it, the form comes back
+saying where it was created and why it wasn't elsewhere. New pods are
+still created on the hub only.
+
 **Updating sooth on a machine.** The update button on a machine's row
 (with Full access, while it answers) has its agent install the latest sooth
 release from GitHub, the same one *Settings → Updates* would pick (the

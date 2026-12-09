@@ -207,6 +207,24 @@ impl Machine {
         }
     }
 
+    /// Writes a new quadlet `file_name` under `group`, refused if the name
+    /// is taken anywhere there. `env` is a Container's or Build's
+    /// environment variables (see `LocalMachine::create_unit`).
+    pub async fn create_unit(
+        &self,
+        file_name: &str,
+        group: &str,
+        contents: &str,
+        env: &[(String, String)],
+    ) -> Result<(), AppError> {
+        match self {
+            Self::Local(m) => m.create_unit(file_name, group, contents, env).await,
+            Self::Remote(m) => m.create_unit(file_name, group, contents, env).await,
+            #[cfg(test)]
+            Self::Fake(m) => m.create_unit(file_name, group, contents),
+        }
+    }
+
     /// Replaces the text of the existing quadlet `file_name`, in its group.
     /// The text is checked first; a bad file is a `QuadletError::Validation`.
     pub async fn write_unit(&self, file_name: &str, contents: &str) -> Result<(), AppError> {

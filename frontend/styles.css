@@ -583,6 +583,16 @@
   .field > .input:not(textarea) { max-width: 34rem; }
   textarea.input { font-family: var(--font-mono); min-height: 6rem; resize: vertical; }
   .field-hint { font-size: 0.78rem; color: var(--color-faint); }
+  /* New unit: "Create on" machines and the per-machine readiness lines. */
+  .place-on { border: 0; padding: 0; margin: 0 0 1rem; min-width: 0; }
+  .place-on > legend { font-size: 0.85rem; font-weight: 600; margin-bottom: 0.35rem; padding: 0; }
+  .place-choices { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; }
+  .place-choice { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.875rem; cursor: pointer; }
+  .place-choice.is-blocked { color: var(--color-faint); cursor: not-allowed; }
+  .place-preflight { list-style: none; margin: 0.5rem 0 0; padding: 0; font-size: 0.8rem; }
+  .place-preflight:empty { display: none; }
+  .preflight-ok { color: var(--color-ok); }
+  .preflight-problem { color: var(--color-danger); }
   .field > .field-hint { margin: 0; }
   /* A `resource_card`'s "Existing"/"New" subsection label -- same weight as
      a `.field > label`, but a block heading rather than tied to one input. */
