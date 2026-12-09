@@ -10,6 +10,14 @@ use crate::health::Health;
 use crate::link::trust::Permission;
 use crate::machine::api::Hello;
 
+/// This hub's own sooth version.
+const HUB_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Whether a machine's sooth `version` is older than this hub's.
+fn older_than_hub(version: &str) -> bool {
+    self_update::version::bump_is_greater(version, HUB_VERSION).unwrap_or(false)
+}
+
 pub struct Row {
     pub entry: MachineEntry,
     pub reach: Reach,
@@ -148,6 +156,9 @@ fn machine_row(row: &Row, csrf: &str) -> Markup {
                     Reach::Online { facts, millis } => {
                         span.badge.badge-running { "Online" }
                         " " span.muted { "sooth " (facts.sooth_version) " · " (millis) " ms" }
+                        @if older_than_hub(&facts.sooth_version) {
+                            div.field-hint { "Older than this hub's sooth (" (HUB_VERSION) ")." }
+                        }
                     }
                     Reach::Offline { reason } => {
                         span.badge.badge-failed title=(reason) { "Offline" }
@@ -187,6 +198,17 @@ fn machine_row(row: &Row, csrf: &str) -> Markup {
                         input type="hidden" name="id" value=(e.id);
                         input.input.input-sm type="text" name="name" value=(e.name) required maxlength="40";
                         button.btn.btn-sm type="submit" { "Save" }
+                    }
+                }
+                @if e.permission == Permission::Full && row.reach.is_online() {
+                    form.inline-form method="post" action="/machines/update"
+                        onsubmit="return confirm('Install the latest sooth release on this machine? It restarts into it, which takes a few seconds; its services keep running.')" {
+                        (csrf_input(csrf))
+                        input type="hidden" name="id" value=(e.id);
+                        button.btn-icon.btn-icon-sm type="submit"
+                            aria-label={"Update sooth on " (e.name)} title="Update sooth" {
+                            (icon(Icon::AutoUpdate))
+                        }
                     }
                 }
                 @if e.permission == Permission::Full {
@@ -424,6 +446,43 @@ mod tests {
         assert!(html.contains("Knows this hub's old key"));
         assert!(html.contains("hasn't answered since this hub started"));
         assert!(html.contains("update sooth there"));
+        assert!(
+            !html.contains(r#"action="/machines/update""#),
+            "an offline machine can't be updated"
+        );
+    }
+
+    #[test]
+    fn a_full_access_machine_that_answers_can_be_updated() {
+        let mut full = entry();
+        full.permission = Permission::Full;
+        let mut facts = crate::machine::fake::FakeMachine::default().facts();
+        facts.sooth_version = "0.1.0".into();
+        let rows = [Row {
+            entry: full,
+            reach: Reach::Online { facts, millis: 3 },
+            via: "HTTPS",
+            last_answered: Some("just now".into()),
+            gap: None,
+        }];
+        let html = machines_page(MachinesPage {
+            csrf: "tok",
+            hub_name: "hub01",
+            hub_fingerprint: "ab12".into(),
+            rows: &rows,
+            address: "",
+            notice: None,
+            error: None,
+            ssh_key: None,
+            health: Health::default(),
+        })
+        .into_string();
+        assert!(html.contains(r#"action="/machines/update""#));
+        assert!(html.contains("Older than this hub"));
+        assert!(older_than_hub("0.1.0"));
+        assert!(!older_than_hub(HUB_VERSION));
+        assert!(!older_than_hub("99.0.0"));
+        assert!(!older_than_hub("not a version"));
     }
 
     #[test]

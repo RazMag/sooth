@@ -179,6 +179,10 @@ async fn link_add_cli() -> anyhow::Result<()> {
 /// hub to call, and nothing else -- no UI, no sessions, no background tasks.
 /// Everything it answers is read fresh from disk and systemd per request.
 async fn run_agent() -> anyhow::Result<()> {
+    // Captured before anything can replace the binary, for the same reason
+    // as in `run`.
+    let exe_path = std::env::current_exe()
+        .map_err(|e| anyhow::anyhow!("failed to resolve the running executable's path: {e}"))?;
     let config_path = config_path();
     let config = Config::load(Some(config_path.clone()))?;
     logging::init(config.log_filter.as_deref());
@@ -206,6 +210,17 @@ async fn run_agent() -> anyhow::Result<()> {
         watch_quadlets(&quadlet_dir, systemd_client.clone(), events_tx.clone())?;
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
+    // A hub's `POST /api/v1/update`, or this machine's own `[self_update]`
+    // mode, restarts it into the new binary through `restart`.
+    let restart = Arc::new(Notify::new());
+    let restart_requested = Arc::new(AtomicBool::new(false));
+    let self_update = selfupdate::SelfUpdateManager::new(
+        Arc::new(config_path.clone()),
+        events_tx.clone(),
+        restart.clone(),
+    );
+    self_update.start(&config.self_update);
+
     let machine = machine::Machine::Local(machine::local::LocalMachine::new(
         Arc::new(quadlet_dir),
         Arc::new(systemd_client),
@@ -217,6 +232,7 @@ async fn run_agent() -> anyhow::Result<()> {
         key: key.clone(),
         events: events_tx,
         shutdown: shutdown_rx,
+        updater: machine::api::Updater::releases(config.self_update.repo.clone(), restart.clone()),
     });
 
     let addr = config.agent_bind_addr;
@@ -242,12 +258,16 @@ async fn run_agent() -> anyhow::Result<()> {
     )
     .with_graceful_shutdown(shutdown_signal(
         shutdown_tx,
-        Arc::new(Notify::new()),
-        Arc::new(AtomicBool::new(false)),
+        restart,
+        restart_requested.clone(),
     ))
     .await?;
     watch_task.abort();
     fs_watch_task.abort();
+    self_update.abort();
+    if restart_requested.load(Ordering::SeqCst) {
+        return reexec(&exe_path);
+    }
     info!("agent shut down cleanly");
     Ok(())
 }
@@ -553,7 +573,7 @@ async fn shutdown_signal(
         _ = ctrl_c => info!("shutdown signal received"),
         _ = terminate => info!("shutdown signal received"),
         _ = restart.notified() => {
-            info!("restart requested from the Settings page");
+            info!("restart requested (Settings page, or an update)");
             restart_requested.store(true, Ordering::SeqCst);
         }
     }

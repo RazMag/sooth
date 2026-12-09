@@ -363,6 +363,16 @@ older hub) is shown read-only, with which side to update; Machines lists
 each machine's sooth version, link, latency and key, and the sidebar
 says which machines aren't answering.
 
+**Updating sooth on a machine.** The update button on a machine's row
+(with Full access, while it answers) has its agent install the latest sooth
+release from GitHub, the same one *Settings → Updates* would pick (the
+repository is the agent's own `[self_update]` `repo`), and restart into
+it. Its services keep running; the machine drops off for a few seconds and
+comes back on the new version. A machine older than the hub says so under
+its version, and one whose agent API no longer matches the hub's can still
+be updated this way. An agent's own `[self_update]` mode (`notify` or
+`auto`) works as on a hub, with no dashboard of its own to click through.
+
 **Rotating a machine's key.** The key button on a machine's row (with Full
 access) has its agent make a new key and switch to it, without a restart.
 The hub saves the new key before asking the agent to switch and accepts

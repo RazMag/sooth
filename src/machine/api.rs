@@ -19,6 +19,7 @@
 //! | `DELETE /api/v1/units/{file}` | a hub with Full access | the quadlet is deleted |
 //! | `GET /api/v1/units/{file}/logs?lines=N` | a paired hub | `[LogLine]` (default 200, at most [`MAX_LOG_LINES`]) |
 //! | `GET /api/v1/events` | a paired hub | Server-Sent Events, each a JSON [`MachineChange`] (a unit's new status, or the set of quadlets changed), with a keep-alive comment every 15 s |
+//! | `POST /api/v1/update` | a hub with Full access | [`UpdateDone`]: installs the latest sooth release if it's newer, then restarts into it |
 //! | `POST /api/v1/key` | a hub with Full access | [`NextKey`]: the key a commit would switch to |
 //! | `POST /api/v1/key/commit` | a hub with Full access | [`KeyChoice`] in; the agent serves that key from now on |
 //!
@@ -62,7 +63,41 @@ pub struct ApiState {
     /// Flips to `true` on shutdown, ending open `/events` streams so the
     /// server's graceful shutdown doesn't wait on them forever.
     pub shutdown: tokio::sync::watch::Receiver<bool>,
+    pub updater: Updater,
 }
+
+/// How this agent updates sooth when a hub asks (`POST /update`).
+#[derive(Clone)]
+pub enum Updater {
+    /// The latest GitHub release of `repo` (the agent's `[self_update]`
+    /// repo) over the running binary, then `restart` to re-execute into it.
+    /// `busy` keeps two hubs from downloading at once.
+    Releases {
+        repo: String,
+        restart: Arc<tokio::sync::Notify>,
+        busy: Arc<tokio::sync::Mutex<()>>,
+    },
+    /// Tests: answers `to` without touching anything, counting the calls.
+    #[cfg(test)]
+    Fake {
+        to: Option<String>,
+        asked: Arc<std::sync::atomic::AtomicUsize>,
+    },
+}
+
+impl Updater {
+    pub fn releases(repo: String, restart: Arc<tokio::sync::Notify>) -> Self {
+        Self::Releases {
+            repo,
+            restart,
+            busy: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+}
+
+/// How long after answering an update the agent restarts, so the answer
+/// reaches the hub first.
+const RESTART_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// How often an idle `/events` stream sends a keep-alive comment.
 pub const EVENTS_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(15);
@@ -82,6 +117,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/units/{file}/move", post(move_unit))
         .route("/units/{file}/status", get(status))
         .route("/units/{file}/logs", get(logs))
+        .route("/update", post(update))
         .route("/key", post(next_key))
         .route("/key/commit", post(commit_key));
     for action in actions {
@@ -397,6 +433,55 @@ async fn logs(
 ) -> Result<impl IntoResponse, ApiError> {
     let lines = q.lines.unwrap_or(200).clamp(1, MAX_LOG_LINES);
     Ok(Json(s.machine.logs(&file, lines).await?))
+}
+
+/// What an update did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateDone {
+    /// The version running when it was asked.
+    pub from: String,
+    /// The version installed, which it restarts into; `None` when `from`
+    /// is already the latest.
+    pub to: Option<String>,
+}
+
+async fn update(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+) -> Result<Json<UpdateDone>, ApiError> {
+    require_full(&hub)?;
+    let from = env!("CARGO_PKG_VERSION").to_string();
+    let to = match &s.updater {
+        Updater::Releases {
+            repo,
+            restart,
+            busy,
+        } => {
+            let Ok(_held) = busy.try_lock() else {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "this machine is already updating".into(),
+                ));
+            };
+            tracing::info!(hub = %hub.name, %repo, "a hub asked for a sooth update");
+            let to = crate::selfupdate::update_once(repo, None, None).await?;
+            if let Some(version) = &to {
+                tracing::info!(%version, "sooth updated for a hub; restarting");
+                let restart = restart.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(RESTART_AFTER).await;
+                    restart.notify_one();
+                });
+            }
+            to
+        }
+        #[cfg(test)]
+        Updater::Fake { to, asked } => {
+            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            to.clone()
+        }
+    };
+    Ok(Json(UpdateDone { from, to }))
 }
 
 /// The key this agent would switch to.
