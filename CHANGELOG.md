@@ -6,6 +6,16 @@ All notable changes to sooth are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-09
+
+### Fixed
+
+- **A quadlet with a `\`-continued line was missing from the dashboard.**
+  A file that split a value across lines with a trailing backslash, such as
+  a long `Exec=`, couldn't be read, so sooth left the whole unit out of every
+  list while podman ran it normally. Continued lines are now joined the way
+  systemd joins them.
+
 ## [1.1.0] - 2026-10-23
 
 ### Added
@@ -379,7 +389,8 @@ All notable changes to sooth are documented here. The format follows
 
 - The detail page's move-to-group dropdown now closes on an outside click.
 
-[Unreleased]: https://github.com/RazMag/sooth/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/RazMag/sooth/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/RazMag/sooth/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/RazMag/sooth/compare/v1.0.2...v1.1.0
 [1.0.2]: https://github.com/RazMag/sooth/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/RazMag/sooth/compare/v1.0.0...v1.0.1
