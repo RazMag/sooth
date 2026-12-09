@@ -23,7 +23,7 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-pub use manager::SelfUpdateManager;
+pub use manager::{SelfUpdateManager, update_once};
 
 fn default_poll_interval_secs() -> u64 {
     21_600 // 6 hours

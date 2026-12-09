@@ -14,7 +14,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::api::{
-    ApiErrorBody, GroupChoice, Hello, KeyChoice, NextKey, PREFIX, PairRequest, Paired, UnitContents,
+    ApiErrorBody, GroupChoice, Hello, KeyChoice, NextKey, PREFIX, PairRequest, Paired,
+    UnitContents, UpdateDone,
 };
 use super::{Action, Facts, UnitRecord};
 use crate::error::AppError;
@@ -222,6 +223,19 @@ impl RemoteMachine {
             .await
     }
 
+    /// Has the agent install the latest sooth release and restart into it.
+    /// An agent too old to have the call says so as `AppError::NotFound`.
+    pub async fn update(&self) -> Result<UpdateDone, AppError> {
+        self.agent
+            .call(
+                Method::POST,
+                self.agent.url(&["update"]),
+                None::<&()>,
+                "update",
+            )
+            .await
+    }
+
     /// Tells the agent to switch to the key `fingerprint`.
     pub async fn commit_key(&self, fingerprint: Fingerprint) -> Result<(), AppError> {
         self.agent
@@ -396,22 +410,34 @@ pub mod tests {
         pub hubs: Arc<HubStore>,
         /// The agent's own event channel: what's sent here reaches `/events`.
         pub events: crate::events::EventSender,
+        /// How many times a hub asked it to update.
+        pub updates: Arc<std::sync::atomic::AtomicUsize>,
         _shutdown: tokio::sync::watch::Sender<bool>,
         _dir: tempfile::TempDir,
     }
 
     pub async fn spawn_agent(fake: FakeMachine) -> TestAgent {
+        spawn_agent_updating_to(fake, None).await
+    }
+
+    /// [`spawn_agent`] whose update call answers `to`.
+    pub async fn spawn_agent_updating_to(fake: FakeMachine, to: Option<&str>) -> TestAgent {
         let dir = tempfile::tempdir().unwrap();
         let key = Arc::new(AgentKey::load(dir.path()).unwrap());
         let hubs = Arc::new(HubStore::load(dir.path()).unwrap());
         let (events, _) = tokio::sync::broadcast::channel(16);
         let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
+        let updates = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let app = router(ApiState {
             machine: Machine::Fake(fake),
             hubs: hubs.clone(),
             key: key.clone(),
             events: events.clone(),
             shutdown: shutdown_rx,
+            updater: crate::machine::api::Updater::Fake {
+                to: to.map(str::to_string),
+                asked: updates.clone(),
+            },
         });
         let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = tcp.local_addr().unwrap();
@@ -429,6 +455,7 @@ pub mod tests {
             key,
             hubs,
             events,
+            updates,
             _shutdown: shutdown,
             _dir: dir,
         }
@@ -523,6 +550,28 @@ pub mod tests {
             remote.delete_unit("data.volume").await,
             Err(AppError::NotFound(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_full_access_hub_asks_the_agent_to_update() {
+        use std::sync::atomic::Ordering;
+        let agent = spawn_agent_updating_to(fake(), Some("9.9.9")).await;
+        let (_hub, remote) = linked(&agent, Permission::Full).await;
+        let Machine::Remote(r) = &remote else {
+            unreachable!()
+        };
+        let done = r.update().await.unwrap();
+        assert_eq!(done.from, env!("CARGO_PKG_VERSION"));
+        assert_eq!(done.to.as_deref(), Some("9.9.9"));
+        assert_eq!(agent.updates.load(Ordering::SeqCst), 1);
+
+        let agent = spawn_agent(fake()).await;
+        let (_hub, read_only) = linked(&agent, Permission::ReadOnly).await;
+        let Machine::Remote(r) = &read_only else {
+            unreachable!()
+        };
+        assert!(matches!(r.update().await, Err(AppError::Remote(m)) if m.contains("read-only")));
+        assert_eq!(agent.updates.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

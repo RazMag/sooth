@@ -273,23 +273,57 @@ impl SelfUpdateManager {
         &self,
         config: &SelfUpdateConfig,
     ) -> Result<self_update::backends::github::AsyncUpdate, SelfUpdateError> {
-        let (owner, name) = super::split_repo(&config.repo)?;
-        let mut builder = self_update::backends::github::Update::configure();
-        builder
-            .repo_owner(&owner)
-            .repo_name(&name)
-            .bin_name("sooth")
-            .current_version(env!("CARGO_PKG_VERSION"))
-            .update_strategy(self_update::UpdateStrategy::Latest)
-            .unattended();
-        if let Some(base) = &self.test_api_base {
-            builder.api_base_url(base);
-        }
-        if let Some(path) = &self.test_install_path {
-            builder.bin_install_path(path);
-        }
-        builder.build_async().map_err(SelfUpdateError::from)
+        github_updater(
+            &config.repo,
+            self.test_api_base.as_deref(),
+            self.test_install_path.as_deref(),
+        )
     }
+}
+
+/// A `self_update` GitHub updater for `repo` (see
+/// [`SelfUpdateManager::build_updater`]). `api_base` and `install_path` are
+/// test overrides; `None` means the real GitHub API and the running binary.
+fn github_updater(
+    repo: &str,
+    api_base: Option<&str>,
+    install_path: Option<&std::path::Path>,
+) -> Result<self_update::backends::github::AsyncUpdate, SelfUpdateError> {
+    let (owner, name) = super::split_repo(repo)?;
+    let mut builder = self_update::backends::github::Update::configure();
+    builder
+        .repo_owner(&owner)
+        .repo_name(&name)
+        .bin_name("sooth")
+        .current_version(env!("CARGO_PKG_VERSION"))
+        .update_strategy(self_update::UpdateStrategy::Latest)
+        .unattended();
+    if let Some(base) = api_base {
+        builder.api_base_url(base);
+    }
+    if let Some(path) = install_path {
+        builder.bin_install_path(path);
+    }
+    builder.build_async().map_err(SelfUpdateError::from)
+}
+
+/// Downloads and installs the latest release of `repo` over the running
+/// binary if it's newer, whatever the configured mode -- what an agent does
+/// when a hub asks it to update. Answers the version installed, or `None`
+/// when this is already the latest. Like every apply, it only replaces the
+/// file; restarting into it is the caller's job. `api_base` and
+/// `install_path` are as for [`github_updater`].
+pub async fn update_once(
+    repo: &str,
+    api_base: Option<&str>,
+    install_path: Option<&std::path::Path>,
+) -> Result<Option<String>, SelfUpdateError> {
+    let updater = github_updater(repo, api_base, install_path)?;
+    if updater.is_update_available_async().await?.is_none() {
+        return Ok(None);
+    }
+    let status = updater.update_async().await?;
+    Ok(status.is_updated().then(|| status.version().to_string()))
 }
 
 #[cfg(test)]
@@ -396,6 +430,24 @@ mod tests {
             poll_interval_secs: 3600,
             repo: repo.to_string(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_one_off_update_installs_the_newer_release() {
+        let base = mock_github(b"new sooth binary".to_vec()).await;
+        let exe_dir = tempfile::tempdir().unwrap();
+        let exe_path = exe_dir.path().join("sooth");
+        std::fs::write(&exe_path, b"old sooth binary").unwrap();
+
+        let installed = update_once("someone/sooth", Some(&base), Some(&exe_path))
+            .await
+            .unwrap();
+        assert_eq!(installed.as_deref(), Some("9.9.9"));
+        assert_eq!(std::fs::read(&exe_path).unwrap(), b"new sooth binary");
+        assert!(matches!(
+            update_once("not-a-repo", Some(&base), Some(&exe_path)).await,
+            Err(SelfUpdateError::Validation(_))
+        ));
     }
 
     #[tokio::test]

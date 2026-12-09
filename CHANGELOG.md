@@ -40,6 +40,12 @@ All notable changes to sooth are documented here. The format follows
   access; the bulk bar works across machines too. A machine that stops
   answering keeps showing what it last reported, marked offline, with its
   actions off and a Retry.
+- **Update sooth on other machines (v2 work in progress).** Machines has
+  an update button per machine (with full access) that has its agent
+  install the latest sooth release and restart into it, while its services
+  keep running. A machine running an older sooth than the hub says so, and
+  one on another agent API version can still be updated this way. Agents
+  also follow their own `[self_update]` mode.
 - **Live updates from other machines (v2 work in progress).** Agents now
   stream their changes to the hub, so Services, the Overview, Ports and
   another machine's unit page redraw within a second when a unit there

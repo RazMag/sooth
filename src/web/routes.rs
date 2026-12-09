@@ -121,6 +121,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/machines/rename", post(machines::rename))
         .route("/machines/remove", post(machines::remove))
         .route("/machines/rotate", post(machines::rotate))
+        .route("/machines/update", post(machines::update))
         .route("/machines/rotate-hub", post(machines::rotate_hub))
         .route("/machines/nav", get(machines::nav))
         .route("/machines/status", get(machines::status))

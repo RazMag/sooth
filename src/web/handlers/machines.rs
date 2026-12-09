@@ -1,6 +1,6 @@
 //! The Machines page (`/machines`) and its Add machine flow: address and
 //! code (`/machines/add`, which probes the agent), then the fingerprint
-//! check and a name (`/machines/pair`). Rename, rotate key and unpair are
+//! check and a name (`/machines/pair`). Rename, rotate key, update sooth and unpair are
 //! plain POSTs.
 
 use axum::Form;
@@ -43,6 +43,11 @@ enum Flash {
     HubRotated {
         fingerprint: String,
         waiting: Vec<String>,
+    },
+    Updated {
+        name: String,
+        from: String,
+        to: Option<String>,
     },
 }
 
@@ -127,6 +132,16 @@ async fn render_list(
                     " It was also paired with " (other_hubs.join(", "))
                     ", which " (if other_hubs.len() == 1 { "has" } else { "have" })
                     " to pair with it again."
+                }
+            },
+            Flash::Updated { name, from, to } => html! {
+                @match to {
+                    Some(to) => {
+                        strong { (name) } " installed sooth " (to) " (from " (from)
+                        ") and is restarting into it. It's back in a few seconds; its "
+                        "services keep running meanwhile."
+                    }
+                    None => { strong { (name) } " already runs the latest sooth (" (from) ")." }
                 }
             },
             Flash::HubRotated {
@@ -412,6 +427,44 @@ pub async fn rotate(
         }
         Err(e) => {
             let message = format!("Couldn't change {name}'s key: {}", e.user_message());
+            let status = if e.status() == StatusCode::UNPROCESSABLE_ENTITY {
+                StatusCode::UNPROCESSABLE_ENTITY
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            Ok(render_list(&state, &session, "", Some(&message), status).await)
+        }
+    }
+}
+
+/// Has a machine install the latest sooth and restart (see
+/// `Fleet::update_sooth`). A failure is shown on the page.
+pub async fn update(
+    State(state): State<AppState>,
+    session: Session,
+    Form(form): Form<RotateForm>,
+) -> Result<Response, PageError> {
+    check_csrf(&session, &form.csrf_token).await?;
+    let name = state
+        .fleet
+        .get(&form.id)
+        .map(|m| m.entry.name)
+        .ok_or_else(|| AppError::NotFound(form.id.clone()))?;
+    match state.fleet.update_sooth(&form.id).await {
+        Ok(done) => {
+            stash(
+                &session,
+                Flash::Updated {
+                    name,
+                    from: done.from,
+                    to: done.to,
+                },
+            )
+            .await;
+            Ok(Redirect::to("/machines").into_response())
+        }
+        Err(e) => {
+            let message = format!("Couldn't update sooth on {name}: {}", e.user_message());
             let status = if e.status() == StatusCode::UNPROCESSABLE_ENTITY {
                 StatusCode::UNPROCESSABLE_ENTITY
             } else {

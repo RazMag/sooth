@@ -27,7 +27,7 @@ use crate::link::ssh::{
 };
 use crate::link::trust::{Permission, now_secs};
 use crate::link::{API_VERSION, Fingerprint, Identity};
-use crate::machine::api::Hello;
+use crate::machine::api::{Hello, UpdateDone};
 use crate::machine::remote::{self, RemoteMachine};
 use crate::machine::{Facts, Machine, UnitListing};
 use crate::quadlet::{QuadletError, UnitKind};
@@ -755,6 +755,34 @@ impl Fleet {
         Ok(linked)
     }
 
+    /// Has machine `id` install the latest sooth release and restart into
+    /// it. Allowed while its version doesn't match this hub's -- that's
+    /// what it fixes -- but not with read-only access. The machine drops
+    /// off for a few seconds while it restarts, and the next check (or its
+    /// event stream reopening) sees the new version.
+    pub async fn update_sooth(&self, id: &str) -> Result<UpdateDone, AppError> {
+        let linked = self
+            .get(id)
+            .ok_or_else(|| AppError::NotFound(id.to_string()))?;
+        if linked.entry.permission != Permission::Full {
+            return Err(invalid(
+                "this hub has read-only access to that machine, so it can't update its sooth",
+            ));
+        }
+        match linked.remote.update().await {
+            Ok(done) => {
+                tracing::info!(machine = %linked.entry.name, from = %done.from, to = ?done.to, "asked a machine to update sooth");
+                Ok(done)
+            }
+            Err(AppError::NotFound(_)) => Err(invalid(format!(
+                "{} runs a sooth too old to update from here; update it on the machine itself",
+                linked.entry.name
+            ))),
+            Err(e @ AppError::Quadlet(_)) => Err(e),
+            Err(e) => Err(AppError::Remote(linked.reason(&e))),
+        }
+    }
+
     /// Gives machine `id` a new key: the agent makes it, the hub saves it
     /// (still accepting the old one), then tells the agent to switch and
     /// stops accepting the old one. If the connection drops after the hub
@@ -1322,6 +1350,31 @@ mod tests {
             "a removed machine's changes no longer arrive"
         );
         relay.abort();
+    }
+
+    #[tokio::test]
+    async fn a_machine_is_asked_to_update_unless_the_hub_may_only_look() {
+        use crate::machine::remote::tests::spawn_agent_updating_to;
+        let agent = spawn_agent_updating_to(fake(), Some("9.9.9")).await;
+        let (_dir, fleet) = paired(&agent, "hub01", Permission::Full).await;
+        let done = fleet.update_sooth("pi").await.unwrap();
+        assert_eq!(done.to.as_deref(), Some("9.9.9"));
+
+        let agent = spawn_agent(fake()).await;
+        let (_dir, fleet) = paired(&agent, "hub01", Permission::ReadOnly).await;
+        assert!(matches!(
+            fleet.update_sooth("pi").await,
+            Err(AppError::Quadlet(QuadletError::Validation(m))) if m.contains("read-only")
+        ));
+        assert_eq!(
+            agent.updates.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "refused before asking"
+        );
+        assert!(matches!(
+            fleet.update_sooth("nope").await,
+            Err(AppError::NotFound(_))
+        ));
     }
 
     #[tokio::test]
