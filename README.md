@@ -29,8 +29,10 @@ CSS/JS embedded, so it runs from any directory.
 - **Services** page — Containers and Pods combined, with a
   total/running/failed stat bar and an All / Running / Stopped / Failed
   filter, Boot and Auto-update columns, a health-check verdict for
-  containers with a `HealthCmd=`, and a bulk bar to restart, start or stop
-  ticked rows. Unit pages have Overview, Config and Logs tabs. A pod's
+  containers with a `HealthCmd=`, and a bulk bar to restart, start,
+  stop, move to a folder, copy to another machine or check for newer tags
+  on ticked rows from any machine; every change shows a plan first, with
+  what will be skipped and why. Unit pages have Overview, Config and Logs tabs. A pod's
   published ports show on the member
   container that serves them (the one you assigned it to on the Ports
   screen, else by its `ExposeHostPort=` or its image's `EXPOSE`); only ports

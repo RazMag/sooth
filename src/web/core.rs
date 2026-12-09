@@ -983,7 +983,7 @@ fn is_synced_group(state: &AppState, group: &str) -> bool {
 
 /// The pure check behind [`synced_destination`], split out so it's testable
 /// without an `AppState` (which needs a live D-Bus session to construct).
-fn destination_overlap(synced_groups: &[String], group: &str) -> Option<String> {
+pub(crate) fn destination_overlap(synced_groups: &[String], group: &str) -> Option<String> {
     synced_groups
         .iter()
         .find(|synced| group == synced.as_str() || group.starts_with(&format!("{synced}/")))

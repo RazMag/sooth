@@ -1629,11 +1629,30 @@
   .health-healthy { color: var(--color-ok); border-color: color-mix(in srgb, var(--color-ok) 40%, transparent); }
   .health-unhealthy { color: var(--color-danger); border-color: color-mix(in srgb, var(--color-danger) 45%, transparent); }
 
-  /* Services bulk bar (`services::bulk_bar`, `frontend/bulk.js`). */
+  /* Services bulk bar (`services::bulk_bar`, `frontend/bulk.js`) and its plan (`templates::bulk`). */
+  .bulk-dock { position: sticky; bottom: 1rem; z-index: 5; margin: 0.75rem 0 0; display: grid; gap: 0.5rem; }
+  .bulk-plan:empty { display: none; }
+  .bulk-plan-card {
+    display: grid; gap: 0.6rem; padding: 0.75rem 0.85rem; max-height: 55vh; overflow: auto;
+    box-shadow: 0 6px 24px rgb(0 0 0 / 0.25);
+    background: var(--color-raised); border: 1px solid var(--color-line-strong); border-radius: 0.6rem;
+  }
+  .bulk-plan-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+  .bulk-plan-pick { display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; }
+  .bulk-plan-pick .input { max-width: 22rem; }
+  .bulk-plan-steps { display: grid; gap: 0.6rem; }
+  .bulk-plan-machine-name { font-size: 0.78rem; font-weight: 600; color: var(--color-muted); text-transform: uppercase; letter-spacing: 0.03em; }
+  .bulk-plan-machine ul, .bulk-plan-warnings { display: grid; gap: 0.2rem; margin: 0.25rem 0 0; padding: 0; list-style: none; }
+  .bulk-plan-machine li, .bulk-plan-warnings li { display: flex; align-items: baseline; gap: 0.4rem; font-size: 0.84rem; }
+  .bulk-plan-machine li svg, .bulk-plan-warnings li svg { flex: none; width: 0.9rem; height: 0.9rem; align-self: center; }
+  .plan-run svg { color: var(--color-ok); }
+  .plan-skip { color: var(--color-muted); }
+  .bulk-plan-warnings li { color: var(--color-warn); }
+  .bulk-plan-note { font-size: 0.8rem; margin: 0; }
+  .bulk-plan-actions { display: flex; align-items: center; gap: 0.5rem; font-size: 0.82rem; }
   .bulk-bar {
     display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;
-    position: sticky; bottom: 1rem; z-index: 5;
-    margin: 0.75rem 0 0; padding: 0.45rem 0.6rem;
+    padding: 0.45rem 0.6rem;
     box-shadow: 0 6px 24px rgb(0 0 0 / 0.25);
     background: var(--color-raised); border: 1px solid var(--color-line-strong); border-radius: 0.6rem;
   }

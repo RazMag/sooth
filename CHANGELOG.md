@@ -40,6 +40,18 @@ All notable changes to sooth are documented here. The format follows
   access; the bulk bar works across machines too. A machine that stops
   answering keeps showing what it last reported, marked offline, with its
   actions off and a Retry.
+- **Bulk actions across machines, with a plan first (v2 work in progress).**
+  The Services bulk bar works on ticked rows from any machine and now
+  shows a plan before it changes anything: each unit under its machine,
+  what will happen to it, and which ones are skipped and why (already
+  running or stopped, already in that folder, the machine isn't answering,
+  read-only access, another sooth version, a Git Sync folder). Run carries
+  out the plan as it stands then. New in the bar: *Move to folder*, *Copy
+  to machine* (the same file in the same folder on another machine,
+  including this hub, with its environment variables; the plan warns when
+  a copy names a pod, network or volume the target lacks, and copies are
+  written but not started), and *Check for newer tags* for the ticked
+  containers' pinned images.
 - **Create units on chosen machines (v2 work in progress).** Once the hub
   has paired machines, the New unit form asks where to create the unit
   (this hub is ticked by default) and says, as you type, whether each

@@ -221,7 +221,7 @@ impl Machine {
             Self::Local(m) => m.create_unit(file_name, group, contents, env).await,
             Self::Remote(m) => m.create_unit(file_name, group, contents, env).await,
             #[cfg(test)]
-            Self::Fake(m) => m.create_unit(file_name, group, contents),
+            Self::Fake(m) => m.create_unit(file_name, group, contents, env),
         }
     }
 
@@ -246,6 +246,16 @@ impl Machine {
         }
     }
 
+    /// The environment file of the quadlet `file_name` (none for a kind
+    /// that takes no environment file).
+    pub async fn unit_env(&self, file_name: &str) -> Result<api::UnitEnv, AppError> {
+        match self {
+            Self::Local(m) => m.unit_env(file_name),
+            Self::Remote(m) => m.unit_env(file_name).await,
+            #[cfg(test)]
+            Self::Fake(m) => m.unit_env(file_name),
+        }
+    }
     /// Deletes the quadlet `file_name`.
     pub async fn delete_unit(&self, file_name: &str) -> Result<(), AppError> {
         match self {

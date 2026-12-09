@@ -87,30 +87,30 @@ pub fn counts_fragment(stats: &Stats) -> Markup {
 }
 
 /// The bulk bar, stuck to the bottom of the window under the table: hidden until a row's checkbox is
-/// ticked (`frontend/bulk.js` fills `units` and the count).
-fn bulk_bar(csrf: &str) -> Markup {
+/// ticked (`frontend/bulk.js` fills `units` and the count). A change opens its plan in
+/// `#bulk-plan` above the bar (`handlers::bulk::plan_panel`); Check for newer tags runs at once.
+/// `copies`: there are other machines to copy to.
+fn bulk_bar(csrf: &str, copies: bool) -> Markup {
     html! {
-        form #bulk-bar .bulk-bar hidden hx-post="/services/bulk" hx-target="#bulk-result" hx-swap="innerHTML" {
-            (super::csrf_input(csrf))
-            input type="hidden" name="units" value="";
-            span.bulk-count { span data-bulk-count { "0" } " selected" }
-            button.btn.btn-sm type="submit" name="action" value="restart" { (icon(Icon::Restart)) span { "Restart" } }
-            button.btn.btn-sm type="submit" name="action" value="start" { (icon(Icon::Play)) span { "Start" } }
-            button.btn.btn-sm type="submit" name="action" value="stop" { (icon(Icon::Stop)) span { "Stop" } }
-            button.btn.btn-sm.btn-ghost type="button" data-bulk-clear { "Clear" }
-            span #bulk-result .bulk-result role="status" {}
-        }
-    }
-}
-
-/// The bar's one-line answer: "Restarted 2 units." plus any that failed.
-pub fn bulk_result(ok: usize, failed: &[(String, String)], done: &str) -> Markup {
-    html! {
-        @if ok > 0 {
-            span { (done) " " (ok) (if ok == 1 { " unit." } else { " units." }) }
-        }
-        @for (name, err) in failed {
-            span.bulk-error { " " @if !name.is_empty() { strong { (name) } ": " } (err) }
+        div.bulk-dock {
+            div #bulk-plan .bulk-plan {}
+            form #bulk-bar .bulk-bar hidden hx-post="/services/bulk/plan" hx-target="#bulk-plan" hx-swap="innerHTML" {
+                (super::csrf_input(csrf))
+                input type="hidden" name="units" value="";
+                span.bulk-count { span data-bulk-count { "0" } " selected" }
+                button.btn.btn-sm type="submit" name="action" value="restart" { (icon(Icon::Restart)) span { "Restart" } }
+                button.btn.btn-sm type="submit" name="action" value="start" { (icon(Icon::Play)) span { "Start" } }
+                button.btn.btn-sm type="submit" name="action" value="stop" { (icon(Icon::Stop)) span { "Stop" } }
+                button.btn.btn-sm type="submit" name="action" value="move" { (icon(Icon::Folder)) span { "Move to folder" } }
+                @if copies {
+                    button.btn.btn-sm type="submit" name="action" value="copy" { (icon(Icon::Copy)) span { "Copy to machine" } }
+                }
+                button.btn.btn-sm type="button" hx-post="/services/bulk/tags" hx-target="#bulk-result" hx-swap="innerHTML" {
+                    (icon(Icon::Refresh)) span { "Check for newer tags" }
+                }
+                button.btn.btn-sm.btn-ghost type="button" data-bulk-clear { "Clear" }
+                span #bulk-result .bulk-result role="status" {}
+            }
         }
     }
 }
@@ -208,6 +208,8 @@ pub struct ServicesPage<'a> {
     /// Offer New container / pod: this hub's own machine is in scope (new
     /// units are made here; placing them on other machines comes later).
     pub creates: bool,
+    /// Offer Copy to machine in the bulk bar: the hub has other machines.
+    pub copies: bool,
     pub health: Health,
 }
 
@@ -226,7 +228,7 @@ pub fn services_page(p: &ServicesPage) -> Markup {
             (stats_bar(p.stats))
         }
         (super::list::list_table_with(&SPEC, p.csrf, p.context, create, p.body))
-        (bulk_bar(p.csrf))
+        (bulk_bar(p.csrf, p.copies))
     };
     shell("Services", Some(NavItem::Services), Some(p.health), body)
 }
@@ -286,22 +288,5 @@ mod tests {
         )
         .into_string();
         assert!(never.contains("hasn't answered since the hub started"));
-    }
-
-    #[test]
-    fn bulk_result_counts_and_lists_failures() {
-        let html = bulk_result(
-            2,
-            &[("radarr.container".into(), "boom".into())],
-            "Restarted",
-        )
-        .into_string();
-        assert!(html.contains("Restarted 2 units."));
-        assert!(html.contains("<strong>radarr.container</strong>: boom"));
-        assert!(
-            bulk_result(1, &[], "Stopped")
-                .into_string()
-                .contains("Stopped 1 unit.")
-        );
     }
 }
