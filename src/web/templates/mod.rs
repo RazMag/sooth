@@ -2,6 +2,7 @@
 //! every section (status badges, action/delete forms, the kebab menu, error
 //! pages). Section-specific templates live in sibling modules.
 
+pub mod bulk;
 pub mod containers;
 pub mod detail;
 pub mod environment;

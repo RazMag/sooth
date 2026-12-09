@@ -18,6 +18,7 @@
 //! | `PUT /api/v1/units/{file}` | a hub with Full access | [`UnitContents`] in: the quadlet's new text (checked first, 422 if bad) |
 //! | `POST /api/v1/units/{file}/move` | a hub with Full access | [`GroupChoice`] in: the group to file it under |
 //! | `DELETE /api/v1/units/{file}` | a hub with Full access | the quadlet is deleted |
+//! | `GET /api/v1/units/{file}/env` | a hub with Full access | [`UnitEnv`]: a Container's or Build's environment variables, for a copy elsewhere |
 //! | `GET /api/v1/units/{file}/logs?lines=N` | a paired hub | `[LogLine]` (default 200, at most [`MAX_LOG_LINES`]) |
 //! | `GET /api/v1/events` | a paired hub | Server-Sent Events, each a JSON [`MachineChange`] (a unit's new status, or the set of quadlets changed), with a keep-alive comment every 15 s |
 //! | `POST /api/v1/update` | a hub with Full access | [`UpdateDone`]: installs the latest sooth release if it's newer, then restarts into it |
@@ -116,6 +117,7 @@ pub fn router(state: ApiState) -> Router {
             axum::routing::put(write_unit).delete(delete_unit),
         )
         .route("/units/{file}/move", post(move_unit))
+        .route("/units/{file}/env", get(unit_env))
         .route("/units/{file}/status", get(status))
         .route("/units/{file}/logs", get(logs))
         .route("/update", post(update))
@@ -435,6 +437,29 @@ async fn move_unit(
     s.machine.move_unit(&file, &body.group).await?;
     tracing::info!(unit = %file, group = %body.group, hub = %hub.name, "a hub moved a unit");
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A unit's environment file, as a copy elsewhere needs it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitEnv {
+    /// Its variables in file order; empty when it has none, or its kind
+    /// takes no environment file.
+    #[serde(default)]
+    pub vars: Vec<(String, String)>,
+    /// What its `EnvironmentFile=` line names on that machine, so a copy can
+    /// drop that line and point at its own file instead.
+    #[serde(default)]
+    pub reference: Option<String>,
+}
+
+/// Full access only: the values can be passwords.
+async fn unit_env(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+    Path(file): Path<String>,
+) -> Result<Json<UnitEnv>, ApiError> {
+    require_full(&hub)?;
+    Ok(Json(s.machine.unit_env(&file).await?))
 }
 
 async fn delete_unit(

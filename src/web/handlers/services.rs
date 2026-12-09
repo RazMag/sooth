@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use axum::extract::{Query, State};
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use futures_util::future::join_all;
 use maud::{Markup, html};
 use tower_sessions::Session;
@@ -16,7 +16,6 @@ use crate::containerhealth::ContainerHealth;
 use crate::error::{AppError, FragmentError, PageError};
 use crate::fleet::{Linked, Listing};
 use crate::link::trust::Permission;
-use crate::machine::Action;
 use crate::quadlet::ports::SplitPorts;
 use crate::quadlet::refs::MissingRefs;
 use crate::quadlet::{QuadletUnit, UnitKind, discovery};
@@ -256,6 +255,7 @@ pub async fn page(
         counts_route: &counts_route,
         scopes: scope.choices(&state.fleet, "/services"),
         creates: scope.includes_local(),
+        copies: !state.fleet.machines().is_empty(),
         health: state.health.get(),
     }))
 }
@@ -292,92 +292,4 @@ pub async fn counts(
         }
     }
     Ok(templates::services::counts_fragment(&compute_stats(&units)))
-}
-
-#[derive(serde::Deserialize)]
-pub struct BulkForm {
-    csrf_token: String,
-    /// `start`, `stop` or `restart` -- the bulk bar button pressed.
-    action: String,
-    /// The selected units' file names, comma-separated (filled in by
-    /// `frontend/bulk.js`).
-    units: String,
-}
-
-/// The bulk bar: one action on every selected unit, in turn. Answers with
-/// a one-line result for the bar (always 200 -- htmx drops other bodies);
-/// the rows' badges update themselves over SSE.
-pub async fn bulk(
-    State(state): State<AppState>,
-    session: Session,
-    axum::Form(form): axum::Form<BulkForm>,
-) -> Response {
-    let (action, done): (&'static str, &str) = match form.action.as_str() {
-        "start" => ("start", "Started"),
-        "stop" => ("stop", "Stopped"),
-        "restart" => ("restart", "Restarted"),
-        _ => {
-            return templates::services::bulk_result(
-                0,
-                &[("".into(), "unknown action".into())],
-                "",
-            )
-            .into_response();
-        }
-    };
-    let mut ok = 0;
-    let mut failed: Vec<(String, String)> = Vec::new();
-    let mut remote_acted = false;
-    for name in form
-        .units
-        .split(',')
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
-        // Another machine's unit comes as `machine/file` (see
-        // `ListContext::key`); a file name never holds a `/`.
-        let result = match name.split_once('/') {
-            Some((machine, file)) => {
-                remote_acted = true;
-                act_remote(&state, &session, &form.csrf_token, machine, file, action).await
-            }
-            None => core::execute_action(&state, &session, name, &form.csrf_token, action)
-                .await
-                .map(|_| ())
-                .map_err(|e| e.0),
-        };
-        match result {
-            Ok(()) => ok += 1,
-            Err(e) => failed.push((name.to_string(), e.to_string())),
-        }
-    }
-    let result = templates::services::bulk_result(ok, &failed, done);
-    if remote_acted {
-        ([("HX-Trigger", "machine-units-changed")], result).into_response()
-    } else {
-        result.into_response()
-    }
-}
-
-async fn act_remote(
-    state: &AppState,
-    session: &Session,
-    csrf_token: &str,
-    machine: &str,
-    file: &str,
-    action: &str,
-) -> Result<(), AppError> {
-    if !crate::auth::csrf::verify(session, csrf_token).await {
-        return Err(AppError::Csrf);
-    }
-    let linked = state
-        .fleet
-        .get(machine)
-        .ok_or_else(|| AppError::NotFound(format!("machine '{machine}'")))?;
-    let action = Action::parse(action).ok_or_else(|| AppError::NotFound(action.to_string()))?;
-    if let Some(gap) = state.fleet.version_gap(machine) {
-        return Err(AppError::Remote(gap));
-    }
-    linked.machine().act(file, action).await?;
-    Ok(())
 }

@@ -159,6 +159,22 @@ impl LocalMachine {
         Ok(())
     }
 
+    /// The environment file of the quadlet `file_name`: a Container's or
+    /// Build's sidecar, nothing for other kinds.
+    pub fn unit_env(&self, file_name: &str) -> Result<super::api::UnitEnv, AppError> {
+        let unit = discovery::load_by_name(&self.quadlet_dir, file_name)?;
+        if !matches!(unit.kind, UnitKind::Container | UnitKind::Build) {
+            return Ok(super::api::UnitEnv::default());
+        }
+        let stem = naming::stem(file_name);
+        let vars =
+            envfile::load(&self.quadlet_dir, stem).map_err(|e| AppError::Internal(e.into()))?;
+        Ok(super::api::UnitEnv {
+            vars,
+            reference: Some(envfile::reference_value(&self.quadlet_dir, stem)),
+        })
+    }
+
     /// Replaces the text of the existing quadlet `file_name`, in its group.
     pub async fn write_unit(&self, file_name: &str, contents: &str) -> Result<(), AppError> {
         let rel_path = discovery::load_by_name(&self.quadlet_dir, file_name)?.rel_path();

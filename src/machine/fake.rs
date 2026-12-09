@@ -21,6 +21,8 @@ struct Inner {
     /// `(group, file_name, raw, active)`.
     units: Vec<(String, String, String, bool)>,
     actions: Vec<(String, Action)>,
+    /// Environment variables by file name.
+    env: std::collections::HashMap<String, Vec<(String, String)>>,
 }
 
 impl FakeMachine {
@@ -144,11 +146,15 @@ impl FakeMachine {
         file_name: &str,
         group: &str,
         contents: &str,
+        env: &[(String, String)],
     ) -> Result<(), AppError> {
         writer::validate_structure(file_name, contents)?;
         let mut inner = self.inner.lock().unwrap();
         if inner.units.iter().any(|u| u.1 == file_name) {
             return Err(QuadletError::Validation(format!("{file_name} already exists")).into());
+        }
+        if !env.is_empty() {
+            inner.env.insert(file_name.to_string(), env.to_vec());
         }
         inner.units.push((
             group.to_string(),
@@ -157,6 +163,35 @@ impl FakeMachine {
             false,
         ));
         Ok(())
+    }
+
+    /// Gives the unit `file_name` these environment variables.
+    pub fn set_env(&self, file_name: &str, vars: &[(&str, &str)]) {
+        let vars = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        self.inner
+            .lock()
+            .unwrap()
+            .env
+            .insert(file_name.to_string(), vars);
+    }
+
+    pub fn unit_env(&self, file_name: &str) -> Result<super::api::UnitEnv, AppError> {
+        self.with_unit(file_name, |_, _| ())?;
+        let vars = self
+            .inner
+            .lock()
+            .unwrap()
+            .env
+            .get(file_name)
+            .cloned()
+            .unwrap_or_default();
+        Ok(super::api::UnitEnv {
+            reference: Some(format!("%h/fake/env/{}.env", naming::stem(file_name))),
+            vars,
+        })
     }
 
     pub fn write_unit(&self, file_name: &str, contents: &str) -> Result<(), AppError> {

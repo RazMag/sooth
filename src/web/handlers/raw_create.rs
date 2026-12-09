@@ -414,13 +414,13 @@ pub async fn create(
 }
 
 /// What every target gets.
-struct NewFile<'a> {
-    kind: UnitKind,
-    stem: &'a str,
-    file_name: &'a str,
-    group: &'a str,
-    contents: &'a str,
-    env: &'a [(String, String)],
+pub(crate) struct NewFile<'a> {
+    pub kind: UnitKind,
+    pub stem: &'a str,
+    pub file_name: &'a str,
+    pub group: &'a str,
+    pub contents: &'a str,
+    pub env: &'a [(String, String)],
 }
 
 /// How creating went on one machine: its unit page, or why not.
@@ -432,7 +432,7 @@ struct Outcome {
 
 /// Creates the unit on this hub, with its environment file (taken away
 /// again if the unit is refused).
-async fn create_here(
+pub(crate) async fn create_here(
     state: &AppState,
     session: &Session,
     csrf_token: &str,

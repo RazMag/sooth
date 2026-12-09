@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 
 use super::api::{
     ApiErrorBody, GroupChoice, Hello, KeyChoice, NewUnit, NextKey, PREFIX, PairRequest, Paired,
-    UnitContents, UpdateDone,
+    UnitContents, UnitEnv, UpdateDone,
 };
 use super::{Action, Facts, UnitRecord};
 use crate::error::AppError;
@@ -384,6 +384,11 @@ impl RemoteMachine {
             .await
     }
 
+    pub async fn unit_env(&self, file_name: &str) -> Result<UnitEnv, AppError> {
+        let url = self.agent.url(&["units", file_name, "env"]);
+        self.get(url, file_name).await
+    }
+
     pub async fn delete_unit(&self, file_name: &str) -> Result<(), AppError> {
         let url = self.agent.url(&["units", file_name]);
         self.agent
@@ -631,6 +636,45 @@ pub mod tests {
             assert!(matches!(refused, Err(AppError::Remote(m)) if m.contains("read-only")));
         }
         assert_eq!(fake.unit("web.container").unwrap().0, "");
+        assert!(matches!(
+            remote.unit_env("web.container").await,
+            Err(AppError::Remote(m)) if m.contains("read-only")
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_units_environment_is_read_for_a_copy_and_given_to_a_new_one() {
+        let fake = fake();
+        fake.set_env("web.container", &[("TZ", "UTC"), ("PASS", "s3cret")]);
+        let agent = spawn_agent(fake.clone()).await;
+        let (_hub, remote) = linked(&agent, Permission::Full).await;
+        let env = remote.unit_env("web.container").await.unwrap();
+        assert_eq!(
+            env.vars,
+            vec![
+                ("TZ".into(), "UTC".into()),
+                ("PASS".into(), "s3cret".into())
+            ]
+        );
+        assert_eq!(env.reference.as_deref(), Some("%h/fake/env/web.env"));
+        assert!(matches!(
+            remote.unit_env("gone.container").await,
+            Err(AppError::NotFound(_))
+        ));
+
+        remote
+            .create_unit(
+                "copy.container",
+                "apps",
+                "[Container]\nImage=nginx\n",
+                &env.vars,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            remote.unit_env("copy.container").await.unwrap().vars,
+            env.vars
+        );
     }
 
     #[tokio::test]
