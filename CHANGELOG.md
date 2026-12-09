@@ -6,6 +6,14 @@ All notable changes to sooth are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A quadlet with a `\`-continued line was missing from the dashboard.**
+  A file that split a value across lines with a trailing backslash, such as
+  a long `Exec=`, couldn't be read, so sooth left the whole unit out of every
+  list while podman ran it normally. Continued lines are now joined the way
+  systemd joins them.
+
 ## [1.1.0] - 2026-10-23
 
 ### Added
