@@ -77,7 +77,7 @@ impl RegistryError {
 }
 
 /// One registry this user is logged in to. Never carries a password.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RegistryLogin {
     /// The key as stored in the auth file: a host (`ghcr.io`,
     /// `registry.example.com:5000`), optionally with a namespace
@@ -268,22 +268,16 @@ pub async fn list() -> Result<Vec<RegistryLogin>, RegistryError> {
 }
 
 /// What [`login`] did besides saving.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LoginOutcome {
     /// A session-only entry for the same registry was removed so it no
     /// longer shadows the saved one.
     pub cleared_session: bool,
 }
 
-/// `podman login` into [`auth_file`], password on stdin. podman checks the
-/// credentials with the registry before saving, so a bad password or an
-/// unreachable host is a [`RegistryError::Rejected`] and nothing is written.
-/// Logging in again to a saved registry replaces its credentials.
-pub async fn login(
-    registry: &str,
-    username: &str,
-    password: &str,
-) -> Result<LoginOutcome, RegistryError> {
+/// What [`login`] checks before running podman, so a hub can turn a bad
+/// form down once rather than once per machine.
+pub fn check_login(registry: &str, username: &str, password: &str) -> Result<(), RegistryError> {
     if !valid_registry(registry) {
         return Err(RegistryError::Validation(
             "Registry must be a host name, optionally with a :port and a /path \
@@ -306,6 +300,19 @@ pub async fn login(
             "Password must be a single line.".into(),
         ));
     }
+    Ok(())
+}
+
+/// `podman login` into [`auth_file`], password on stdin. podman checks the
+/// credentials with the registry before saving, so a bad password or an
+/// unreachable host is a [`RegistryError::Rejected`] and nothing is written.
+/// Logging in again to a saved registry replaces its credentials.
+pub async fn login(
+    registry: &str,
+    username: &str,
+    password: &str,
+) -> Result<LoginOutcome, RegistryError> {
+    check_login(registry, username, password)?;
 
     let file = auth_file()?;
     let mut cmd = base_command();
@@ -380,9 +387,115 @@ pub async fn logout(registry: &str) -> Result<(), RegistryError> {
     }
 }
 
+/// Moves `registry`'s entry from the session file (`text` of
+/// `session_text`) into the saved one (`saved_text`, blank for none):
+/// answers both files' new text. The entry itself is carried over as it is,
+/// never decoded. Every other key in either file stays.
+fn move_entry(
+    session_text: &str,
+    saved_text: &str,
+    registry: &str,
+) -> Result<(String, String), RegistryError> {
+    use serde_json::{Map, Value};
+    let parse = |text: &str, which: &str| -> Result<Map<String, Value>, RegistryError> {
+        if text.trim().is_empty() {
+            return Ok(Map::new());
+        }
+        match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(m)) => Ok(m),
+            Ok(_) => Err(RegistryError::Failed(format!(
+                "{which} is not a JSON object"
+            ))),
+            Err(source) => Err(RegistryError::Parse {
+                path: which.to_string(),
+                source,
+            }),
+        }
+    };
+    let mut session = parse(session_text, "the session auth file")?;
+    let mut saved = parse(saved_text, "the saved auth file")?;
+    let entry = session
+        .get_mut("auths")
+        .and_then(Value::as_object_mut)
+        .and_then(|auths| auths.remove(registry))
+        .ok_or_else(|| {
+            RegistryError::Validation(format!("There's no session-only login for '{registry}'."))
+        })?;
+    let auths = saved
+        .entry("auths")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Value::Object(auths) = auths else {
+        return Err(RegistryError::Failed(
+            "the saved auth file's \"auths\" is not an object".into(),
+        ));
+    };
+    auths.insert(registry.to_string(), entry);
+    let out = |m: Map<String, Value>| {
+        serde_json::to_string_pretty(&Value::Object(m)).map_err(|source| RegistryError::Parse {
+            path: "auth file".into(),
+            source,
+        })
+    };
+    Ok((out(saved)?, out(session)?))
+}
+
+/// "Make permanent": a session-only login (in [`session_auth_file`], gone
+/// at reboot) moved into [`auth_file`] as it is, without asking for the
+/// password again. Replaces a saved login for the same registry, since the
+/// session one is what podman uses now anyway. Both files are rewritten
+/// atomically and owner-only; the credentials are copied, never decoded or
+/// logged.
+pub async fn make_permanent(registry: &str) -> Result<(), RegistryError> {
+    if !valid_registry(registry) {
+        return Err(RegistryError::Validation("Not a registry name.".into()));
+    }
+    let session_file = session_auth_file().ok_or(RegistryError::NoAuthFile)?;
+    let saved_file = auth_file()?;
+    let read = |path: &Path| match std::fs::read_to_string(path) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(source) => Err(RegistryError::Read {
+            path: path.display().to_string(),
+            source,
+        }),
+    };
+    let (saved, session) = move_entry(&read(&session_file)?, &read(&saved_file)?, registry)?;
+    // Saved first: a failure between the two writes leaves the login in
+    // both files, which still works, rather than in neither.
+    crate::link::write_private(&saved_file, &saved)
+        .map_err(|e| RegistryError::Io(std::io::Error::other(e.to_string())))?;
+    crate::link::write_private(&session_file, &session)
+        .map_err(|e| RegistryError::Io(std::io::Error::other(e.to_string())))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_login_moves_to_the_saved_file_untouched() {
+        let session = r#"{"auths":{"ghcr.io":{"auth":"c2VjcmV0"},"quay.io":{"auth":"eA=="}}}"#;
+        let saved =
+            r#"{"auths":{"ghcr.io":{"auth":"b2xk"},"a.io":{}},"credHelpers":{"gcr.io":"gcloud"}}"#;
+        let (saved, session) = move_entry(session, saved, "ghcr.io").unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        let session: serde_json::Value = serde_json::from_str(&session).unwrap();
+        assert_eq!(saved["auths"]["ghcr.io"]["auth"], "c2VjcmV0");
+        assert_eq!(saved["auths"]["a.io"], serde_json::json!({}));
+        assert_eq!(saved["credHelpers"]["gcr.io"], "gcloud");
+        assert!(session["auths"].get("ghcr.io").is_none());
+        assert_eq!(session["auths"]["quay.io"]["auth"], "eA==");
+
+        // No saved file yet.
+        let (saved, _) = move_entry(r#"{"auths":{"x.io":{"auth":"eQ=="}}}"#, "", "x.io").unwrap();
+        assert!(saved.contains("eQ=="));
+        // Nothing to move.
+        assert!(matches!(
+            move_entry(r#"{"auths":{}}"#, "", "x.io"),
+            Err(RegistryError::Validation(_))
+        ));
+    }
 
     #[test]
     fn registry_rules() {

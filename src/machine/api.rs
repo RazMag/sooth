@@ -20,6 +20,10 @@
 //! | `DELETE /api/v1/units/{file}` | a hub with Full access | the quadlet is deleted |
 //! | `GET /api/v1/secrets` | a paired hub | `[SecretInfo]`: the podman secrets there, names and dates only |
 //! | `PUT /api/v1/secrets/{name}` | a hub with Full access | [`SecretValue`] in: creates or replaces it, then restarts its users if asked; [`SecretRestarts`] out |
+//! | `GET /api/v1/registries` | a paired hub | `[RegistryLogin]`: the registry logins there, names and users only |
+//! | `POST /api/v1/registries` | a hub with Full access | [`RegistryCredentials`] in: `podman login` there; [`LoginOutcome`](crate::registries::LoginOutcome) out |
+//! | `POST /api/v1/registries/logout` | a hub with Full access | [`RegistryChoice`] in: logs out of it everywhere it's stored |
+//! | `POST /api/v1/registries/permanent` | a hub with Full access | [`RegistryChoice`] in: its session-only login is saved so it outlasts a reboot |
 //! | `GET /api/v1/units/{file}/env` | a hub with Full access | [`UnitEnv`]: a Container's or Build's environment variables, for a copy elsewhere |
 //! | `GET /api/v1/units/{file}/logs?lines=N` | a paired hub | `[LogLine]` (default 200, at most [`MAX_LOG_LINES`]) |
 //! | `GET /api/v1/events` | a paired hub | Server-Sent Events, each a JSON [`MachineChange`] (a unit's new status, or the set of quadlets changed), with a keep-alive comment every 15 s |
@@ -122,6 +126,9 @@ pub fn router(state: ApiState) -> Router {
         .route("/units/{file}/env", get(unit_env))
         .route("/secrets", get(list_secrets))
         .route("/secrets/{name}", axum::routing::put(set_secret))
+        .route("/registries", get(list_registries).post(registry_login))
+        .route("/registries/logout", post(registry_logout))
+        .route("/registries/permanent", post(registry_make_permanent))
         .route("/units/{file}/status", get(status))
         .route("/units/{file}/logs", get(logs))
         .route("/update", post(update))
@@ -497,6 +504,74 @@ async fn set_secret(
     // The name only -- never the value.
     tracing::info!(secret = %name, replace = body.replace, hub = %hub.name, "a hub set a secret");
     Ok(Json(restarts))
+}
+
+/// A registry login to make. Never logged: its `Debug` hides the password.
+/// (A registry name can hold a `/`, so it travels in the body, not the path.)
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RegistryCredentials {
+    pub registry: String,
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for RegistryCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegistryCredentials")
+            .field("registry", &self.registry)
+            .field("username", &self.username)
+            .field("password", &"<hidden>")
+            .finish()
+    }
+}
+
+/// The registry an action is about.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegistryChoice {
+    pub registry: String,
+}
+
+async fn list_registries(
+    State(s): State<ApiState>,
+) -> Result<Json<Vec<crate::registries::RegistryLogin>>, ApiError> {
+    Ok(Json(s.machine.registries().await?))
+}
+
+async fn registry_login(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+    Json(body): Json<RegistryCredentials>,
+) -> Result<Json<crate::registries::LoginOutcome>, ApiError> {
+    require_full(&hub)?;
+    let outcome = s
+        .machine
+        .registry_login(&body.registry, &body.username, &body.password)
+        .await?;
+    // Never the password.
+    tracing::info!(registry = %body.registry, hub = %hub.name, "a hub logged in to a registry");
+    Ok(Json(outcome))
+}
+
+async fn registry_logout(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+    Json(body): Json<RegistryChoice>,
+) -> Result<StatusCode, ApiError> {
+    require_full(&hub)?;
+    s.machine.registry_logout(&body.registry).await?;
+    tracing::info!(registry = %body.registry, hub = %hub.name, "a hub logged out of a registry");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn registry_make_permanent(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+    Json(body): Json<RegistryChoice>,
+) -> Result<StatusCode, ApiError> {
+    require_full(&hub)?;
+    s.machine.registry_make_permanent(&body.registry).await?;
+    tracing::info!(registry = %body.registry, hub = %hub.name, "a hub made a registry login permanent");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// A unit's environment file, as a copy elsewhere needs it.

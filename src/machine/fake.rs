@@ -25,6 +25,8 @@ struct Inner {
     env: std::collections::HashMap<String, Vec<(String, String)>>,
     /// Podman secrets: name to value.
     secrets: std::collections::BTreeMap<String, String>,
+    /// Registry logins: registry to (username, password, saved, session).
+    registries: std::collections::BTreeMap<String, (String, String, bool, bool)>,
 }
 
 impl FakeMachine {
@@ -253,6 +255,89 @@ impl FakeMachine {
             }
         }
         Ok(report)
+    }
+
+    pub fn registries(&self) -> Vec<crate::registries::RegistryLogin> {
+        self.inner
+            .lock()
+            .unwrap()
+            .registries
+            .iter()
+            .map(
+                |(registry, (user, _, saved, session))| crate::registries::RegistryLogin {
+                    registry: registry.clone(),
+                    username: Some(user.clone()),
+                    saved: *saved,
+                    session: *session,
+                },
+            )
+            .collect()
+    }
+
+    /// A session-only login, as `podman login` without `--authfile` makes.
+    pub fn session_login(&self, registry: &str, username: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        let entry = inner
+            .registries
+            .entry(registry.to_string())
+            .or_insert_with(|| (String::new(), String::new(), false, false));
+        entry.0 = username.to_string();
+        entry.3 = true;
+    }
+
+    /// The password stored for `registry`, if logged in.
+    pub fn registry_password(&self, registry: &str) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        inner.registries.get(registry).map(|e| e.1.clone())
+    }
+
+    /// Like podman: the password `wrong` is turned down by the registry.
+    /// A saved login clears a session one for the same registry.
+    pub fn registry_login(
+        &self,
+        registry: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<crate::registries::LoginOutcome, AppError> {
+        use crate::registries::RegistryError;
+        if !crate::registries::valid_registry(registry) {
+            return Err(RegistryError::Validation("Not a registry name.".into()).into());
+        }
+        if password == "wrong" {
+            return Err(RegistryError::Rejected("unauthorized: bad credentials".into()).into());
+        }
+        let mut inner = self.inner.lock().unwrap();
+        let cleared_session = inner.registries.get(registry).is_some_and(|e| e.3);
+        inner.registries.insert(
+            registry.to_string(),
+            (username.to_string(), password.to_string(), true, false),
+        );
+        Ok(crate::registries::LoginOutcome { cleared_session })
+    }
+
+    pub fn registry_logout(&self, registry: &str) -> Result<(), AppError> {
+        match self.inner.lock().unwrap().registries.remove(registry) {
+            Some(_) => Ok(()),
+            None => Err(crate::registries::RegistryError::Validation(format!(
+                "Not logged in to '{registry}'."
+            ))
+            .into()),
+        }
+    }
+
+    pub fn registry_make_permanent(&self, registry: &str) -> Result<(), AppError> {
+        let mut inner = self.inner.lock().unwrap();
+        match inner.registries.get_mut(registry) {
+            Some(entry) if entry.3 => {
+                entry.2 = true;
+                entry.3 = false;
+                Ok(())
+            }
+            _ => Err(crate::registries::RegistryError::Validation(format!(
+                "There's no session-only login for '{registry}'."
+            ))
+            .into()),
+        }
     }
 
     pub fn write_unit(&self, file_name: &str, contents: &str) -> Result<(), AppError> {
