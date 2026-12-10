@@ -23,6 +23,8 @@ struct Inner {
     actions: Vec<(String, Action)>,
     /// Environment variables by file name.
     env: std::collections::HashMap<String, Vec<(String, String)>>,
+    /// Podman secrets: name to value.
+    secrets: std::collections::BTreeMap<String, String>,
 }
 
 impl FakeMachine {
@@ -192,6 +194,65 @@ impl FakeMachine {
             reference: Some(format!("%h/fake/env/{}.env", naming::stem(file_name))),
             vars,
         })
+    }
+
+    pub fn secrets(&self) -> Vec<crate::secrets::SecretInfo> {
+        self.inner
+            .lock()
+            .unwrap()
+            .secrets
+            .keys()
+            .map(|name| crate::secrets::SecretInfo {
+                name: name.clone(),
+                driver: "file".into(),
+                created: "now".into(),
+                updated: "now".into(),
+            })
+            .collect()
+    }
+
+    /// The value of the secret `name`, if set.
+    pub fn secret(&self, name: &str) -> Option<String> {
+        self.inner.lock().unwrap().secrets.get(name).cloned()
+    }
+
+    /// Stores the secret like podman would; a restart restarts every unit
+    /// naming it in a `Secret=` line.
+    pub fn set_secret(
+        &self,
+        name: &str,
+        value: &str,
+        replace: bool,
+        restart: bool,
+    ) -> Result<super::api::SecretRestarts, AppError> {
+        let mut inner = self.inner.lock().unwrap();
+        if !replace && inner.secrets.contains_key(name) {
+            return Err(crate::secrets::SecretsError::Validation(format!(
+                "A secret named '{name}' already exists."
+            ))
+            .into());
+        }
+        inner.secrets.insert(name.to_string(), value.to_string());
+        let mut report = super::api::SecretRestarts::default();
+        if restart {
+            let users: Vec<String> = inner
+                .units
+                .iter()
+                .filter(|u| {
+                    u.2.lines().any(|l| {
+                        l.trim()
+                            .strip_prefix("Secret=")
+                            .is_some_and(|v| v.split(',').next() == Some(name))
+                    })
+                })
+                .map(|u| u.1.clone())
+                .collect();
+            for user in users {
+                inner.actions.push((user.clone(), Action::Restart));
+                report.restarted.push(user);
+            }
+        }
+        Ok(report)
     }
 
     pub fn write_unit(&self, file_name: &str, contents: &str) -> Result<(), AppError> {

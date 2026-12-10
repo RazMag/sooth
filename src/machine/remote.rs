@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 
 use super::api::{
     ApiErrorBody, GroupChoice, Hello, KeyChoice, NewUnit, NextKey, PREFIX, PairRequest, Paired,
-    UnitContents, UnitEnv, UpdateDone,
+    SecretRestarts, SecretValue, UnitContents, UnitEnv, UpdateDone,
 };
 use super::{Action, Facts, UnitRecord};
 use crate::error::AppError;
@@ -389,6 +389,26 @@ impl RemoteMachine {
         self.get(url, file_name).await
     }
 
+    pub async fn secrets(&self) -> Result<Vec<crate::secrets::SecretInfo>, AppError> {
+        self.get(self.agent.url(&["secrets"]), "secrets").await
+    }
+
+    pub async fn set_secret(
+        &self,
+        name: &str,
+        value: &str,
+        replace: bool,
+        restart: bool,
+    ) -> Result<SecretRestarts, AppError> {
+        let body = SecretValue {
+            value: value.to_string(),
+            replace,
+            restart,
+        };
+        let url = self.agent.url(&["secrets", name]);
+        self.agent.call(Method::PUT, url, Some(&body), name).await
+    }
+
     pub async fn delete_unit(&self, file_name: &str) -> Result<(), AppError> {
         let url = self.agent.url(&["units", file_name]);
         self.agent
@@ -640,6 +660,57 @@ pub mod tests {
             remote.unit_env("web.container").await,
             Err(AppError::Remote(m)) if m.contains("read-only")
         ));
+    }
+
+    #[tokio::test]
+    async fn a_hub_lists_and_sets_secrets_but_never_reads_one_back() {
+        let fake = FakeMachine::with_units(&[(
+            "",
+            "db.container",
+            "[Container]\nImage=postgres\nSecret=db-pass,type=env,target=PGPASSWORD\n",
+        )]);
+        let agent = spawn_agent(fake.clone()).await;
+        let (_hub, remote) = linked(&agent, Permission::Full).await;
+        assert!(remote.secrets().await.unwrap().is_empty());
+
+        let restarts = remote
+            .set_secret("db-pass", "hunter2", false, true)
+            .await
+            .unwrap();
+        assert_eq!(restarts.restarted, vec!["db.container"]);
+        assert_eq!(fake.secret("db-pass").as_deref(), Some("hunter2"));
+        let listed = remote.secrets().await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "db-pass");
+
+        // Without replace an existing name is refused, as on this hub.
+        assert!(matches!(
+            remote.set_secret("db-pass", "other", false, false).await,
+            Err(AppError::Quadlet(QuadletError::Validation(m))) if m.contains("already exists")
+        ));
+        remote
+            .set_secret("db-pass", "other", true, false)
+            .await
+            .unwrap();
+        assert_eq!(fake.secret("db-pass").as_deref(), Some("other"));
+
+        let (_hub, read_only) = linked(&agent, Permission::ReadOnly).await;
+        assert_eq!(read_only.secrets().await.unwrap().len(), 1);
+        assert!(matches!(
+            read_only.set_secret("db-pass", "x", true, false).await,
+            Err(AppError::Remote(m)) if m.contains("read-only")
+        ));
+        assert_eq!(fake.secret("db-pass").as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn a_secret_value_never_shows_in_debug_output() {
+        let v = SecretValue {
+            value: "hunter2".into(),
+            replace: true,
+            restart: false,
+        };
+        assert!(!format!("{v:?}").contains("hunter2"));
     }
 
     #[tokio::test]

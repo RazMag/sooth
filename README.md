@@ -129,7 +129,13 @@ CSS/JS embedded, so it runs from any directory.
   to hide; a copy button shows while it's visible), and that response is
   marked uncacheable. A container's detail page flags missing secrets, the
   editor's insert panel can add a `Secret=` line, and deleting a secret is
-  refused while any quadlet still references it. See
+  refused while any quadlet still references it. With other machines
+  paired, an "On each machine" grid shows each secret as set, missing
+  (a unit there needs it), not needed or unknown on every machine (names
+  only, never values), and Add or *Set on…* stores a value on the machines
+  you tick. A machine that isn't answering gets it once it does: the hub
+  keeps the queued value in `secret-queue.json` beside its config file,
+  readable by you only. See
   [Secrets and Git Sync](#secrets-and-git-sync).
 - **Registries** — log in to the container registries your private images
   come from. sooth runs `podman login` and saves the login to

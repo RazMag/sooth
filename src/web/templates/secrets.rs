@@ -2,10 +2,20 @@ use std::collections::BTreeMap;
 
 use maud::{Markup, html};
 
+use super::generic::LOCAL_PLACE;
 use super::{BannerKind, Icon, NavItem, banner, csrf_input, icon, page_header, shell, unit_links};
 use crate::health::Health;
 use crate::quadlet::QuadletUnit;
 use crate::secrets::SecretInfo;
+use crate::web::handlers::secrets_fleet::{Cell, Choice, Column, FleetReport, Row};
+
+/// The page's machines part, once the hub has other machines.
+pub struct FleetView<'a> {
+    pub columns: &'a [Column],
+    pub rows: &'a [Row],
+    /// What the Set dialog and the Add form can pick.
+    pub choices: &'a [Choice],
+}
 
 /// Parameters for [`page`] -- same grouping as `environment::EnvironmentPage`.
 pub struct SecretsPage<'a> {
@@ -20,6 +30,7 @@ pub struct SecretsPage<'a> {
     pub prefill_name: &'a str,
     pub notice: Option<Markup>,
     pub error: Option<&'a str>,
+    pub fleet: Option<FleetView<'a>>,
     pub health: Health,
 }
 
@@ -37,8 +48,10 @@ pub fn page(p: SecretsPage<'_>) -> Markup {
         prefill_name,
         notice,
         error,
+        fleet,
         health,
     } = p;
+    let choices = fleet.as_ref().map_or(&[][..], |f| f.choices);
 
     let body = html! {
         (page_header("Secrets", html! {}))
@@ -84,6 +97,8 @@ pub fn page(p: SecretsPage<'_>) -> Markup {
             }
         }
 
+        @if let Some(f) = &fleet { (matrix(f)) }
+
         h2 { "Add a secret" }
         form.card method="post" action="/secrets" autocomplete="off" {
             (csrf_input(csrf))
@@ -98,6 +113,7 @@ pub fn page(p: SecretsPage<'_>) -> Markup {
                 textarea.input #secret-value name="value" autocomplete="off"
                     spellcheck="false" required {}
             }
+            (place_choices(choices, "add", true))
             button.btn.btn-primary type="submit" { "Add secret" }
         }
 
@@ -173,7 +189,7 @@ pub fn page(p: SecretsPage<'_>) -> Markup {
             }
         }
 
-        (value_dialog(csrf))
+        (value_dialog(csrf, choices))
 
         p.field-hint {
             "A container reads its secrets when it starts, so a new value only takes effect "
@@ -191,7 +207,7 @@ pub fn page(p: SecretsPage<'_>) -> Markup {
 /// attributes -- keeps the row a single line however long the form is.
 fn value_dialog_button(name: &str, mode: &str, users: usize) -> Markup {
     html! {
-        button.btn.btn-sm type="button" data-secret-edit=(name) data-mode=(mode) data-users=(users) {
+        button.btn.btn-sm type="button" data-secret-edit=(name) data-mode=(mode) data-users=(users) data-places=(LOCAL_PLACE) {
             @if mode == "replace" { "Replace" } @else { "Set" }
         }
     }
@@ -200,7 +216,7 @@ fn value_dialog_button(name: &str, mode: &str, users: usize) -> Markup {
 /// The shared Set/Replace modal. `replace` and the restart checkbox are
 /// enabled/disabled per opening by `frontend/secrets.js`; a disabled input
 /// isn't submitted, so a "Set" never posts `replace`.
-fn value_dialog(csrf: &str) -> Markup {
+fn value_dialog(csrf: &str, choices: &[Choice]) -> Markup {
     html! {
         dialog.modal-dialog data-secret-dialog {
             div.modal-header {
@@ -218,6 +234,7 @@ fn value_dialog(csrf: &str) -> Markup {
                     textarea.input #secret-dialog-value name="value" autocomplete="off"
                         spellcheck="false" required {}
                 }
+                (place_choices(choices, "dialog", false))
                 div.field data-secret-dialog-restart {
                     label.checkbox-line {
                         input type="checkbox" name="restart" value="1" checked;
@@ -315,6 +332,123 @@ pub fn missing_row(missing: &BTreeMap<String, Vec<String>>) -> Markup {
     }
 }
 
+/// "Set on" checkboxes (`place-<key>`, as on the New unit form): this hub
+/// and each machine. A machine that isn't answering can be ticked; its
+/// value is queued. Nothing when the hub has no other machines. `hub_ticked`
+/// starts with this hub ticked (the dialog ticks from the button opening it).
+fn place_choices(choices: &[Choice], id: &str, hub_ticked: bool) -> Markup {
+    html! {
+        @if !choices.is_empty() {
+            fieldset.field.place-on data-secret-places {
+                legend { "Set on" }
+                input type="hidden" name="places_shown" value="1";
+                div.place-choices {
+                    @for c in choices {
+                        label.place-choice title=[c.blocked.as_deref()] {
+                            input type="checkbox" name={"place-" (c.key)} value="1"
+                                id={"secret-" (id) "-place-" (c.key)}
+                                checked[hub_ticked && c.key == LOCAL_PLACE && c.blocked.is_none()]
+                                disabled[c.blocked.is_some()];
+                            span { (c.name) }
+                            @if let Some(why) = &c.blocked { span.muted { " (" (why) ")" } }
+                            @if let Some(note) = &c.note { span.muted { " (" (note) ")" } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Which secret is set where: a row per secret stored or needed on any
+/// machine, a column per machine. Names only, never values.
+fn matrix(f: &FleetView) -> Markup {
+    html! {
+        h2 { "On each machine" }
+        p.page-meta {
+            "Where each secret is set, and where a unit needs one that isn't. "
+            "A machine that isn't answering shows as unknown; a value set for it waits until it answers."
+        }
+        @if f.rows.is_empty() {
+            p.empty { "No secrets set or needed on any machine." }
+        } @else {
+            div.table-wrap {
+                table.data-table.secrets-table.presence-table {
+                    thead {
+                        tr {
+                            th { "Name" }
+                            @for c in f.columns { th { (c.name) } }
+                            th {}
+                        }
+                    }
+                    tbody {
+                        @for row in f.rows {
+                            @let suggested = row.suggested(f.columns).join(",");
+                            @let needed: usize = row.cells.iter().map(|c| match c {
+                                Cell::Set { users } | Cell::Missing { users } => users.len(),
+                                _ => 0,
+                            }).sum();
+                            tr {
+                                td { code { (row.name) } }
+                                @for cell in &row.cells { td { (presence(cell)) } }
+                                td.secret-row-actions {
+                                    @if crate::secrets::valid_name(&row.name) {
+                                        button.btn.btn-sm type="button" data-secret-edit=(row.name)
+                                            data-mode="replace" data-users=(needed) data-places=(suggested) {
+                                            "Set on…"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn units_title(prefix: &str, users: &[String]) -> String {
+    if users.is_empty() {
+        "Not used there".to_string()
+    } else {
+        format!("{prefix} {}", users.join(", "))
+    }
+}
+
+/// One cell of the matrix.
+fn presence(cell: &Cell) -> Markup {
+    html! {
+        @match cell {
+            Cell::Set { users } => span.presence.presence-set title=(units_title("Used by", users)) {
+                (icon(Icon::Check)) span { @if users.is_empty() { "set, not used" } @else { "set" } }
+            },
+            Cell::Missing { users } => span.presence.presence-missing title=(units_title("Needed by", users)) {
+                (icon(Icon::X)) span { "missing" }
+            },
+            Cell::Queued => span.presence.presence-queued title="Set when it answers again" { "queued" },
+            Cell::Absent => span.presence.presence-absent title="Not set and not needed there" { "—" },
+            Cell::Unknown(why) => span.presence.presence-unknown title={"Couldn't ask: " (why)} { "unknown" },
+        }
+    }
+}
+
+/// What setting a secret on several machines did, one line per machine.
+pub fn fleet_summary(r: &FleetReport) -> Markup {
+    html! {
+        "Secret " code { (r.secret) } ": "
+        @for (i, o) in r.outcomes.iter().enumerate() {
+            @if i > 0 { "; " }
+            strong { (o.machine) } " "
+            @match &o.result {
+                Ok(what) => (what),
+                Err(why) => span.bulk-error { "failed: " (why) },
+            }
+        }
+        "."
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,9 +478,107 @@ mod tests {
             prefill_name: "",
             notice: None,
             error: None,
+            fleet: None,
             health: Health::default(),
         })
         .into_string()
+    }
+
+    #[test]
+    fn the_matrix_shows_each_machine_and_the_dialog_offers_them() {
+        let columns = vec![
+            Column {
+                key: "local".into(),
+                name: "hub (this hub)".into(),
+                answer: Ok((Default::default(), vec![])),
+            },
+            Column {
+                key: "pi".into(),
+                name: "pi".into(),
+                answer: Err("timed out".into()),
+            },
+        ];
+        let rows = vec![Row {
+            name: "db-pass".into(),
+            cells: vec![
+                Cell::Missing {
+                    users: vec!["db.container".into()],
+                },
+                Cell::Queued,
+            ],
+        }];
+        let choices = vec![
+            Choice {
+                key: "local".into(),
+                name: "hub (this hub)".into(),
+                note: None,
+                blocked: None,
+            },
+            Choice {
+                key: "pi".into(),
+                name: "pi".into(),
+                note: Some("not answering: queued until it does".into()),
+                blocked: None,
+            },
+            Choice {
+                key: "vps".into(),
+                name: "vps".into(),
+                note: None,
+                blocked: Some("read-only access".into()),
+            },
+        ];
+        let html = page(SecretsPage {
+            csrf: "tok",
+            secrets: &[],
+            used_by: &[],
+            missing: &BTreeMap::new(),
+            all_units: &[],
+            prefill_name: "",
+            notice: None,
+            error: None,
+            fleet: Some(FleetView {
+                columns: &columns,
+                rows: &rows,
+                choices: &choices,
+            }),
+            health: Health::default(),
+        })
+        .into_string();
+        assert!(html.contains("On each machine"));
+        assert!(html.contains(r#"title="Needed by db.container""#));
+        assert!(html.contains(">queued<"));
+        assert!(
+            html.contains(r#"data-places="local""#),
+            "the row suggests the machine missing it"
+        );
+        assert!(html.contains(r#"name="place-pi""#));
+        assert!(html.contains("queued until it does"));
+        assert!(
+            html.contains(r#"name="place-vps" value="1" id="secret-add-place-vps" disabled"#),
+            "{html}"
+        );
+        // The Add form starts with this hub ticked; the dialog doesn't.
+        assert!(html.contains(r#"id="secret-add-place-local" checked"#));
+        assert!(!html.contains(r#"id="secret-dialog-place-local" checked"#));
+    }
+
+    #[test]
+    fn a_fleet_report_names_each_machines_outcome() {
+        let html = fleet_summary(&FleetReport {
+            secret: "db-pass".into(),
+            outcomes: vec![
+                crate::web::handlers::secrets_fleet::Outcome {
+                    machine: "pi".into(),
+                    result: Ok("set, restarted 1 unit".into()),
+                },
+                crate::web::handlers::secrets_fleet::Outcome {
+                    machine: "nas".into(),
+                    result: Err("timed out".into()),
+                },
+            ],
+        })
+        .into_string();
+        assert!(html.contains("<strong>pi</strong> set, restarted 1 unit; <strong>nas</strong> <span class=\"bulk-error\">failed: timed out</span>."));
     }
 
     #[test]

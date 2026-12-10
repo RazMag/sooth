@@ -175,6 +175,22 @@ impl LocalMachine {
         })
     }
 
+    /// Stores the secret, then restarts its users if asked (see
+    /// [`restart_secret_users`]).
+    pub async fn set_secret(
+        &self,
+        name: &str,
+        value: &str,
+        replace: bool,
+        restart: bool,
+    ) -> Result<super::api::SecretRestarts, AppError> {
+        crate::secrets::set(name, value.as_bytes(), replace).await?;
+        if !restart {
+            return Ok(Default::default());
+        }
+        restart_secret_users(&self.quadlet_dir, &self.systemd, name).await
+    }
+
     /// Replaces the text of the existing quadlet `file_name`, in its group.
     pub async fn write_unit(&self, file_name: &str, contents: &str) -> Result<(), AppError> {
         let rel_path = discovery::load_by_name(&self.quadlet_dir, file_name)?.rel_path();
@@ -226,5 +242,78 @@ impl LocalMachine {
         self.systemd.reload().await?;
         tracing::info!(file = %rel_path, "quadlet deleted for a hub");
         Ok(())
+    }
+}
+
+/// Whether a unit using a changed secret should be restarted: running ones
+/// (to pick up the new value) and failed ones (typically failed *because* the
+/// secret was missing) -- never a deliberately stopped one.
+pub fn should_restart(status: &UnitStatus) -> bool {
+    status.is_active() || status.is_failed()
+}
+
+/// Restarts every unit whose quadlet references secret `name` and that is
+/// running *or failed*. Stopped units are skipped. Best-effort per unit: one
+/// failure doesn't stop the rest.
+pub async fn restart_secret_users(
+    quadlet_dir: &Path,
+    systemd: &Client,
+    name: &str,
+) -> Result<super::api::SecretRestarts, AppError> {
+    let all = discovery::load_all(quadlet_dir)?;
+    let mut report = super::api::SecretRestarts::default();
+    for file_name in crate::quadlet::refs::secret_consumers(name, &all) {
+        let Some(unit) = all.iter().find(|u| u.file_name == file_name) else {
+            continue;
+        };
+        let service = unit.service_name();
+        let status = match systemd.status(&service).await {
+            Ok(st) => st,
+            Err(e) => {
+                tracing::warn!(unit = %service, error = %e, "status before secret restart failed");
+                report.failed.push(file_name);
+                continue;
+            }
+        };
+        if !should_restart(&status) {
+            report.skipped.push(file_name);
+            continue;
+        }
+        match systemd.restart(&service).await {
+            Ok(()) => report.restarted.push(file_name),
+            Err(e) => {
+                tracing::warn!(unit = %service, error = %e, "restart after secret change failed");
+                report.failed.push(file_name);
+            }
+        }
+    }
+    tracing::info!(
+        secret = name,
+        restarted = report.restarted.len(),
+        skipped = report.skipped.len(),
+        failed = report.failed.len(),
+        "restarted units using secret"
+    );
+    Ok(report)
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+
+    fn status(active_state: &str) -> UnitStatus {
+        UnitStatus {
+            active_state: active_state.into(),
+            ..UnitStatus::not_found()
+        }
+    }
+
+    #[test]
+    fn restarts_running_and_failed_units_only() {
+        assert!(should_restart(&status("active")));
+        assert!(should_restart(&status("failed")));
+        assert!(!should_restart(&status("inactive")));
+        assert!(!should_restart(&status("activating")));
+        assert!(!should_restart(&UnitStatus::not_found()));
     }
 }

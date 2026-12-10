@@ -256,6 +256,31 @@ impl Machine {
             Self::Fake(m) => m.unit_env(file_name),
         }
     }
+    /// The podman secrets there: names and dates, never values.
+    pub async fn secrets(&self) -> Result<Vec<crate::secrets::SecretInfo>, AppError> {
+        match self {
+            Self::Local(_) => Ok(crate::secrets::list().await?),
+            Self::Remote(m) => m.secrets().await,
+            #[cfg(test)]
+            Self::Fake(m) => Ok(m.secrets()),
+        }
+    }
+    /// Creates or (with `replace`) overwrites the secret `name`, then, with
+    /// `restart`, restarts the units using it that are running or failed.
+    pub async fn set_secret(
+        &self,
+        name: &str,
+        value: &str,
+        replace: bool,
+        restart: bool,
+    ) -> Result<api::SecretRestarts, AppError> {
+        match self {
+            Self::Local(m) => m.set_secret(name, value, replace, restart).await,
+            Self::Remote(m) => m.set_secret(name, value, replace, restart).await,
+            #[cfg(test)]
+            Self::Fake(m) => m.set_secret(name, value, replace, restart),
+        }
+    }
     /// Deletes the quadlet `file_name`.
     pub async fn delete_unit(&self, file_name: &str) -> Result<(), AppError> {
         match self {
