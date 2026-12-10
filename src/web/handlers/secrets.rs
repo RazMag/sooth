@@ -20,9 +20,10 @@ use crate::config::AppState;
 use crate::error::{AppError, FragmentError, PageError};
 use crate::quadlet::{discovery, refs};
 use crate::secrets;
-use crate::systemd::UnitStatus;
+use crate::web::handlers::secrets_fleet::{self, FleetReport};
 use crate::web::templates;
-use crate::web::templates::secrets::SecretsPage;
+use crate::web::templates::generic::LOCAL_PLACE;
+use crate::web::templates::secrets::{FleetView, SecretsPage};
 
 #[derive(Deserialize)]
 pub struct FlashQuery {
@@ -52,6 +53,11 @@ pub struct SetForm {
     /// Checkbox: restart the units using this secret once it's saved.
     #[serde(default)]
     restart: Option<String>,
+    /// Present when the form offered machines (`place-<key>` checkboxes).
+    #[serde(default)]
+    places_shown: Option<String>,
+    #[serde(flatten)]
+    rest: std::collections::HashMap<String, String>,
 }
 
 /// Browsers submit a `<textarea>`'s line breaks as CRLF; a multi-line secret
@@ -61,17 +67,13 @@ fn normalize_value(raw: &str) -> String {
     raw.replace("\r\n", "\n")
 }
 
-/// Whether a unit using a changed secret should be restarted: running ones
-/// (to pick up the new value) and failed ones (typically failed *because* the
-/// secret was missing) -- never a deliberately stopped one.
-fn should_restart(status: &UnitStatus) -> bool {
-    status.is_active() || status.is_failed()
-}
-
 /// Session key for the one-shot result of a restart, shown as a notice on
 /// the page the POST redirects to (post/redirect/get, without having to fit
 /// arbitrary unit file names into a query string).
 const RESTART_FLASH_KEY: &str = "secrets.restart_report";
+
+/// Session key for what setting a secret on several machines did.
+const FLEET_FLASH_KEY: &str = "secrets.fleet_report";
 
 /// What `restart_consumers` did, per unit file name.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -84,49 +86,17 @@ pub struct RestartReport {
     failed: Vec<String>,
 }
 
-/// Restarts every unit whose quadlet references secret `name` and that is
-/// running *or failed* -- failed covers the usual "it couldn't start because
-/// the secret was missing" case. Stopped units are skipped. Best-effort per
-/// unit: one failure doesn't stop the rest.
+/// Restarts the units on this hub using secret `name` that are running or
+/// failed (see `machine::local::restart_secret_users`).
 async fn restart_consumers(state: &AppState, name: &str) -> Result<RestartReport, AppError> {
-    let all = discovery::load_all(&state.quadlet_dir)?;
-    let mut report = RestartReport {
+    let r = crate::machine::local::restart_secret_users(&state.quadlet_dir, &state.systemd, name)
+        .await?;
+    Ok(RestartReport {
         secret: name.to_string(),
-        ..Default::default()
-    };
-    for file_name in refs::secret_consumers(name, &all) {
-        let Some(unit) = all.iter().find(|u| u.file_name == file_name) else {
-            continue;
-        };
-        let service = unit.service_name();
-        let status = match state.systemd.status(&service).await {
-            Ok(st) => st,
-            Err(e) => {
-                tracing::warn!(unit = %service, error = %e, "status before secret restart failed");
-                report.failed.push(file_name);
-                continue;
-            }
-        };
-        if !should_restart(&status) {
-            report.skipped.push(file_name);
-            continue;
-        }
-        match state.systemd.restart(&service).await {
-            Ok(()) => report.restarted.push(file_name),
-            Err(e) => {
-                tracing::warn!(unit = %service, error = %e, "restart after secret change failed");
-                report.failed.push(file_name);
-            }
-        }
-    }
-    tracing::info!(
-        secret = name,
-        restarted = report.restarted.len(),
-        skipped = report.skipped.len(),
-        failed = report.failed.len(),
-        "restarted units using secret"
-    );
-    Ok(report)
+        restarted: r.restarted,
+        skipped: r.skipped,
+        failed: r.failed,
+    })
 }
 
 async fn stash_report(session: &Session, report: &RestartReport) {
@@ -146,6 +116,43 @@ pub async fn set(
     let name = form.name.trim();
     let replace = form.replace.is_some();
     let value = normalize_value(&form.value);
+
+    let targets = secrets_fleet::ticked(form.places_shown.is_some(), &form.rest);
+    if targets != [LOCAL_PLACE] {
+        let refuse = |msg: String| {
+            let (state, session) = (&state, &session);
+            async move {
+                render(
+                    state,
+                    session,
+                    name,
+                    None,
+                    Some(&msg),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                )
+                .await
+            }
+        };
+        if targets.is_empty() {
+            return Ok(refuse("Pick at least one machine to set it on.".into()).await);
+        }
+        if let Err(e) = secrets::check_new(name, value.as_bytes()) {
+            return Ok(refuse(e.to_string()).await);
+        }
+        let report = secrets_fleet::set_on(
+            &state,
+            &targets,
+            name,
+            &value,
+            replace,
+            form.restart.is_some(),
+        )
+        .await;
+        if let Err(e) = session.insert(FLEET_FLASH_KEY, &report).await {
+            tracing::warn!(error = %e, "could not store the secret report in session");
+        }
+        return Ok(Redirect::to("/secrets").into_response());
+    }
 
     match secrets::set(name, value.as_bytes(), replace).await {
         Ok(()) => {
@@ -317,6 +324,24 @@ async fn render(
         .await
         .ok()
         .flatten();
+    let fleet_report = session
+        .remove::<FleetReport>(FLEET_FLASH_KEY)
+        .await
+        .ok()
+        .flatten();
+
+    // The presence matrix, once there are other machines.
+    let choices = secrets_fleet::choices(state);
+    let (columns, rows) = if choices.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        let hub_names = list_error
+            .is_none()
+            .then(|| stored.iter().map(|s| s.name.clone()).collect());
+        let columns = secrets_fleet::columns(state, hub_names, &all).await;
+        let rows = secrets_fleet::matrix(&columns, &state.fleet.queued_secrets());
+        (columns, rows)
+    };
 
     let notice = flash.and_then(|f| {
         if let Some(name) = f.replaced {
@@ -342,6 +367,13 @@ async fn render(
         (None, Some(r)) => Some(restart_summary(r, &all)),
         (n, None) => n,
     };
+    let notice = match (notice, &fleet_report) {
+        (n, Some(r)) => Some(html! {
+            @if let Some(n) = n { (n) " " }
+            (templates::secrets::fleet_summary(r))
+        }),
+        (n, None) => n,
+    };
 
     let error = error.or(list_error.as_deref());
     (
@@ -355,6 +387,11 @@ async fn render(
             prefill_name,
             notice,
             error,
+            fleet: (!choices.is_empty()).then_some(FleetView {
+                columns: &columns,
+                rows: &rows,
+                choices: &choices,
+            }),
             health: state.health.get(),
         }),
     )
@@ -392,21 +429,5 @@ mod tests {
         );
         assert_eq!(normalize_value("  spaced pass  "), "  spaced pass  ");
         assert_eq!(normalize_value("lone\rcr"), "lone\rcr");
-    }
-
-    fn status(active_state: &str) -> UnitStatus {
-        UnitStatus {
-            active_state: active_state.into(),
-            ..UnitStatus::not_found()
-        }
-    }
-
-    #[test]
-    fn restarts_running_and_failed_units_only() {
-        assert!(should_restart(&status("active")));
-        assert!(should_restart(&status("failed")));
-        assert!(!should_restart(&status("inactive")));
-        assert!(!should_restart(&status("activating")));
-        assert!(!should_restart(&UnitStatus::not_found()));
     }
 }

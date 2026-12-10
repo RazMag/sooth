@@ -40,6 +40,15 @@ All notable changes to sooth are documented here. The format follows
   access; the bulk bar works across machines too. A machine that stops
   answering keeps showing what it last reported, marked offline, with its
   actions off and a Retry.
+- **Secrets on every machine (v2 work in progress).** With machines
+  paired, Secrets shows a grid of each secret by machine: set (and whether
+  anything there uses it), missing where a unit needs it, not needed, or
+  unknown when the machine doesn't answer. No values cross the wire except
+  the one you're setting. Add and the Set/Replace dialog take a "Set on"
+  list of machines, and can restart the units using the secret on each.
+  A machine that isn't answering gets the value queued: it's kept,
+  owner-only, in `secret-queue.json` beside the hub's config and set the
+  next time the machine answers (the hub checks every 30 seconds).
 - **Bulk actions across machines, with a plan first (v2 work in progress).**
   The Services bulk bar works on ticked rows from any machine and now
   shows a plan before it changes anything: each unit under its machine,

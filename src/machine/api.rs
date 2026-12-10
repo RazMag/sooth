@@ -18,6 +18,8 @@
 //! | `PUT /api/v1/units/{file}` | a hub with Full access | [`UnitContents`] in: the quadlet's new text (checked first, 422 if bad) |
 //! | `POST /api/v1/units/{file}/move` | a hub with Full access | [`GroupChoice`] in: the group to file it under |
 //! | `DELETE /api/v1/units/{file}` | a hub with Full access | the quadlet is deleted |
+//! | `GET /api/v1/secrets` | a paired hub | `[SecretInfo]`: the podman secrets there, names and dates only |
+//! | `PUT /api/v1/secrets/{name}` | a hub with Full access | [`SecretValue`] in: creates or replaces it, then restarts its users if asked; [`SecretRestarts`] out |
 //! | `GET /api/v1/units/{file}/env` | a hub with Full access | [`UnitEnv`]: a Container's or Build's environment variables, for a copy elsewhere |
 //! | `GET /api/v1/units/{file}/logs?lines=N` | a paired hub | `[LogLine]` (default 200, at most [`MAX_LOG_LINES`]) |
 //! | `GET /api/v1/events` | a paired hub | Server-Sent Events, each a JSON [`MachineChange`] (a unit's new status, or the set of quadlets changed), with a keep-alive comment every 15 s |
@@ -118,6 +120,8 @@ pub fn router(state: ApiState) -> Router {
         )
         .route("/units/{file}/move", post(move_unit))
         .route("/units/{file}/env", get(unit_env))
+        .route("/secrets", get(list_secrets))
+        .route("/secrets/{name}", axum::routing::put(set_secret))
         .route("/units/{file}/status", get(status))
         .route("/units/{file}/logs", get(logs))
         .route("/update", post(update))
@@ -437,6 +441,62 @@ async fn move_unit(
     s.machine.move_unit(&file, &body.group).await?;
     tracing::info!(unit = %file, group = %body.group, hub = %hub.name, "a hub moved a unit");
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A secret's value to store. Never logged: its `Debug` hides the value.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SecretValue {
+    pub value: String,
+    /// Overwrite one that's already there (otherwise that's refused).
+    #[serde(default)]
+    pub replace: bool,
+    /// Then restart the units using it that are running or failed.
+    #[serde(default)]
+    pub restart: bool,
+}
+
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretValue")
+            .field("value", &"<hidden>")
+            .field("replace", &self.replace)
+            .field("restart", &self.restart)
+            .finish()
+    }
+}
+
+/// What saving a secret restarted, by unit file name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretRestarts {
+    #[serde(default)]
+    pub restarted: Vec<String>,
+    /// Stopped on purpose, so left alone.
+    #[serde(default)]
+    pub skipped: Vec<String>,
+    #[serde(default)]
+    pub failed: Vec<String>,
+}
+
+async fn list_secrets(
+    State(s): State<ApiState>,
+) -> Result<Json<Vec<crate::secrets::SecretInfo>>, ApiError> {
+    Ok(Json(s.machine.secrets().await?))
+}
+
+async fn set_secret(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+    Path(name): Path<String>,
+    Json(body): Json<SecretValue>,
+) -> Result<Json<SecretRestarts>, ApiError> {
+    require_full(&hub)?;
+    let restarts = s
+        .machine
+        .set_secret(&name, &body.value, body.replace, body.restart)
+        .await?;
+    // The name only -- never the value.
+    tracing::info!(secret = %name, replace = body.replace, hub = %hub.name, "a hub set a secret");
+    Ok(Json(restarts))
 }
 
 /// A unit's environment file, as a copy elsewhere needs it.

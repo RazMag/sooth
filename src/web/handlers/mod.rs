@@ -16,6 +16,7 @@ pub mod raw_create;
 pub mod registries;
 pub mod remote_unit;
 pub mod secrets;
+pub mod secrets_fleet;
 pub mod selfupdate;
 pub mod services;
 pub mod settings;

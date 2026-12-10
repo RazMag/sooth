@@ -1111,6 +1111,13 @@
   .secret-value-line > .btn:last-child { margin-left: 0.35rem; }
   .secret-copy-off { visibility: hidden; }
   .secret-row-actions { text-align: right; }
+  /* The presence matrix (`templates::secrets::matrix`). */
+  .presence { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.8rem; font-weight: 560; }
+  .presence svg { width: 0.85rem; height: 0.85rem; }
+  .presence-set { color: var(--color-ok); }
+  .presence-missing { color: var(--color-danger); }
+  .presence-queued { color: var(--color-warn); }
+  .presence-absent, .presence-unknown { color: var(--color-muted); font-weight: 400; }
   .secret-row-actions .inline-form { display: inline-flex; }
   /* Registries page (templates/registries.rs): one line per login, the
      row's Update/Remove icons right-aligned like the Secrets table's. */

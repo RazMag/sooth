@@ -11,6 +11,7 @@
 
 pub mod monitor;
 pub mod relay;
+pub mod secret_queue;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -195,6 +196,8 @@ struct Inner {
     /// The last listing per machine and set of kinds.
     listings: Mutex<HashMap<ListingKey, (UnitListing, u64)>>,
     events: OnceLock<EventSender>,
+    /// Secrets waiting for machines that weren't answering.
+    secret_queue: secret_queue::SecretQueue,
 }
 
 fn invalid(msg: impl Into<String>) -> AppError {
@@ -259,6 +262,9 @@ impl Fleet {
                 seen: RwLock::new(HashMap::new()),
                 listings: Mutex::new(HashMap::new()),
                 events: OnceLock::new(),
+                secret_queue: secret_queue::SecretQueue::load(
+                    config_path.parent().unwrap_or_else(|| Path::new(".")),
+                ),
             }),
         };
         let mut machines = Vec::new();
@@ -462,6 +468,74 @@ impl Fleet {
             (m, reach)
         }))
         .await
+    }
+
+    /// Queues the secret for machine `id`, to be set (replacing any value
+    /// there) once it answers; see [`secret_queue`].
+    pub fn queue_secret(
+        &self,
+        id: &str,
+        name: &str,
+        value: &str,
+        restart: bool,
+    ) -> Result<(), AppError> {
+        self.inner.secret_queue.push(id, name, value, restart)?;
+        tracing::info!(
+            machine = id,
+            secret = name,
+            "secret queued for a machine that isn't answering"
+        );
+        Ok(())
+    }
+
+    /// The secrets waiting for machines, as `(machine id, name)`.
+    pub fn queued_secrets(&self) -> Vec<(String, String)> {
+        self.inner.secret_queue.pending()
+    }
+
+    /// Sends each queued secret to its machine if that machine answered the
+    /// last check and this hub may change things there, then forgets it. A
+    /// value the machine refuses (422) is dropped with a warning, since
+    /// sending it again won't help; any other failure keeps it for the next
+    /// round. Returns how many were set.
+    pub async fn deliver_queued_secrets(&self) -> usize {
+        let mut set = 0;
+        for m in self.machines() {
+            let id = &m.entry.id;
+            let waiting = self.inner.secret_queue.for_machine(id);
+            if waiting.is_empty()
+                || m.entry.permission != Permission::Full
+                || !self.seen(id).is_some_and(|s| s.reach.is_online())
+                || self.version_gap(id).is_some()
+            {
+                continue;
+            }
+            for item in waiting {
+                let result = m
+                    .machine()
+                    .set_secret(&item.name, &item.value, true, item.restart)
+                    .await;
+                let forget = match &result {
+                    Ok(r) => {
+                        set += 1;
+                        tracing::info!(machine = %m.entry.name, secret = %item.name, restarted = r.restarted.len(), "queued secret set");
+                        true
+                    }
+                    Err(AppError::Quadlet(QuadletError::Validation(why))) => {
+                        tracing::warn!(machine = %m.entry.name, secret = %item.name, error = %why, "dropping a queued secret the machine refused");
+                        true
+                    }
+                    Err(e) => {
+                        tracing::warn!(machine = %m.entry.name, secret = %item.name, error = %e, "queued secret not set yet");
+                        false
+                    }
+                };
+                if forget && let Err(e) = self.inner.secret_queue.done(&item) {
+                    tracing::warn!(error = %e, "couldn't update the secret queue");
+                }
+            }
+        }
+        set
     }
 
     /// Why the hub won't act on machine `id`, when the agent API version it
@@ -687,6 +761,9 @@ impl Fleet {
             t.close();
         }
         self.forget(id);
+        if let Err(e) = self.inner.secret_queue.forget_machine(id) {
+            tracing::warn!(machine = %linked.entry.name, error = %e, "couldn't drop its queued secrets");
+        }
         tracing::info!(machine = %linked.entry.name, confirmed, "machine unpaired");
         Ok(confirmed)
     }
@@ -1375,6 +1452,42 @@ mod tests {
             fleet.update_sooth("nope").await,
             Err(AppError::NotFound(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_queued_secret_is_set_once_its_machine_answers() {
+        let fake = crate::machine::fake::FakeMachine::with_units(&[(
+            "",
+            "db.container",
+            "[Container]\nImage=postgres\nSecret=db-pass\n",
+        )]);
+        let agent = spawn_agent(fake.clone()).await;
+        let (dir, fleet) = paired(&agent, "hub01", Permission::Full).await;
+        fleet
+            .queue_secret("pi", "db-pass", "hunter2", true)
+            .unwrap();
+        fleet.queue_secret("pi", "api-key", "k", false).unwrap();
+        assert_eq!(fleet.queued_secrets().len(), 2);
+
+        // Not delivered until a check has seen it answer.
+        fleet.inner.seen.write().unwrap().clear();
+        assert_eq!(fleet.deliver_queued_secrets().await, 0);
+        assert_eq!(fake.secret("db-pass"), None);
+
+        fleet.check_all().await;
+        assert_eq!(fleet.deliver_queued_secrets().await, 2);
+        assert_eq!(fake.secret("db-pass").as_deref(), Some("hunter2"));
+        assert_eq!(
+            fake.actions(),
+            vec![("db.container".to_string(), crate::machine::Action::Restart)]
+        );
+        assert!(fleet.queued_secrets().is_empty());
+        assert!(!dir.path().join("secret-queue.json").exists());
+
+        // Removing a machine drops what was waiting for it.
+        fleet.queue_secret("pi", "db-pass", "again", false).unwrap();
+        fleet.remove("pi").await.unwrap();
+        assert!(fleet.queued_secrets().is_empty());
     }
 
     #[tokio::test]

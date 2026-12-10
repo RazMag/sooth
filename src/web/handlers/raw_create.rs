@@ -224,7 +224,7 @@ pub struct CreateForm {
 
 /// The places ticked in a submitted form: this hub alone when the form
 /// didn't offer a choice.
-fn chosen_places(places_shown: bool, rest: &HashMap<String, String>) -> Vec<String> {
+pub(crate) fn chosen_places(places_shown: bool, rest: &HashMap<String, String>) -> Vec<String> {
     if !places_shown {
         return vec![LOCAL_PLACE.to_string()];
     }

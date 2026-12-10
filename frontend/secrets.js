@@ -127,6 +127,13 @@ function openDialog(btn) {
   dialog.querySelector("[data-secret-dialog-restart-label]").textContent =
     `${replace ? "Restart" : "Start"} the ${units} using it`;
 
+  // Machines to set it on (once the hub has some): the ones the opening
+  // button names, e.g. those missing it in the matrix.
+  const places = (btn.dataset.places || "").split(",").filter(Boolean);
+  for (const box of dialog.querySelectorAll("[data-secret-places] input[type=checkbox]")) {
+    box.checked = !box.disabled && places.includes(box.name.slice("place-".length));
+  }
+
   dialog.showModal();
   form.elements.value.focus();
 }

@@ -48,7 +48,7 @@ impl SecretsError {
 }
 
 /// One entry from `podman secret ls`. No value -- see the module docs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SecretInfo {
     pub name: String,
     pub driver: String,
@@ -143,10 +143,9 @@ pub async fn names() -> Result<std::collections::HashSet<String>, SecretsError> 
     Ok(list().await?.into_iter().map(|s| s.name).collect())
 }
 
-/// Creates secret `name` with `value`, or overwrites it when `replace`
-/// (`podman secret create --replace`). Without `replace`, an existing name
-/// is a `Validation` error rather than a silent overwrite.
-pub async fn set(name: &str, value: &[u8], replace: bool) -> Result<(), SecretsError> {
+/// Whether `name` and `value` would be accepted by [`set`], before asking
+/// podman (or any machine) to store them.
+pub fn check_new(name: &str, value: &[u8]) -> Result<(), SecretsError> {
     if !valid_name(name) {
         return Err(SecretsError::Validation(
             "Name must start with a letter or digit and contain only letters, digits, \
@@ -162,6 +161,14 @@ pub async fn set(name: &str, value: &[u8], replace: bool) -> Result<(), SecretsE
             "Value is larger than podman's 512 KiB limit.".into(),
         ));
     }
+    Ok(())
+}
+
+/// Creates secret `name` with `value`, or overwrites it when `replace`
+/// (`podman secret create --replace`). Without `replace`, an existing name
+/// is a `Validation` error rather than a silent overwrite.
+pub async fn set(name: &str, value: &[u8], replace: bool) -> Result<(), SecretsError> {
+    check_new(name, value)?;
 
     let mut cmd = base_command();
     cmd.arg("secret").arg("create");
