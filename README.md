@@ -148,6 +148,12 @@ CSS/JS embedded, so it runs from any directory.
   would otherwise take precedence), and Remove logs out of it. The password
   is piped to podman on stdin and never logged or shown again. Prefer a
   read-only access token: podman stores it unencrypted (owner-only).
+  *Make permanent* saves a session-only login as it is, without the
+  password. With other machines paired, an "On each machine" grid shows
+  each login as saved, until reboot or missing on every machine, with Make
+  permanent and log out per machine, and the login form's "Log in on"
+  logs in on the machines you tick (only ones that are answering: a
+  password is never queued).
 - **Self-update** — checks GitHub Releases for a newer `sooth` binary on a
   schedule, from the Updates card on the Settings page: *Off* (the default),
   *Notify* (surface an "update available" banner, then let a human download

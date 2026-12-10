@@ -15,7 +15,8 @@ use serde::de::DeserializeOwned;
 
 use super::api::{
     ApiErrorBody, GroupChoice, Hello, KeyChoice, NewUnit, NextKey, PREFIX, PairRequest, Paired,
-    SecretRestarts, SecretValue, UnitContents, UnitEnv, UpdateDone,
+    RegistryChoice, RegistryCredentials, SecretRestarts, SecretValue, UnitContents, UnitEnv,
+    UpdateDone,
 };
 use super::{Action, Facts, UnitRecord};
 use crate::error::AppError;
@@ -409,6 +410,48 @@ impl RemoteMachine {
         self.agent.call(Method::PUT, url, Some(&body), name).await
     }
 
+    pub async fn registries(&self) -> Result<Vec<crate::registries::RegistryLogin>, AppError> {
+        self.get(self.agent.url(&["registries"]), "registries")
+            .await
+    }
+
+    pub async fn registry_login(
+        &self,
+        registry: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<crate::registries::LoginOutcome, AppError> {
+        let body = RegistryCredentials {
+            registry: registry.to_string(),
+            username: username.to_string(),
+            password: password.to_string(),
+        };
+        let url = self.agent.url(&["registries"]);
+        self.agent
+            .call(Method::POST, url, Some(&body), registry)
+            .await
+    }
+
+    pub async fn registry_logout(&self, registry: &str) -> Result<(), AppError> {
+        let body = RegistryChoice {
+            registry: registry.to_string(),
+        };
+        let url = self.agent.url(&["registries", "logout"]);
+        self.agent
+            .call(Method::POST, url, Some(&body), registry)
+            .await
+    }
+
+    pub async fn registry_make_permanent(&self, registry: &str) -> Result<(), AppError> {
+        let body = RegistryChoice {
+            registry: registry.to_string(),
+        };
+        let url = self.agent.url(&["registries", "permanent"]);
+        self.agent
+            .call(Method::POST, url, Some(&body), registry)
+            .await
+    }
+
     pub async fn delete_unit(&self, file_name: &str) -> Result<(), AppError> {
         let url = self.agent.url(&["units", file_name]);
         self.agent
@@ -701,6 +744,73 @@ pub mod tests {
             Err(AppError::Remote(m)) if m.contains("read-only")
         ));
         assert_eq!(fake.secret("db-pass").as_deref(), Some("other"));
+    }
+
+    #[tokio::test]
+    async fn a_hub_logs_in_out_and_makes_a_registry_login_permanent() {
+        let fake = fake();
+        fake.session_login("ghcr.io/acme", "bot");
+        let agent = spawn_agent(fake.clone()).await;
+        let (_hub, remote) = linked(&agent, Permission::Full).await;
+
+        let listed = remote.registries().await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].registry, "ghcr.io/acme");
+        assert!(listed[0].session && !listed[0].saved);
+
+        // A name with a slash travels in the body.
+        remote
+            .registry_make_permanent("ghcr.io/acme")
+            .await
+            .unwrap();
+        let listed = remote.registries().await.unwrap();
+        assert!(listed[0].saved && !listed[0].session);
+        assert!(matches!(
+            remote.registry_make_permanent("ghcr.io/acme").await,
+            Err(AppError::Quadlet(QuadletError::Validation(m))) if m.contains("no session-only")
+        ));
+
+        // A turned-down login comes back as the registry's reason.
+        assert!(matches!(
+            remote.registry_login("quay.io", "me", "wrong").await,
+            Err(AppError::Quadlet(QuadletError::Validation(m))) if m.contains("unauthorized")
+        ));
+        let outcome = remote
+            .registry_login("quay.io", "me", "pa55")
+            .await
+            .unwrap();
+        assert!(!outcome.cleared_session);
+        assert_eq!(fake.registry_password("quay.io").as_deref(), Some("pa55"));
+        // Only names and users come back, never the password.
+        let listed = serde_json::to_string(&remote.registries().await.unwrap()).unwrap();
+        assert!(!listed.contains("pa55"));
+
+        remote.registry_logout("quay.io").await.unwrap();
+        assert_eq!(fake.registry_password("quay.io"), None);
+
+        let (_hub, read_only) = linked(&agent, Permission::ReadOnly).await;
+        assert_eq!(read_only.registries().await.unwrap().len(), 1);
+        for refused in [
+            read_only
+                .registry_login("quay.io", "me", "pa55")
+                .await
+                .map(drop),
+            read_only.registry_logout("ghcr.io/acme").await,
+            read_only.registry_make_permanent("ghcr.io/acme").await,
+        ] {
+            assert!(matches!(refused, Err(AppError::Remote(m)) if m.contains("read-only")));
+        }
+        assert_eq!(fake.registries().len(), 1);
+    }
+
+    #[test]
+    fn a_registry_password_never_shows_in_debug_output() {
+        let c = RegistryCredentials {
+            registry: "ghcr.io".into(),
+            username: "me".into(),
+            password: "hunter2".into(),
+        };
+        assert!(!format!("{c:?}").contains("hunter2"));
     }
 
     #[test]

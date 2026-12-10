@@ -49,6 +49,19 @@ All notable changes to sooth are documented here. The format follows
   A machine that isn't answering gets the value queued: it's kept,
   owner-only, in `secret-queue.json` beside the hub's config and set the
   next time the machine answers (the hub checks every 30 seconds).
+- **Registries on every machine (v2 work in progress).** With machines
+  paired, Registries shows each registry login on every machine: saved,
+  "until reboot" for a session-only login, saved with a session login
+  overriding it, not logged in, or unknown when the machine doesn't answer.
+  Usernames only, never passwords. The login form takes a "Log in on" list
+  of machines (one that isn't answering, or that the hub can only read,
+  can't be picked: a password is never queued), a row's *Log in on…*
+  prefills it with the machines still missing a saved login, and each cell
+  can log out there.
+- **Make permanent.** A session-only registry login (from a plain
+  `podman login`, gone at reboot) has a Make permanent button, on this hub
+  and on each machine, that saves it to `~/.config/containers/auth.json` as
+  it is, without asking for the password again.
 - **Bulk actions across machines, with a plan first (v2 work in progress).**
   The Services bulk bar works on ticked rows from any machine and now
   shows a plan before it changes anything: each unit under its machine,

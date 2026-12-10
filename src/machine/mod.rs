@@ -281,6 +281,48 @@ impl Machine {
             Self::Fake(m) => m.set_secret(name, value, replace, restart),
         }
     }
+    /// The registry logins there: names and users, never passwords.
+    pub async fn registries(&self) -> Result<Vec<crate::registries::RegistryLogin>, AppError> {
+        match self {
+            Self::Local(_) => Ok(crate::registries::list().await?),
+            Self::Remote(m) => m.registries().await,
+            #[cfg(test)]
+            Self::Fake(m) => Ok(m.registries()),
+        }
+    }
+    /// `podman login` there, saved so it outlasts a reboot.
+    pub async fn registry_login(
+        &self,
+        registry: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<crate::registries::LoginOutcome, AppError> {
+        match self {
+            Self::Local(_) => Ok(crate::registries::login(registry, username, password).await?),
+            Self::Remote(m) => m.registry_login(registry, username, password).await,
+            #[cfg(test)]
+            Self::Fake(m) => m.registry_login(registry, username, password),
+        }
+    }
+    /// Logs out of `registry` there, from every file it's stored in.
+    pub async fn registry_logout(&self, registry: &str) -> Result<(), AppError> {
+        match self {
+            Self::Local(_) => Ok(crate::registries::logout(registry).await?),
+            Self::Remote(m) => m.registry_logout(registry).await,
+            #[cfg(test)]
+            Self::Fake(m) => m.registry_logout(registry),
+        }
+    }
+    /// Saves the session-only login for `registry` there, so it outlasts a
+    /// reboot.
+    pub async fn registry_make_permanent(&self, registry: &str) -> Result<(), AppError> {
+        match self {
+            Self::Local(_) => Ok(crate::registries::make_permanent(registry).await?),
+            Self::Remote(m) => m.registry_make_permanent(registry).await,
+            #[cfg(test)]
+            Self::Fake(m) => m.registry_make_permanent(registry),
+        }
+    }
     /// Deletes the quadlet `file_name`.
     pub async fn delete_unit(&self, file_name: &str) -> Result<(), AppError> {
         match self {
