@@ -203,6 +203,7 @@ pub fn build_router(state: AppState) -> Router {
             get(registries::index).post(registries::login),
         )
         .route("/registries/logout", post(registries::logout))
+        .route("/registries/permanent", post(registries::make_permanent))
         .route("/git-sync", get(gitsync::page).post(gitsync::add))
         .route("/git-sync/rows", get(gitsync::rows))
         .route("/git-sync/edit", post(gitsync::edit))
