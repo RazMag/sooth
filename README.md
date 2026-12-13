@@ -71,7 +71,13 @@ CSS/JS embedded, so it runs from any directory.
   interpolate. sooth manages its own set through an `environment.d` drop-in
   (`~/.config/environment.d/50-sooth.conf`) and also pushes each change to
   the running user manager over D-Bus, so it applies without a re-login.
-  Variables from other `environment.d` files are shown read-only.
+  Variables from other `environment.d` files are shown read-only. With
+  other machines paired, an "On each machine" grid shows each variable's
+  value on every machine, whether it's the same everywhere or has N
+  different values, and where a unit needs one that isn't set. Only names
+  set or used somewhere leave a machine, never the rest of its
+  environment. The add form's "Set on" sets it on the machines you tick
+  (only ones that are answering), and each cell can remove it there.
 - **Live status** over Server-Sent Events: status badges, stat counts, and
   action buttons update within about a second of a real systemd state change,
   no page refresh. Externally-edited quadlet files are picked up the same way.

@@ -223,6 +223,33 @@ impl LocalMachine {
 
     /// Deletes the quadlet `file_name`, with its port notes and its
     /// environment file if it has one.
+    /// The `${NAME}`s configured here or referenced by a unit here.
+    pub async fn host_vars(&self) -> Result<Vec<crate::hostenv::HostVar>, AppError> {
+        let configured = crate::hostenv::load().map_err(|e| AppError::Internal(e.into()))?;
+        let all = discovery::load_all(&self.quadlet_dir)?;
+        let mut used: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for unit in &all {
+            for name in crate::quadlet::refs::env_refs(unit) {
+                used.entry(name).or_default().push(unit.file_name.clone());
+            }
+        }
+        let live = self.systemd.environment().await?;
+        Ok(crate::hostenv::merge(configured, &live, &used))
+    }
+
+    /// Stores `name=value` in sooth's drop-in, then in the running manager:
+    /// answers whether that second step worked (otherwise it applies at the
+    /// next login).
+    pub async fn set_host_var(&self, name: &str, value: &str) -> Result<bool, AppError> {
+        set_host_var(&self.systemd, name, value).await
+    }
+
+    /// Removes `name` from sooth's drop-in and the running manager; answers
+    /// whether the manager dropped it.
+    pub async fn unset_host_var(&self, name: &str) -> Result<bool, AppError> {
+        unset_host_var(&self.systemd, name).await
+    }
+
     pub async fn delete_unit(&self, file_name: &str) -> Result<(), AppError> {
         let unit = discovery::load_by_name(&self.quadlet_dir, file_name)?;
         let rel_path = unit.rel_path();
@@ -243,6 +270,42 @@ impl LocalMachine {
         tracing::info!(file = %rel_path, "quadlet deleted for a hub");
         Ok(())
     }
+}
+
+/// The one set-a-host-variable routine, for this hub's page and an agent.
+pub async fn set_host_var(systemd: &Client, name: &str, value: &str) -> Result<bool, AppError> {
+    if let Some(why) = crate::hostenv::check(name, value) {
+        return Err(QuadletError::Validation(why.to_string()).into());
+    }
+    crate::hostenv::set(name, value).map_err(|e| AppError::Internal(e.into()))?;
+    let live = systemd
+        .set_environment(&[format!("{name}={value}")])
+        .await
+        .inspect_err(|e| tracing::warn!(var = name, error = %e, "live set-environment failed"))
+        .is_ok();
+    tracing::info!(var = name, live, "host env var set");
+    Ok(live)
+}
+
+/// The one remove-a-host-variable routine. Only sooth's drop-in is
+/// changed; a name it doesn't hold is refused.
+pub async fn unset_host_var(systemd: &Client, name: &str) -> Result<bool, AppError> {
+    if !crate::hostenv::valid_name(name) {
+        return Err(QuadletError::Validation("Not a variable name.".into()).into());
+    }
+    if !crate::hostenv::unset(name).map_err(|e| AppError::Internal(e.into()))? {
+        return Err(QuadletError::Validation(format!(
+            "${{{name}}} isn't one sooth set, so it can't be removed here."
+        ))
+        .into());
+    }
+    let live = systemd
+        .unset_environment(&[name.to_string()])
+        .await
+        .inspect_err(|e| tracing::warn!(var = name, error = %e, "live unset-environment failed"))
+        .is_ok();
+    tracing::info!(var = name, live, "host env var removed");
+    Ok(live)
 }
 
 /// Whether a unit using a changed secret should be restarted: running ones

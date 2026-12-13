@@ -90,6 +90,93 @@ pub fn unset(name: &str) -> io::Result<bool> {
     remove_in(&env_d_dir()?, name)
 }
 
+/// Why `name=value` can't be stored, in words for the form; `None` when it
+/// can.
+pub fn check(name: &str, value: &str) -> Option<&'static str> {
+    if !valid_name(name) {
+        Some(
+            "Name must start with a letter or underscore and contain only letters, \
+             digits, and underscores.",
+        )
+    } else if !valid_value(value) {
+        Some("Value must be a single line.")
+    } else {
+        None
+    }
+}
+
+/// One `${NAME}` on a machine, as a hub sees it: what's configured, what the
+/// running manager has, and which units there use it. Only names that are
+/// configured or referenced appear, so the rest of the manager's environment
+/// (`PATH`, `HOME`, ...) never leaves the machine.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HostVar {
+    pub name: String,
+    /// Its value in an `environment.d` file, if configured.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// In sooth's own drop-in, so it can be changed or removed.
+    #[serde(default)]
+    pub managed: bool,
+    /// The running manager's value, if it has one.
+    #[serde(default)]
+    pub live: Option<String>,
+    /// Units there that reference it, by file name.
+    #[serde(default)]
+    pub used_by: Vec<String>,
+}
+
+impl HostVar {
+    /// What a unit loaded now would get: the live value, else the file's
+    /// (which applies at the next login).
+    pub fn effective(&self) -> Option<&str> {
+        self.live.as_deref().or(self.file.as_deref())
+    }
+}
+
+/// Every configured or referenced name with what's known of it, by name.
+/// `used` is each referenced name with the units using it.
+pub fn merge(
+    configured: Vec<EnvVar>,
+    live: &[(String, String)],
+    used: &std::collections::BTreeMap<String, Vec<String>>,
+) -> Vec<HostVar> {
+    let mut by_name: std::collections::BTreeMap<String, HostVar> = configured
+        .into_iter()
+        .map(|v| {
+            (
+                v.name.clone(),
+                HostVar {
+                    name: v.name,
+                    file: Some(v.value),
+                    managed: v.managed,
+                    live: None,
+                    used_by: Vec::new(),
+                },
+            )
+        })
+        .collect();
+    for (name, users) in used {
+        by_name
+            .entry(name.clone())
+            .or_insert_with(|| HostVar {
+                name: name.clone(),
+                file: None,
+                managed: false,
+                live: None,
+                used_by: Vec::new(),
+            })
+            .used_by = users.clone();
+    }
+    for var in by_name.values_mut() {
+        var.live = live
+            .iter()
+            .find(|(k, _)| *k == var.name)
+            .map(|(_, v)| v.clone());
+    }
+    by_name.into_values().collect()
+}
+
 fn load_from(dir: &Path) -> io::Result<Vec<EnvVar>> {
     let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
         Ok(rd) => rd
@@ -226,6 +313,41 @@ fn write_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_keeps_configured_and_referenced_names_only() {
+        let configured = vec![EnvVar {
+            name: "APP".into(),
+            value: "/srv".into(),
+            managed: true,
+            source: MANAGED_FILE.into(),
+        }];
+        let live = vec![
+            ("APP".to_string(), "/old".to_string()),
+            ("PATH".to_string(), "/usr/bin".to_string()),
+            ("TAG".to_string(), "1.2".to_string()),
+        ];
+        let used = std::collections::BTreeMap::from([
+            ("TAG".to_string(), vec!["web.container".to_string()]),
+            ("GONE".to_string(), vec!["db.container".to_string()]),
+        ]);
+        let vars = merge(configured, &live, &used);
+        let names: Vec<&str> = vars.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["APP", "GONE", "TAG"]);
+        assert_eq!(vars[0].effective(), Some("/old"));
+        assert_eq!(vars[0].file.as_deref(), Some("/srv"));
+        assert_eq!(vars[1].effective(), None);
+        assert_eq!(vars[1].used_by, ["db.container"]);
+        assert_eq!(vars[2].effective(), Some("1.2"));
+        assert!(!vars[2].managed);
+    }
+
+    #[test]
+    fn check_names_the_problem() {
+        assert_eq!(check("APP", "x"), None);
+        assert!(check("1APP", "x").unwrap().starts_with("Name must"));
+        assert!(check("APP", "a\nb").unwrap().contains("single line"));
+    }
 
     #[test]
     fn name_validation() {

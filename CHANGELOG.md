@@ -49,6 +49,16 @@ All notable changes to sooth are documented here. The format follows
   A machine that isn't answering gets the value queued: it's kept,
   owner-only, in `secret-queue.json` beside the hub's config and set the
   next time the machine answers (the hub checks every 30 seconds).
+- **Host variables on every machine (v2 work in progress).** With
+  machines paired, the Environment tab shows each `${NAME}` on every
+  machine: its value there, "pending" when the running manager doesn't
+  have it yet, missing where a unit needs it, or unknown when the machine
+  doesn't answer. Each row says whether the value is the same everywhere
+  or how many different values there are. The add form takes a "Set on"
+  list of machines, a row's *Set on…* prefills it with the most common
+  value and the machines missing it (or holding an odd value), and each
+  cell can remove a variable sooth set there. Only names set or used on a
+  machine are sent to the hub.
 - **Registries on every machine (v2 work in progress).** With machines
   paired, Registries shows each registry login on every machine: saved,
   "until reboot" for a session-only login, saved with a session login
