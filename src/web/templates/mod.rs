@@ -3,6 +3,7 @@
 //! pages). Section-specific templates live in sibling modules.
 
 pub mod bulk;
+pub mod compare;
 pub mod containers;
 pub mod detail;
 pub mod environment;
@@ -1667,6 +1668,7 @@ mod tests {
                 known_groups: &[],
                 health: Health::default(),
                 host_vars: &[("TAG".into(), Some(false)), ("HOME".into(), Some(true))],
+                compare: None,
             },
         )
         .into_string();

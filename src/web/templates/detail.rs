@@ -23,6 +23,9 @@ pub struct DetailCtx<'a> {
     pub known_groups: &'a [String],
     pub health: Health,
     pub host_vars: &'a [(String, Option<bool>)],
+    /// The compare page against another machine that has this file
+    /// (`handlers::compare::compare_link`).
+    pub compare: Option<String>,
 }
 
 /// The detail page's tabs, in order: (id, label). The id is the panel's
@@ -32,6 +35,15 @@ const TABS: [(&str, &str); 3] = [
     ("config", "Config"),
     ("logs", "Logs"),
 ];
+
+/// "Compare…": this file side by side with another machine's copy.
+pub fn compare_button(href: &str) -> Markup {
+    html! {
+        a.btn.btn-ghost.btn-sm href=(href) title="See this file next to another machine's copy" {
+            "Compare…"
+        }
+    }
+}
 
 pub fn detail_page(
     unit: &QuadletUnit,
@@ -62,6 +74,7 @@ pub fn detail_page(
                 }
             }
             (detail_links(&base, csrf))
+            @if let Some(href) = &ctx.compare { (compare_button(href)) }
         }
 
         // Tabs are radios + labels; `.unit-tabs` CSS shows the checked

@@ -168,6 +168,8 @@ pub struct RemoteUnitPage<'a> {
     pub gap: Option<&'a str>,
     /// The groups its units are filed under, offered by Move.
     pub known_groups: &'a [String],
+    /// The compare page against another machine that has this file.
+    pub compare: Option<String>,
 }
 
 const TABS: [(&str, &str); 3] = [
@@ -205,6 +207,7 @@ pub fn remote_unit_page(p: RemoteUnitPage<'_>) -> Markup {
                 (live_block(m, &unit.file_name, p.status, blocked.as_deref(), None, p.csrf))
             }
             @if writable { (detail_links(&base, p.csrf)) }
+            @if let Some(href) = &p.compare { (super::detail::compare_button(href)) }
         }
 
         div.unit-tabs {
@@ -352,6 +355,7 @@ mod tests {
         let m = machine(permission);
         let u = unit();
         remote_unit_page(RemoteUnitPage {
+            compare: None,
             machine: &m,
             unit: &u,
             status: &UnitStatus::not_found(),

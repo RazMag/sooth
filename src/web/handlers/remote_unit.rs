@@ -25,7 +25,7 @@ use crate::web::templates::remote_unit::{
 };
 
 /// Every kind, so any unit there can be found by its file name.
-const ALL_KINDS: &[UnitKind] = &[
+pub(crate) const ALL_KINDS: &[UnitKind] = &[
     UnitKind::Container,
     UnitKind::Pod,
     UnitKind::Volume,
@@ -96,6 +96,7 @@ pub async fn show(
         health: state.health.get(),
         gap: state.fleet.version_gap(&id).as_deref(),
         known_groups: &known_groups,
+        compare: crate::web::handlers::compare::compare_link(&state, &file_name, &id),
     })
     .into_response())
 }

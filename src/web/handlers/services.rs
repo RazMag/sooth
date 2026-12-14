@@ -21,6 +21,7 @@ use crate::quadlet::refs::MissingRefs;
 use crate::quadlet::{QuadletUnit, UnitKind, discovery};
 use crate::systemd::UnitStatus;
 use crate::web::core::{self, NewerTags};
+use crate::web::handlers::compare::Drift;
 use crate::web::handlers::list::resolve_list_view;
 use crate::web::scope::{LOCAL, Scope};
 use crate::web::templates::list::{
@@ -124,7 +125,13 @@ async fn load_blocks(state: &AppState, scope: &Scope) -> Result<Vec<Block>, AppE
 
 /// The table's rows: a header row per machine when there's more than this
 /// hub's own (or the one in scope is another machine), then its units.
-fn render_rows(blocks: &[Block], csrf: &str, view: ListView, scope: &Scope) -> Markup {
+fn render_rows(
+    blocks: &[Block],
+    csrf: &str,
+    view: ListView,
+    scope: &Scope,
+    drift: &HashMap<String, Drift>,
+) -> Markup {
     let headed = blocks.len() > 1 || blocks.iter().any(|b| matches!(b, Block::Remote { .. }));
     let spec = &templates::services::SPEC;
     let none_missing = HashMap::new();
@@ -151,6 +158,7 @@ fn render_rows(blocks: &[Block], csrf: &str, view: ListView, scope: &Scope) -> M
                         tags,
                         ports: Some(ports),
                         health: Some(health),
+                        drift: Some(drift),
                         view,
                         on: None,
                     }))
@@ -179,6 +187,7 @@ fn render_rows(blocks: &[Block], csrf: &str, view: ListView, scope: &Scope) -> M
                             tags: &none_tags,
                             ports: None,
                             health: None,
+                            drift: Some(drift),
                             view,
                             on: Some(&on),
                         }))
@@ -200,6 +209,16 @@ fn listed(units: &[(QuadletUnit, UnitStatus)]) -> usize {
 
 fn ago_secs(at: u64) -> String {
     templates::selfupdate::ago(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at))
+}
+
+/// Image drift across every machine, from this hub's units when they're
+/// loaded and every machine's last listing (refreshed by `load_blocks`).
+fn drift_of(state: &AppState, blocks: &[Block]) -> HashMap<String, Drift> {
+    let local = blocks.iter().find_map(|b| match b {
+        Block::Local { all, .. } => Some(all.as_slice()),
+        Block::Remote { .. } => None,
+    });
+    crate::web::handlers::compare::fleet_drift(state, local)
 }
 
 fn stats_of(blocks: &[Block]) -> Stats {
@@ -244,11 +263,12 @@ pub async fn page(
             tags: &none_tags,
             ports: None,
             health: None,
+            drift: None,
             view,
             on: None,
         },
         body: &TableBody {
-            rows: render_rows(&blocks, &csrf, view, &scope),
+            rows: render_rows(&blocks, &csrf, view, &scope, &drift_of(&state, &blocks)),
             route: &rows_route,
             refresh: &scope.refresh_on(&state.fleet, LOCAL_REFRESH),
         },
@@ -271,7 +291,13 @@ pub async fn rows(
         .unwrap_or_default();
     let blocks = load_blocks(&state, &scope).await?;
     let view = resolve_list_view(&session, None).await;
-    Ok(render_rows(&blocks, &csrf, view, &scope))
+    Ok(render_rows(
+        &blocks,
+        &csrf,
+        view,
+        &scope,
+        &drift_of(&state, &blocks),
+    ))
 }
 
 /// The stats bar. Other machines' units count as they were last listed, so

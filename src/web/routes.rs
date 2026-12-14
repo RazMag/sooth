@@ -9,9 +9,9 @@ use crate::auth;
 use crate::config::AppState;
 
 use super::handlers::{
-    bulk, detail, edit_delete, environment, gitsync, groups, imagetags, list, logs, machine,
-    machines, overview, pods, ports, raw_create, registries, remote_unit, secrets, selfupdate,
-    services, settings, tags, unit_ops, validate,
+    bulk, compare, detail, edit_delete, environment, gitsync, groups, imagetags, list, logs,
+    machine, machines, overview, pods, ports, raw_create, registries, remote_unit, secrets,
+    selfupdate, services, settings, tags, unit_ops, validate,
 };
 
 /// Registers the routes every section shares -- detail, status fragment,
@@ -153,6 +153,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/services/bulk", post(bulk::run))
         .route("/services/bulk/plan", post(bulk::plan_panel))
         .route("/services/bulk/tags", post(bulk::check_tags))
+        .route("/compare/{file}", get(compare::page))
         // Containers/Pods: no standalone list page (that's Services above),
         // but they still need a create entry point and POST target.
         .route("/containers", post(raw_create::create))

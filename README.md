@@ -78,6 +78,12 @@ CSS/JS embedded, so it runs from any directory.
   set or used somewhere leave a machine, never the rest of its
   environment. The add form's "Set on" sets it on the machines you tick
   (only ones that are answering), and each cell can remove it there.
+- **Compare across machines** — with other machines paired, a unit page's
+  *Compare…* shows the same quadlet file from two machines side by side,
+  with the lines that differ marked. A container whose image differs
+  between machines (version drift, such as `app:1.2` here and `app:1.3`
+  there) is flagged "image differs" on Services and listed under Needs you
+  on the Overview.
 - **Live status** over Server-Sent Events: status badges, stat counts, and
   action buttons update within about a second of a real systemd state change,
   no page refresh. Externally-edited quadlet files are picked up the same way.

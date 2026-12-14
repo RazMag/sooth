@@ -133,6 +133,7 @@ macro_rules! list_handlers {
                 &csrf,
                 &all,
                 &ListContext {
+                    drift: None,
                     known: &known,
                     synced: &synced,
                     missing: &missing,
@@ -166,6 +167,7 @@ macro_rules! list_handlers {
                 &csrf,
                 &all,
                 &ListContext {
+                    drift: None,
                     known: &known,
                     synced: &synced,
                     missing: &missing,

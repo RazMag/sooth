@@ -40,6 +40,11 @@ pub async fn show(
         known_groups: &known_groups,
         health: state.health.get(),
         host_vars: &host_vars,
+        compare: crate::web::handlers::compare::compare_link(
+            &state,
+            &unit.file_name,
+            crate::web::templates::generic::LOCAL_PLACE,
+        ),
     };
 
     Ok(match unit.kind {
