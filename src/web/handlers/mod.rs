@@ -1,4 +1,5 @@
 pub mod bulk;
+pub mod compare;
 pub mod detail;
 pub mod edit_delete;
 pub mod environment;

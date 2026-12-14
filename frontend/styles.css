@@ -1124,6 +1124,16 @@
   .registries-table td { white-space: nowrap; vertical-align: middle; }
   .registry-row-actions { text-align: right; }
   .registry-row-actions .inline-form { display: inline-flex; }
+  /* The compare page (templates/compare.rs): two files side by side. */
+  .compare-picks { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 0.75rem; }
+  .compare-pick { display: inline-flex; align-items: center; gap: 0.4rem; }
+  .diff-table { width: 100%; border-collapse: collapse; font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.8rem; table-layout: fixed; }
+  .diff-table th { text-align: left; padding: 0.4rem 0.5rem; border-bottom: 1px solid var(--color-line); }
+  .diff-table td { padding: 0.05rem 0.5rem; vertical-align: top; }
+  .diff-num { width: 3rem; text-align: right; color: var(--color-muted); user-select: none; }
+  .diff-text { white-space: pre-wrap; word-break: break-all; }
+  .diff-changed .diff-text, .diff-removed .diff-text, .diff-added .diff-text { background: color-mix(in oklab, var(--color-warn) 14%, transparent); }
+  .diff-text.diff-blank { background: color-mix(in oklab, var(--color-muted) 8%, transparent); }
   /* Environment's machine grid (templates/environment.rs::matrix). */
   .env-table td { white-space: nowrap; vertical-align: middle; }
   .env-table .inline-form { display: inline-flex; }

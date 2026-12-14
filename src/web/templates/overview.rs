@@ -141,6 +141,16 @@ pub struct SyncSummary {
     pub attention: usize,
 }
 
+/// A container running different images on different machines.
+pub struct DriftItem {
+    pub file: String,
+    /// "hub: app:1.2 · pi: app:1.3".
+    pub images: String,
+    pub distinct: usize,
+    /// The compare page for two machines that differ.
+    pub href: Option<String>,
+}
+
 pub struct Overview {
     /// A card per machine in scope, this hub's first.
     pub machines: Vec<MachineCard>,
@@ -154,6 +164,8 @@ pub struct Overview {
     pub sync: SyncSummary,
     /// Running containers whose podman health check is failing.
     pub unhealthy: Vec<FailedUnit>,
+    /// Containers whose image differs between machines.
+    pub image_drift: Vec<DriftItem>,
     /// The Services page, in the same scope.
     pub services_href: String,
 }
@@ -378,6 +390,7 @@ fn needs_you(o: &Overview) -> Markup {
         || !o.unhealthy.is_empty()
         || o.silent().next().is_some()
         || !o.missing_secrets.is_empty()
+        || !o.image_drift.is_empty()
         || !newer_tags.is_empty()
         || o.sync.attention > 0
         || o.machines.iter().any(MachineCard::no_generator);
@@ -428,6 +441,17 @@ fn needs_you(o: &Overview) -> Markup {
                             html! { "Secret " code { (s.name) } " not set" },
                             html! { "Referenced by " (plural(s.units, "unit", "units")) },
                             html! { a.btn.btn-sm href=(NavItem::Secrets.href()) { "Set secret" } },
+                        ))
+                    }
+                    @for d in &o.image_drift {
+                        (need(
+                            html! { strong { (d.file) } " runs " (d.distinct) " different images" },
+                            html! { (d.images) },
+                            html! {
+                                @if let Some(href) = &d.href {
+                                    a.btn.btn-sm href=(href) { "Compare" }
+                                }
+                            },
                         ))
                     }
                     @if !newer_tags.is_empty() {
@@ -615,8 +639,24 @@ mod tests {
             newer_tags: Some(vec![]),
             sync: SyncSummary::default(),
             unhealthy: vec![],
+            image_drift: vec![],
             services_href: "/services".into(),
         }
+    }
+
+    #[test]
+    fn needs_you_lists_image_drift_with_a_compare_link() {
+        let mut o = overview();
+        o.image_drift = vec![DriftItem {
+            file: "web.container".into(),
+            images: "hub: app:1.2 · pi: app:1.3".into(),
+            distinct: 2,
+            href: Some("/compare/web.container?a=local&b=pi".into()),
+        }];
+        let html = overview_body(&o).into_string();
+        assert!(html.contains("runs 2 different images"));
+        assert!(html.contains("hub: app:1.2 · pi: app:1.3"));
+        assert!(html.contains(r#"href="/compare/web.container?a=local&amp;b=pi""#));
     }
 
     fn set_linger(o: &mut Overview, on: bool) {

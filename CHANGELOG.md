@@ -49,6 +49,16 @@ All notable changes to sooth are documented here. The format follows
   A machine that isn't answering gets the value queued: it's kept,
   owner-only, in `secret-queue.json` beside the hub's config and set the
   next time the machine answers (the hub checks every 30 seconds).
+- **Compare a unit across machines (v2 work in progress).** A unit page
+  has *Compare…* when another machine has the same file. It opens the file
+  from both machines side by side, with matching lines aligned and the
+  lines that differ marked, plus a picker for either side.
+- **Image drift (v2 work in progress).** A container that runs a different
+  image on one machine than on another (its `Image=`, or its `.image`
+  quadlet's) gets an "image differs" badge on Services, linked to the
+  comparison. The Overview's Needs you lists each one with its images per
+  machine. Other machines' images come from what they last listed, so
+  nothing extra is asked of them.
 - **Host variables on every machine (v2 work in progress).** With
   machines paired, the Environment tab shows each `${NAME}` on every
   machine: its value there, "pending" when the running manager doesn't

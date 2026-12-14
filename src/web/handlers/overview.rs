@@ -18,9 +18,10 @@ use crate::systemd::UnitStatus;
 use crate::web::core;
 use crate::web::handlers::services::compute_stats;
 use crate::web::scope::{Scope, ScopeQuery};
+use crate::web::templates::generic::LOCAL_PLACE;
 use crate::web::templates::list::remote_unit_url;
 use crate::web::templates::overview::{
-    Answer, FailedUnit, MachineCard, MachineInfo, MissingSecret, Overview, OverviewPage,
+    Answer, DriftItem, FailedUnit, MachineCard, MachineInfo, MissingSecret, Overview, OverviewPage,
     SyncSummary,
 };
 use crate::web::templates::{self, now_usec, status_detail};
@@ -227,7 +228,32 @@ async fn gather(state: &AppState, scope: &Scope) -> Result<Overview, AppError> {
             .count(),
     };
 
+    let in_scope: Vec<String> = scope
+        .remotes(&state.fleet)
+        .into_iter()
+        .map(|l| l.entry.id.clone())
+        .chain(scope.includes_local().then(|| LOCAL_PLACE.to_string()))
+        .collect();
+    let mut image_drift: Vec<DriftItem> = crate::web::handlers::compare::fleet_drift(state, None)
+        .into_iter()
+        .filter(|(_, d)| d.holdings.iter().any(|h| in_scope.contains(&h.key)))
+        .map(|(file, d)| {
+            let href = d.holdings.first().and_then(|first| {
+                d.other_than(&first.key).map(|other| {
+                    crate::web::handlers::compare::compare_url(&file, &first.key, &other.key)
+                })
+            });
+            DriftItem {
+                images: d.describe(),
+                distinct: d.distinct(),
+                href,
+                file,
+            }
+        })
+        .collect();
+    image_drift.sort_by(|a, b| a.file.cmp(&b.file));
     Ok(Overview {
+        image_drift,
         machines,
         stats: compute_stats(&units),
         failed,

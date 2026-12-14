@@ -90,6 +90,9 @@ pub struct ListContext<'a> {
     /// Podman health-check results by file name
     /// (`containerhealth::health_of`) -- only for the Services table.
     pub health: Option<&'a HashMap<String, ContainerHealth>>,
+    /// Containers whose image differs between machines, by file name
+    /// (`handlers::compare::fleet_drift`) -- only for the Services table.
+    pub drift: Option<&'a HashMap<String, crate::web::handlers::compare::Drift>>,
     pub view: ListView,
     /// Set when these rows are another machine's (see [`OnMachine`]).
     pub on: Option<&'a OnMachine<'a>>,
@@ -327,6 +330,9 @@ fn row(
                             @if let Some(m) = lists.missing.get(&unit.file_name) {
                                 (missing_badge(unit, m))
                             }
+                            @if let Some(d) = lists.drift.and_then(|d| d.get(&unit.file_name)) {
+                                (drift_badge(&unit.file_name, d, lists.on.map_or(super::generic::LOCAL_PLACE, |m| m.id)))
+                            }
                             @if local && unit.kind == UnitKind::Container {
                                 (tag_slot(&unit.file_name, match lists.tags.get(&unit.file_name) {
                                     Some(t) => tag_badge(&core::unit_url(unit), &unit.file_name, t, BadgeNote::None, csrf),
@@ -558,6 +564,19 @@ fn kind_counts(children: &[&Entry], leaves: usize) -> String {
         parts.push(format!("{leaves} shared"));
     }
     parts.join(", ")
+}
+
+/// A row's "image differs" badge: the same container runs another image
+/// on some other machine. Links to the compare page against the first such.
+fn drift_badge(file: &str, d: &crate::web::handlers::compare::Drift, here: &str) -> Markup {
+    let href = d
+        .other_than(here)
+        .map(|other| crate::web::handlers::compare::compare_url(file, here, &other.key));
+    html! {
+        a.badge.badge-warn href=[href] title={"Image differs between machines — " (d.describe())} {
+            "image differs"
+        }
+    }
 }
 
 /// A row's "N missing" badge, linking to the unit's detail page (which lists
@@ -1258,6 +1277,23 @@ mod tests {
     use super::*;
     use crate::systemd::UnitStatus;
 
+    #[test]
+    fn a_drifted_container_links_to_the_compare_page() {
+        use crate::web::handlers::compare::{Drift, Holding};
+        let hold = |key: &str, image: &str| Holding {
+            key: key.into(),
+            machine: key.into(),
+            image: image.into(),
+        };
+        let d = Drift {
+            holdings: vec![hold("local", "app:1.2"), hold("pi", "app:1.3")],
+        };
+        let html = drift_badge("web.container", &d, "pi").into_string();
+        assert!(html.contains("image differs"));
+        assert!(html.contains(r#"href="/compare/web.container?a=pi&amp;b=local""#));
+        assert!(html.contains("local: app:1.2 · pi: app:1.3"));
+    }
+
     use crate::quadlet::model::Section;
 
     fn unit(file_name: &str, kind: UnitKind, group: &str, entries: &[(&str, &str)]) -> QuadletUnit {
@@ -1345,6 +1381,7 @@ mod tests {
         let missing = HashMap::new();
         let tags = HashMap::new();
         let lists = ListContext {
+            drift: None,
             known: &[],
             synced: &[],
             missing: &missing,
