@@ -1124,6 +1124,10 @@
   .registries-table td { white-space: nowrap; vertical-align: middle; }
   .registry-row-actions { text-align: right; }
   .registry-row-actions .inline-form { display: inline-flex; }
+  /* Environment's machine grid (templates/environment.rs::matrix). */
+  .env-table td { white-space: nowrap; vertical-align: middle; }
+  .env-table .inline-form { display: inline-flex; }
+  .env-row-actions { text-align: right; }
   .btn-icon-sm { padding: 0.3rem; }
   .btn-icon-sm svg { width: 0.95rem; height: 0.95rem; }
   .btn-icon-danger:hover { color: var(--color-danger); }

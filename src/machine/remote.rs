@@ -14,9 +14,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::api::{
-    ApiErrorBody, GroupChoice, Hello, KeyChoice, NewUnit, NextKey, PREFIX, PairRequest, Paired,
-    RegistryChoice, RegistryCredentials, SecretRestarts, SecretValue, UnitContents, UnitEnv,
-    UpdateDone,
+    ApiErrorBody, GroupChoice, Hello, HostVarApplied, HostVarValue, KeyChoice, NewUnit, NextKey,
+    PREFIX, PairRequest, Paired, RegistryChoice, RegistryCredentials, SecretRestarts, SecretValue,
+    UnitContents, UnitEnv, UpdateDone,
 };
 use super::{Action, Facts, UnitRecord};
 use crate::error::AppError;
@@ -410,6 +410,28 @@ impl RemoteMachine {
         self.agent.call(Method::PUT, url, Some(&body), name).await
     }
 
+    pub async fn host_vars(&self) -> Result<Vec<crate::hostenv::HostVar>, AppError> {
+        self.get(self.agent.url(&["hostenv"]), "hostenv").await
+    }
+
+    pub async fn set_host_var(&self, name: &str, value: &str) -> Result<bool, AppError> {
+        let body = HostVarValue {
+            value: value.to_string(),
+        };
+        let url = self.agent.url(&["hostenv", name]);
+        let done: HostVarApplied = self.agent.call(Method::PUT, url, Some(&body), name).await?;
+        Ok(done.live)
+    }
+
+    pub async fn unset_host_var(&self, name: &str) -> Result<bool, AppError> {
+        let url = self.agent.url(&["hostenv", name]);
+        let done: HostVarApplied = self
+            .agent
+            .call(Method::DELETE, url, None::<&()>, name)
+            .await?;
+        Ok(done.live)
+    }
+
     pub async fn registries(&self) -> Result<Vec<crate::registries::RegistryLogin>, AppError> {
         self.get(self.agent.url(&["registries"]), "registries")
             .await
@@ -801,6 +823,49 @@ pub mod tests {
             assert!(matches!(refused, Err(AppError::Remote(m)) if m.contains("read-only")));
         }
         assert_eq!(fake.registries().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_hub_reads_sets_and_removes_host_variables() {
+        let fake = FakeMachine::with_units(&[(
+            "",
+            "web.container",
+            "[Container]\nImage=app:${TAG}\nVolume=${DATA}:/data\n",
+        )]);
+        let agent = spawn_agent(fake.clone()).await;
+        let (_hub, remote) = linked(&agent, Permission::Full).await;
+
+        // Only names in use come back: nothing set yet, both missing.
+        let vars = remote.host_vars().await.unwrap();
+        let names: Vec<&str> = vars.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["DATA", "TAG"]);
+        assert!(vars.iter().all(|v| v.effective().is_none()));
+        assert_eq!(vars[1].used_by, ["web.container"]);
+
+        assert!(remote.set_host_var("TAG", "1.2").await.unwrap());
+        let vars = remote.host_vars().await.unwrap();
+        let tag = vars.iter().find(|v| v.name == "TAG").unwrap();
+        assert_eq!(tag.effective(), Some("1.2"));
+        assert!(tag.managed);
+
+        assert!(matches!(
+            remote.set_host_var("1BAD", "x").await,
+            Err(AppError::Quadlet(QuadletError::Validation(m))) if m.starts_with("Name must")
+        ));
+        assert!(remote.unset_host_var("TAG").await.unwrap());
+        assert!(matches!(
+            remote.unset_host_var("TAG").await,
+            Err(AppError::Quadlet(QuadletError::Validation(m))) if m.contains("isn't one sooth set")
+        ));
+
+        let (_hub, read_only) = linked(&agent, Permission::ReadOnly).await;
+        assert_eq!(read_only.host_vars().await.unwrap().len(), 2);
+        for refused in [
+            read_only.set_host_var("TAG", "x").await,
+            read_only.unset_host_var("TAG").await,
+        ] {
+            assert!(matches!(refused, Err(AppError::Remote(m)) if m.contains("read-only")));
+        }
     }
 
     #[test]

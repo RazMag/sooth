@@ -24,6 +24,9 @@
 //! | `POST /api/v1/registries` | a hub with Full access | [`RegistryCredentials`] in: `podman login` there; [`LoginOutcome`](crate::registries::LoginOutcome) out |
 //! | `POST /api/v1/registries/logout` | a hub with Full access | [`RegistryChoice`] in: logs out of it everywhere it's stored |
 //! | `POST /api/v1/registries/permanent` | a hub with Full access | [`RegistryChoice`] in: its session-only login is saved so it outlasts a reboot |
+//! | `GET /api/v1/hostenv` | a paired hub | `[HostVar]`: the `${NAME}`s configured there or used by a unit there, nothing else of its environment |
+//! | `PUT /api/v1/hostenv/{name}` | a hub with Full access | [`HostVarValue`] in: set in sooth's drop-in and the running manager; [`HostVarApplied`] out |
+//! | `DELETE /api/v1/hostenv/{name}` | a hub with Full access | removed from sooth's drop-in and the running manager; [`HostVarApplied`] out |
 //! | `GET /api/v1/units/{file}/env` | a hub with Full access | [`UnitEnv`]: a Container's or Build's environment variables, for a copy elsewhere |
 //! | `GET /api/v1/units/{file}/logs?lines=N` | a paired hub | `[LogLine]` (default 200, at most [`MAX_LOG_LINES`]) |
 //! | `GET /api/v1/events` | a paired hub | Server-Sent Events, each a JSON [`MachineChange`] (a unit's new status, or the set of quadlets changed), with a keep-alive comment every 15 s |
@@ -126,6 +129,11 @@ pub fn router(state: ApiState) -> Router {
         .route("/units/{file}/env", get(unit_env))
         .route("/secrets", get(list_secrets))
         .route("/secrets/{name}", axum::routing::put(set_secret))
+        .route("/hostenv", get(list_host_vars))
+        .route(
+            "/hostenv/{name}",
+            axum::routing::put(set_host_var).delete(unset_host_var),
+        )
         .route("/registries", get(list_registries).post(registry_login))
         .route("/registries/logout", post(registry_logout))
         .route("/registries/permanent", post(registry_make_permanent))
@@ -504,6 +512,48 @@ async fn set_secret(
     // The name only -- never the value.
     tracing::info!(secret = %name, replace = body.replace, hub = %hub.name, "a hub set a secret");
     Ok(Json(restarts))
+}
+
+/// A host variable's new value.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostVarValue {
+    pub value: String,
+}
+
+/// Whether the running manager took the change now; otherwise it applies at
+/// the next login there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostVarApplied {
+    pub live: bool,
+}
+
+async fn list_host_vars(
+    State(s): State<ApiState>,
+) -> Result<Json<Vec<crate::hostenv::HostVar>>, ApiError> {
+    Ok(Json(s.machine.host_vars().await?))
+}
+
+async fn set_host_var(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+    Path(name): Path<String>,
+    Json(body): Json<HostVarValue>,
+) -> Result<Json<HostVarApplied>, ApiError> {
+    require_full(&hub)?;
+    let live = s.machine.set_host_var(&name, &body.value).await?;
+    tracing::info!(var = %name, hub = %hub.name, "a hub set a host variable");
+    Ok(Json(HostVarApplied { live }))
+}
+
+async fn unset_host_var(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+    Path(name): Path<String>,
+) -> Result<Json<HostVarApplied>, ApiError> {
+    require_full(&hub)?;
+    let live = s.machine.unset_host_var(&name).await?;
+    tracing::info!(var = %name, hub = %hub.name, "a hub removed a host variable");
+    Ok(Json(HostVarApplied { live }))
 }
 
 /// A registry login to make. Never logged: its `Debug` hides the password.

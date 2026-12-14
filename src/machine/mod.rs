@@ -323,6 +323,34 @@ impl Machine {
             Self::Fake(m) => m.registry_make_permanent(registry),
         }
     }
+    /// The `${NAME}`s configured there or referenced by a unit there.
+    pub async fn host_vars(&self) -> Result<Vec<crate::hostenv::HostVar>, AppError> {
+        match self {
+            Self::Local(m) => m.host_vars().await,
+            Self::Remote(m) => m.host_vars().await,
+            #[cfg(test)]
+            Self::Fake(m) => Ok(m.host_vars()),
+        }
+    }
+    /// Sets the host variable there; answers whether the running manager
+    /// took it now (otherwise it applies at the next login).
+    pub async fn set_host_var(&self, name: &str, value: &str) -> Result<bool, AppError> {
+        match self {
+            Self::Local(m) => m.set_host_var(name, value).await,
+            Self::Remote(m) => m.set_host_var(name, value).await,
+            #[cfg(test)]
+            Self::Fake(m) => m.set_host_var(name, value),
+        }
+    }
+    /// Removes a host variable sooth set there.
+    pub async fn unset_host_var(&self, name: &str) -> Result<bool, AppError> {
+        match self {
+            Self::Local(m) => m.unset_host_var(name).await,
+            Self::Remote(m) => m.unset_host_var(name).await,
+            #[cfg(test)]
+            Self::Fake(m) => m.unset_host_var(name),
+        }
+    }
     /// Deletes the quadlet `file_name`.
     pub async fn delete_unit(&self, file_name: &str) -> Result<(), AppError> {
         match self {

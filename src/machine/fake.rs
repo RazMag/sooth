@@ -27,6 +27,8 @@ struct Inner {
     secrets: std::collections::BTreeMap<String, String>,
     /// Registry logins: registry to (username, password, saved, session).
     registries: std::collections::BTreeMap<String, (String, String, bool, bool)>,
+    /// Host variables sooth set: name to value.
+    host_vars: std::collections::BTreeMap<String, String>,
 }
 
 impl FakeMachine {
@@ -255,6 +257,62 @@ impl FakeMachine {
             }
         }
         Ok(report)
+    }
+
+    /// The host variables set, all applied live, plus any `${NAME}` a unit
+    /// references.
+    pub fn host_vars(&self) -> Vec<crate::hostenv::HostVar> {
+        let inner = self.inner.lock().unwrap();
+        let configured = inner
+            .host_vars
+            .iter()
+            .map(|(name, value)| crate::hostenv::EnvVar {
+                name: name.clone(),
+                value: value.clone(),
+                managed: true,
+                source: "50-sooth.conf".into(),
+            })
+            .collect();
+        let live: Vec<(String, String)> = inner
+            .host_vars
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut used: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for (_, file, raw, _) in &inner.units {
+            for line in raw.lines() {
+                let mut rest = line;
+                while let Some(at) = rest.find("${") {
+                    let tail = &rest[at + 2..];
+                    let Some(end) = tail.find('}') else { break };
+                    let users = used.entry(tail[..end].to_string()).or_default();
+                    if !users.contains(file) {
+                        users.push(file.clone());
+                    }
+                    rest = &tail[end..];
+                }
+            }
+        }
+        crate::hostenv::merge(configured, &live, &used)
+    }
+
+    pub fn set_host_var(&self, name: &str, value: &str) -> Result<bool, AppError> {
+        if let Some(why) = crate::hostenv::check(name, value) {
+            return Err(QuadletError::Validation(why.to_string()).into());
+        }
+        let mut inner = self.inner.lock().unwrap();
+        inner.host_vars.insert(name.to_string(), value.to_string());
+        Ok(true)
+    }
+
+    pub fn unset_host_var(&self, name: &str) -> Result<bool, AppError> {
+        match self.inner.lock().unwrap().host_vars.remove(name) {
+            Some(_) => Ok(true),
+            None => Err(QuadletError::Validation(format!(
+                "${{{name}}} isn't one sooth set, so it can't be removed here."
+            ))
+            .into()),
+        }
     }
 
     pub fn registries(&self) -> Vec<crate::registries::RegistryLogin> {

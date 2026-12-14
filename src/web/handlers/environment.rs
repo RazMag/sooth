@@ -5,6 +5,10 @@
 //! (see `crate::hostenv`); every change is also pushed to the running
 //! manager over D-Bus so it applies without a re-login. Variables configured
 //! in other files are shown read-only.
+//!
+//! With machines paired, the page also compares each variable across them
+//! and sets or removes one on the machines picked
+//! (`super::hostenv_fleet`).
 
 use axum::Form;
 use axum::extract::{Query, State};
@@ -16,8 +20,14 @@ use tower_sessions::Session;
 use crate::config::AppState;
 use crate::error::{AppError, PageError};
 use crate::hostenv;
+use crate::web::handlers::hostenv_fleet::{self, Act, Report};
 use crate::web::templates;
-use crate::web::templates::environment::EnvironmentPage;
+use crate::web::templates::environment::{EnvironmentPage, FleetView};
+use crate::web::templates::generic::LOCAL_PLACE;
+
+/// Session key for what a change on other machines did, shown once on the
+/// next page.
+const FLEET_FLASH_KEY: &str = "environment.fleet_report";
 
 #[derive(Deserialize)]
 pub struct FlashQuery {
@@ -29,6 +39,10 @@ pub struct FlashQuery {
     /// `?name=FOO` from a "missing host variable" link: prefills the add
     /// form's name (ignored unless it's a valid variable name).
     name: Option<String>,
+    /// From the matrix's "Set on…": the value to prefill, and the machines
+    /// to tick, comma-separated.
+    value: Option<String>,
+    on: Option<String>,
 }
 
 pub async fn index(
@@ -53,8 +67,23 @@ pub async fn index(
         .name
         .as_deref()
         .filter(|n| hostenv::valid_name(n))
-        .map(|n| (n, ""));
-    Ok(render(&state, &session, prefill, notice, None).await)
+        .map(|n| {
+            let value = flash
+                .value
+                .as_deref()
+                .filter(|v| hostenv::valid_value(v))
+                .unwrap_or_default();
+            (n, value)
+        });
+    let ticked: Vec<String> = match flash.on.as_deref() {
+        Some(on) => on
+            .split(',')
+            .filter(|k| !k.is_empty())
+            .map(str::to_string)
+            .collect(),
+        None => vec![LOCAL_PLACE.to_string()],
+    };
+    Ok(render(&state, &session, prefill, &ticked, notice, None).await)
 }
 
 #[derive(Deserialize)]
@@ -62,6 +91,10 @@ pub struct AddForm {
     csrf_token: String,
     name: String,
     value: String,
+    /// Set when the form offered "Set on" choices.
+    places_shown: Option<String>,
+    #[serde(flatten)]
+    rest: std::collections::HashMap<String, String>,
 }
 
 pub async fn add(
@@ -77,48 +110,34 @@ pub async fn add(
     let value = form.value.as_str();
     let prefill = (name, value);
 
-    if !hostenv::valid_name(name) {
-        return Ok((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            render(
-                &state,
-                &session,
-                Some(prefill),
-                None,
-                Some(
-                    "Name must start with a letter or underscore and contain only letters, \
-                     digits, and underscores.",
-                ),
+    let targets =
+        crate::web::handlers::raw_create::chosen_places(form.places_shown.is_some(), &form.rest);
+    let refuse = |msg: String| {
+        let (state, session, targets) = (&state, &session, &targets);
+        async move {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                render(state, session, Some(prefill), targets, None, Some(&msg)).await,
             )
-            .await,
-        )
-            .into_response());
+                .into_response()
+        }
+    };
+    if targets.is_empty() {
+        return Ok(refuse("Pick at least one machine to set it on.".into()).await);
     }
-    if !hostenv::valid_value(value) {
-        return Ok((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            render(
-                &state,
-                &session,
-                Some(prefill),
-                None,
-                Some("Value must be a single line."),
-            )
-            .await,
-        )
-            .into_response());
+    if let Some(why) = hostenv::check(name, value) {
+        return Ok(refuse(why.to_string()).await);
+    }
+    if targets != [LOCAL_PLACE] {
+        let report = hostenv_fleet::run_on(&state, &targets, name, Act::Set(value)).await;
+        if report.all_failed() {
+            return Ok(refuse(templates::environment::report_text(&report)).await);
+        }
+        stash(&session, &report).await;
+        return Ok(Redirect::to("/environment").into_response());
     }
 
-    hostenv::set(name, value).map_err(|e| AppError::Internal(e.into()))?;
-
-    let live_ok = state
-        .systemd
-        .set_environment(&[format!("{name}={value}")])
-        .await
-        .inspect_err(|e| tracing::warn!(var = name, error = %e, "live set-environment failed"))
-        .is_ok();
-    tracing::info!(var = name, live_ok, "host env var set");
-
+    let live_ok = state.machine.set_host_var(name, value).await?;
     Ok(Redirect::to(redirect_target("set", live_ok)).into_response())
 }
 
@@ -126,6 +145,14 @@ pub async fn add(
 pub struct RemoveForm {
     csrf_token: String,
     name: String,
+    /// The machine to remove it on; this hub when absent.
+    place: Option<String>,
+}
+
+async fn stash(session: &Session, report: &Report) {
+    if let Err(e) = session.insert(FLEET_FLASH_KEY, report).await {
+        tracing::warn!(error = %e, "could not store the host variable report in session");
+    }
 }
 
 pub async fn remove(
@@ -138,15 +165,23 @@ pub async fn remove(
     }
     let name = form.name.trim();
 
-    hostenv::unset(name).map_err(|e| AppError::Internal(e.into()))?;
-
-    let live_ok = state
-        .systemd
-        .unset_environment(&[name.to_string()])
-        .await
-        .inspect_err(|e| tracing::warn!(var = name, error = %e, "live unset-environment failed"))
-        .is_ok();
-    tracing::info!(var = name, live_ok, "host env var removed");
+    if let Some(place) = form.place.as_deref().filter(|p| *p != LOCAL_PLACE) {
+        let report = hostenv_fleet::run_on(&state, &[place.to_string()], name, Act::Unset).await;
+        stash(&session, &report).await;
+        return Ok(Redirect::to("/environment").into_response());
+    }
+    let live_ok = match state.machine.unset_host_var(name).await {
+        Ok(live) => live,
+        Err(AppError::Quadlet(crate::quadlet::QuadletError::Validation(msg))) => {
+            let ticked = [LOCAL_PLACE.to_string()];
+            return Ok((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                render(&state, &session, None, &ticked, None, Some(&msg)).await,
+            )
+                .into_response());
+        }
+        Err(e) => return Err(e.into()),
+    };
 
     Ok(Redirect::to(redirect_target("unset", live_ok)).into_response())
 }
@@ -164,6 +199,7 @@ async fn render(
     state: &AppState,
     session: &Session,
     prefill: Option<(&str, &str)>,
+    ticked: &[String],
     notice: Option<&str>,
     error: Option<&str>,
 ) -> Response {
@@ -172,6 +208,23 @@ async fn render(
         .unwrap_or_default();
     let configured = hostenv::load().unwrap_or_default();
     let live = state.systemd.environment().await.unwrap_or_default();
+    let fleet = if state.fleet.machines().is_empty() {
+        None
+    } else {
+        let columns = hostenv_fleet::columns(state).await;
+        let rows = hostenv_fleet::matrix(&columns);
+        Some((
+            columns,
+            rows,
+            crate::web::handlers::fleet_pick::choices(state),
+        ))
+    };
+    let report = session
+        .remove::<Report>(FLEET_FLASH_KEY)
+        .await
+        .ok()
+        .flatten()
+        .map(|r| templates::environment::report_summary(&r));
     let managed_file = hostenv::managed_file()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
@@ -183,7 +236,14 @@ async fn render(
         managed_file: &managed_file,
         prefill,
         notice,
+        report,
         error,
+        fleet: fleet.as_ref().map(|(columns, rows, choices)| FleetView {
+            columns,
+            rows,
+            choices,
+            ticked,
+        }),
         health: state.health.get(),
     })
     .into_response()

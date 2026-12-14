@@ -10,12 +10,10 @@ use serde::{Deserialize, Serialize};
 use crate::config::AppState;
 use crate::error::AppError;
 use crate::fleet::REACH_TIMEOUT;
-use crate::link::trust::Permission;
 use crate::quadlet::QuadletError;
 use crate::registries::RegistryLogin;
-use crate::web::handlers::secrets_fleet::Choice;
+pub use crate::web::handlers::fleet_pick::{Outcome, blocked, choices, hub_name};
 use crate::web::templates::generic::LOCAL_PLACE;
-use crate::web::templates::overview::MachineInfo;
 
 /// What one machine said: its registry logins, or why it couldn't be asked.
 pub struct Column {
@@ -100,10 +98,6 @@ pub fn matrix(columns: &[Column]) -> Vec<Row> {
         .collect()
 }
 
-pub fn hub_name() -> String {
-    format!("{} (this hub)", MachineInfo::detect().hostname)
-}
-
 /// This hub's logins (already listed by the page) and every machine's,
 /// asked all at once.
 pub async fn columns(state: &AppState, hub: Result<Vec<RegistryLogin>, String>) -> Vec<Column> {
@@ -127,50 +121,6 @@ pub async fn columns(state: &AppState, hub: Result<Vec<RegistryLogin>, String>) 
     });
     out.extend(join_all(asks).await);
     out
-}
-
-/// Why the hub can't change registry logins on machine `id` right now.
-fn blocked(state: &AppState, id: &str, permission: Permission) -> Option<String> {
-    if permission == Permission::ReadOnly {
-        Some("read-only access".to_string())
-    } else if !state.fleet.seen(id).is_some_and(|s| s.reach.is_online()) {
-        Some("not answering".to_string())
-    } else {
-        state
-            .fleet
-            .version_gap(id)
-            .map(|_| "another sooth version".to_string())
-    }
-}
-
-/// This hub and every machine, for the "Log in on" choices; none while the
-/// hub has no machines. A machine that isn't answering can't be picked:
-/// there's no queue for registry passwords.
-pub fn choices(state: &AppState) -> Vec<Choice> {
-    let machines = state.fleet.machines();
-    if machines.is_empty() {
-        return Vec::new();
-    }
-    let mut out = vec![Choice {
-        key: LOCAL_PLACE.to_string(),
-        name: hub_name(),
-        note: None,
-        blocked: None,
-    }];
-    out.extend(machines.into_iter().map(|m| Choice {
-        blocked: blocked(state, &m.entry.id, m.entry.permission),
-        key: m.entry.id.clone(),
-        name: m.entry.name.clone(),
-        note: None,
-    }));
-    out
-}
-
-/// How one machine went, for the page's notice.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Outcome {
-    pub machine: String,
-    pub result: Result<String, String>,
 }
 
 /// What an action across machines did, kept in the session for the next
