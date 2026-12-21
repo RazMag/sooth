@@ -20,13 +20,9 @@ syncing and updating.
 | Scope | Rootless only |
 | Frontend | Svelte 5 with TypeScript, embedded in the Rust binary |
 | Quadlet view | The file itself, read-only until **Edit** is pressed |
-
-### Assumed, not yet confirmed
-
-- **A1.** Git syncs run from a small `sooth-sync` image that we publish.
-  Alternative: a script using each machine's own `git`.
-- **A2.** v1 users get a one-time `sooth migrate` command that shows a diff
-  before it changes anything. Alternative: a clean start.
+| Git sync | A small `sooth-sync` image we publish, run by a quadlet and a timer, every 5 minutes by default |
+| Moving from v1 | A written guide for users; no migration command |
+| Branch | `v2-small`, from `main` |
 
 ### Not in v2.0
 
@@ -249,10 +245,42 @@ socket sees the real user, and D-Bus refuses the login. The checkout lives in
 `~/.local/state/sooth-sync`, with a symlink in the quadlet folder pointing at
 `SYNC_PATH`, so one repository can serve several machines and shared folders.
 
-`sooth-sync` keeps v1's order: work out the changes, stop units about to be
-removed **before** the files move, update, reload, then restart changed and
-start added ones. It refuses to overwrite local edits and exits with an error,
-which the sync card and any alert will show.
+**What starts a sync.** The timer, sooth after a push, "Sync now", or
+`systemctl --user start media-sync.service`. The sync quadlet has no `[Install]`
+section; only the timer is enabled. The interval can be changed per folder.
+
+**What a sync does.** `sooth-sync` talks to systemd through the mounted bus:
+
+1. Refuse to go on if there are local edits.
+2. Fetch, and list what changed, without touching the files.
+3. **Check** the new version in a staged copy with the machine's own generator.
+4. **Pull** images that changed or are new, while the old containers still run.
+5. **Stop** removed units while their files still exist. After a reload, systemd
+   no longer knows how to clean up their containers.
+6. **Update** the files.
+7. **Reload** systemd, always, if any quadlet or drop-in changed. Confirm that
+   the changed units loaded; if not, put the old version back and reload.
+8. **Restart** changed units that are running or failed, pods first. **Start** new
+   ones that start at boot or belong to a running pod.
+
+Units stopped on purpose stay stopped. Volumes and networks are left alone. Any
+failure in these steps makes the sync service fail, so the sync card and alerts
+show it, and the timer tries again.
+
+Steps 5 to 8 port v1's tested logic, with these gaps closed:
+
+| v1 | v2 |
+|---|---|
+| Restarts only when a quadlet or drop-in changed | Also when a file the unit references changed, such as an env or config file |
+| Leaves the reload after a removal to the dashboard | Reloads itself |
+| Images download during the restart: downtime, and a 90 s limit | Pulled beforehand |
+| A broken quadlet makes its service vanish at the reload | Checked first, and undone if it still fails |
+| Failed restarts are only logged | The sync fails |
+
+The container has no podman. Steps 3 and 4 ask systemd, over the bus, to run the
+machine's own generator and `podman pull` as short transient units
+(`StartTransientUnit`). Phase 0 tests this. Bus access also means the sync can
+run commands as the user, so the guide says to protect the branch it follows.
 
 **Editing.**
 
@@ -263,6 +291,10 @@ which the sync card and any alert will show.
    force-push.
 4. sooth starts the sync service on every machine using that folder and shows
    each result. No machine changes until the push has succeeded.
+5. systemd ignores a start request while that sync is already running, and the
+   running one may have fetched before the push. So sooth waits for it to finish,
+   compares the machine's commit with the pushed one, and starts it again if they
+   differ.
 
 **Edits made on the machine** show as "changed on nas", with **Commit** or
 **Discard**.
@@ -389,7 +421,8 @@ rows took 77 ms.
 ## 8. Phases
 
 Each phase ends usable and with its checks passing. Work happens on one
-long-lived branch; `main` keeps taking v1 fixes until phase 7.
+long-lived branch, `v2-small`, started from `main`. `main` keeps taking v1 fixes,
+merged into `v2-small` regularly, until phase 7.
 
 ### Phase 0: prove the risky parts
 
@@ -399,13 +432,15 @@ Throwaway code. Each answer is written into this file.
       dropped connection, a reboot. So far tested only against a stand-in.
 - [ ] `sooth-sync` in a rootless container reaching the user bus with `keep-id`,
       with and without SELinux.
+- [ ] `sooth-sync` running the machine's generator and `podman pull` through
+      `StartTransientUnit`, and reading their result.
 - [ ] A symlinked quadlet folder on Podman 5.4: loading, reboot, relative paths.
 - [ ] `ExposeHostPort=` on pod members and `Network=host` containers starts
       cleanly. The generator accepts it; actually running it is untested.
 - [ ] `podman auto-update` with a series tag, `Notify=healthy` and a broken image
       rolls back.
 
-**Done when** all five have an answer. If one fails, change sections 4 and 5
+**Done when** all six have an answer. If one fails, change sections 4 and 5
 before going on.
 
 ### Phase 1: foundations
@@ -451,29 +486,45 @@ across two machines.
 ### Phase 5: git
 
 - [ ] `sooth-sync` binary, image and publishing; quadlet and timer setup.
+- [ ] The sync steps in section 5.2, including the gaps closed from v1.
 - [ ] Edit, commit, push, apply; conflicts; changes made on a machine; history.
 - [ ] One repository serving several machines.
 
-**Done when** an edit in sooth reaches two machines through git, and a push from
-elsewhere arrives with sooth stopped.
+**Done when** an edit in sooth reaches two machines through git, a push from
+elsewhere arrives with sooth stopped, and a broken quadlet pushed from elsewhere
+leaves the running containers alone and marks the sync as failed.
 
-### Phase 6: migration
+### Phase 6: upgrade guide
 
-- [ ] `sooth migrate`, a dry run unless given `--apply`: port notes to
-      `ExposeHostPort=`, each `[[git_syncs]]` entry to a sync quadlet and timer.
-      Back up first; safe to run twice.
-- [ ] Units in git folders need a commit for their port keys. Say so, don't edit
-      the checkout.
-- [ ] Update `install.sh` to install v2 and offer the migration.
+- [ ] Write `docs/upgrading-to-v2.md` for users. Start it in phase 1 and add each
+      change as it lands, so nothing is reconstructed from memory at the end.
+      Every entry gives what changed, who it affects, and the exact steps with a
+      before and after:
+  - Requirements: Podman 5.4, systemd 257. Check these before upgrading.
+  - Pod ports and host-network ports: from `.sooth/port-notes.toml` to
+    `ExposeHostPort=` in the quadlet, or in the repository for git folders.
+  - Git syncs: from `[[git_syncs]]` to a sync set up in v2, including deploy keys
+    and what to do with the old checkout and any uncommitted edits in it.
+  - Pinned tags: moving to series tags and turning on the update timer.
+  - Pages that moved or went away, and where each task is done now.
+  - `config.toml`: which settings carry over and which are ignored.
+  - Going back to v1.
+- [ ] v2 starts with a v1 `config.toml` and keeps the login. If it finds v1 port
+      notes or git syncs it leaves them alone, says that they are no longer used,
+      and links to the guide.
+- [ ] `install.sh` is also how v1 users update. When it finds v1, it says that v2
+      is a major change, links to the guide, and asks before going on. Without a
+      terminal it stops, unless a flag allows it.
 - [ ] Protect v1 installs before **any** v2 release, betas included. v1 installs
       the newest release of any major version and does not see GitHub's
       prerelease flag, so `Auto` mode would take a beta. It accepts any file
       whose name contains the target triple, or both the architecture and
       `linux`. Name v2's files `sooth2-amd64` and `sooth2-arm64`, which match
       neither, and test that against v1's updater. Also ship a 1.x that stays on
-      1.x and links to the migration guide.
+      1.x and links to the guide.
 
-**Done when** a real v1 setup migrates, and running it again changes nothing.
+**Done when** someone who hasn't seen the code can upgrade a real v1 setup, with a
+pod, host ports and a git sync, using only the guide.
 
 ### Phase 7: release
 
@@ -492,7 +543,7 @@ elsewhere arrives with sooth stopped.
 | `quadlet/{discovery,writer}`, `systemd/*` | Rewrite on the transport and live model |
 | `secrets`, `registries`, `hostenv`, `journal`, `imageinfo` | Port onto the transport |
 | `imagetags`, `selfupdate`, `auth` | Port, simplify |
-| `quadlet/portnotes` | Drop; read only by `migrate` |
+| `quadlet/portnotes` | Drop; v2 only notices the file and links to the guide |
 | `web/*`, `frontend/*` | Replace |
 
 Leaves the interface: drag-and-drop filing (use Move or a bulk move), the pod
@@ -508,13 +559,6 @@ Volumes, Networks, Images and Ports pages (use filters).
 | The sync container can control all user services through the bus | Same power v1 already has. Publish signed images, pin the major version, document it |
 | Automatic updates break an app | Health checks with rollback, volume backup, and per-unit opt-out |
 | Slow or sleeping machines | Every call has a timeout; one machine never delays another |
+| Upgraders lose port notes or syncs without noticing | v2 reports leftovers from v1 and links to the guide (phase 6) |
 | v1 machines install v2 by themselves | Different download names from the first beta on (phase 6) |
 | Podman and systemd differ between machines | Detect versions on connect and hide what isn't supported |
-
-## 11. Open questions
-
-1. A1: is the `sooth-sync` image acceptable?
-2. A2: do you want the migration command?
-3. Which branch should v2 live on, given that other v2 branches exist?
-4. Should syncing default to every 5 minutes? v1 checks every minute; with v2,
-   edits made in sooth apply at once either way.
