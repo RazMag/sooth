@@ -45,6 +45,10 @@ pub struct Facts {
     /// agent too old to say.
     #[serde(default)]
     pub api_version: u32,
+    /// Its self-update setting, which only an agent reports (`GET /info`);
+    /// `None` from this hub's own machine and from older agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<crate::selfupdate::UpdatePolicy>,
 }
 
 /// A quadlet as it travels between machines.

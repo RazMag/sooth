@@ -860,6 +860,64 @@ impl Fleet {
         }
     }
 
+    /// Has every machine this hub may change update sooth, all at once, for
+    /// Update everything (the hub updates itself after, see
+    /// `handlers::machines::update_all`). Machines it may only look at, and
+    /// ones that don't answer a fresh check, are left out and say why.
+    pub async fn update_all(&self) -> Vec<(MachineEntry, AgentUpdate)> {
+        let checked = self.check_all().await;
+        join_all(checked.into_iter().map(|(m, reach)| async move {
+            let outcome = if m.entry.permission != Permission::Full {
+                AgentUpdate::Skipped("this hub may only look at it".into())
+            } else if let Reach::Offline { reason } = reach {
+                AgentUpdate::Skipped(format!("it isn't answering ({reason})"))
+            } else {
+                match self.update_sooth(&m.entry.id).await {
+                    Ok(UpdateDone { to: Some(to), from }) => AgentUpdate::Updated { from, to },
+                    Ok(UpdateDone { to: None, from }) => AgentUpdate::Current { version: from },
+                    Err(e) => AgentUpdate::Failed(e.user_message()),
+                }
+            };
+            (m.entry, outcome)
+        }))
+        .await
+    }
+
+    /// Changes machine `id`'s self-update mode. Needs full access, and an
+    /// agent new enough to report its mode (`Facts::update`).
+    pub async fn set_update_mode(
+        &self,
+        id: &str,
+        mode: crate::selfupdate::UpdateMode,
+    ) -> Result<crate::selfupdate::UpdatePolicy, AppError> {
+        let linked = self
+            .get(id)
+            .ok_or_else(|| AppError::NotFound(id.to_string()))?;
+        if linked.entry.permission != Permission::Full {
+            return Err(invalid(
+                "this hub has read-only access to that machine, so it can't change how it updates",
+            ));
+        }
+        let reported = self.seen(id).is_none_or(|s| match s.reach {
+            Reach::Online { facts, .. } => facts.update.is_some(),
+            Reach::Offline { .. } => true,
+        });
+        if !reported {
+            return Err(invalid(format!(
+                "{} runs a sooth too old to change how it updates from here; update it first",
+                linked.entry.name
+            )));
+        }
+        match linked.remote.set_update_mode(mode).await {
+            Ok(policy) => {
+                tracing::info!(machine = %linked.entry.name, mode = mode.as_str(), "changed a machine's update setting");
+                Ok(policy)
+            }
+            Err(e @ AppError::Quadlet(_)) => Err(e),
+            Err(e) => Err(AppError::Remote(linked.reason(&e))),
+        }
+    }
+
     /// Gives machine `id` a new key: the agent makes it, the hub saves it
     /// (still accepting the old one), then tells the agent to switch and
     /// stops accepting the old one. If the connection drops after the hub
@@ -925,6 +983,22 @@ impl Fleet {
             .map_err(|e| AppError::Remote(linked.reason(&e)))?;
         Ok(())
     }
+}
+
+/// How one machine fared in Update everything ([`Fleet::update_all`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgentUpdate {
+    Updated {
+        from: String,
+        to: String,
+    },
+    /// Already on the latest release.
+    Current {
+        version: String,
+    },
+    /// Not asked, and why.
+    Skipped(String),
+    Failed(String),
 }
 
 /// See [`Fleet::version_gap`].
@@ -1452,6 +1526,61 @@ mod tests {
             fleet.update_sooth("nope").await,
             Err(AppError::NotFound(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn update_everything_asks_each_machine_it_may_change() {
+        use crate::machine::remote::tests::spawn_agent_updating_to;
+        let agent = spawn_agent_updating_to(fake(), Some("9.9.9")).await;
+        let (_dir, fleet) = paired(&agent, "hub01", Permission::Full).await;
+        let report = fleet.update_all().await;
+        assert_eq!(report.len(), 1);
+        assert_eq!(
+            report[0].1,
+            AgentUpdate::Updated {
+                from: env!("CARGO_PKG_VERSION").into(),
+                to: "9.9.9".into()
+            }
+        );
+
+        let agent = spawn_agent(fake()).await;
+        let (_dir, fleet) = paired(&agent, "hub01", Permission::Full).await;
+        assert!(matches!(
+            fleet.update_all().await[0].1,
+            AgentUpdate::Current { .. }
+        ));
+
+        let agent = spawn_agent(fake()).await;
+        let (_dir, fleet) = paired(&agent, "hub01", Permission::ReadOnly).await;
+        assert!(matches!(
+            &fleet.update_all().await[0].1,
+            AgentUpdate::Skipped(why) if why.contains("only look")
+        ));
+        assert_eq!(agent.updates.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_machines_update_setting_is_reported_and_changed_from_the_hub() {
+        use crate::selfupdate::UpdateMode;
+        let agent = spawn_agent(fake()).await;
+        let (_dir, fleet) = paired(&agent, "hub01", Permission::Full).await;
+        let reach = fleet.check_all().await.remove(0).1;
+        let Reach::Online { facts, .. } = reach else {
+            panic!("expected it online")
+        };
+        assert_eq!(facts.update.map(|p| p.mode), Some(UpdateMode::Off));
+
+        let policy = fleet.set_update_mode("pi", UpdateMode::Auto).await.unwrap();
+        assert_eq!(policy.mode, UpdateMode::Auto);
+        assert_eq!(*agent.update_mode.lock().unwrap(), UpdateMode::Auto);
+
+        let agent = spawn_agent(fake()).await;
+        let (_dir, fleet) = paired(&agent, "hub01", Permission::ReadOnly).await;
+        assert!(matches!(
+            fleet.set_update_mode("pi", UpdateMode::Auto).await,
+            Err(AppError::Quadlet(QuadletError::Validation(m))) if m.contains("read-only")
+        ));
+        assert_eq!(*agent.update_mode.lock().unwrap(), UpdateMode::Off);
     }
 
     #[tokio::test]

@@ -4,11 +4,14 @@
 use maud::{Markup, html};
 
 use super::{BannerKind, Icon, NavItem, banner, csrf_input, icon, page_header, shell};
+pub use crate::fleet::AgentUpdate;
 use crate::fleet::MachineEntry;
 pub use crate::fleet::Reach;
 use crate::health::Health;
 use crate::link::trust::Permission;
 use crate::machine::api::Hello;
+use crate::selfupdate::{UpdateMode, UpdatePolicy};
+use crate::web::templates::generic::LOCAL_PLACE;
 
 /// This hub's own sooth version.
 const HUB_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -43,18 +46,129 @@ pub struct MachinesPage<'a> {
     /// when it couldn't be made (no `ssh-keygen` here).
     pub ssh_key: Option<String>,
     pub health: Health,
+    /// How this hub updates its own sooth.
+    pub hub_policy: UpdatePolicy,
+}
+
+/// What Update everything did on this hub, after its machines.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum HubUpdate {
+    /// Installed `to` and is restarting into it.
+    Restarting {
+        to: String,
+    },
+    /// Already on the latest release.
+    Current,
+    /// Not updated because these machines failed to.
+    Held(Vec<String>),
+    Failed(String),
+}
+
+/// "updates itself" and the like, for a notice about a new setting.
+pub fn policy_phrase(mode: UpdateMode) -> &'static str {
+    match mode {
+        UpdateMode::Off => "doesn't check for sooth updates",
+        UpdateMode::Notify => "checks for sooth updates and says when one is out",
+        UpdateMode::Auto => "installs sooth updates as they come out",
+    }
+}
+
+/// The Off/Notify/Auto choice for machine `id` (or this hub, `local`),
+/// sent as soon as it changes.
+fn policy_form(id: &str, name: &str, policy: &UpdatePolicy, csrf: &str) -> Markup {
+    html! {
+        form.inline-form.update-policy method="post" action="/machines/update-policy" {
+            (csrf_input(csrf))
+            input type="hidden" name="id" value=(id);
+            label.muted for={"policy-" (id)} { "Updates" }
+            select.input.input-sm id={"policy-" (id)} name="mode"
+                aria-label={"How " (name) " updates sooth"}
+                onchange="this.form.requestSubmit()" {
+                @for (mode, label) in [(UpdateMode::Off, "Off"), (UpdateMode::Notify, "Notify"), (UpdateMode::Auto, "Auto")] {
+                    option value=(mode.as_str()) selected[policy.mode == mode] { (label) }
+                }
+            }
+            noscript { button.btn.btn-sm type="submit" { "Save" } }
+            @if let Some(v) = &policy.available {
+                span.chip.chip-available title="Found by its last check" { (v) " available" }
+            }
+        }
+    }
+}
+
+/// The update setting of a machine this hub may only look at.
+fn policy_text(policy: &UpdatePolicy) -> Markup {
+    let label = match policy.mode {
+        UpdateMode::Off => "Off",
+        UpdateMode::Notify => "Notify",
+        UpdateMode::Auto => "Auto",
+    };
+    html! {
+        div.machine-sub {
+            "Updates: " (label)
+            @if let Some(v) = &policy.available { " · " (v) " available" }
+        }
+    }
+}
+
+/// What Update everything did, machine by machine, then this hub.
+pub fn update_report(machines: &[(String, AgentUpdate)], hub: &HubUpdate) -> Markup {
+    html! {
+        div.update-report {
+            p { strong { "Update everything" } }
+            ul {
+                @for (name, outcome) in machines {
+                    li {
+                        strong { (name) } ": "
+                        @match outcome {
+                            AgentUpdate::Updated { from, to } => {
+                                "installed sooth " (to) " (from " (from) ") and is restarting into it."
+                            }
+                            AgentUpdate::Current { version } => { "already on the latest (" (version) ")." }
+                            AgentUpdate::Skipped(why) => { "left alone: " (why) "." }
+                            AgentUpdate::Failed(why) => { "didn't update: " (why) }
+                        }
+                    }
+                }
+                li {
+                    strong { "This hub" } ": "
+                    @match hub {
+                        HubUpdate::Restarting { to } => { "installed sooth " (to) " and is restarting into it. Sign in again once it's back." }
+                        HubUpdate::Current => { "already on the latest (" (HUB_VERSION) ")." }
+                        HubUpdate::Held(names) => {
+                            "kept on " (HUB_VERSION) " because " (names.join(", "))
+                            " didn't update; a newer hub might not manage "
+                            (if names.len() == 1 { "it" } else { "them" })
+                            ". Fix that and run Update everything again, or update this hub from Settings."
+                        }
+                        HubUpdate::Failed(why) => { "didn't update: " (why) }
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub fn machines_page(p: MachinesPage<'_>) -> Markup {
     let body = html! {
         (page_header("Machines", html! {
+            @if !p.rows.is_empty() {
+                form.inline-form method="post" action="/machines/update-all"
+                    onsubmit="return confirm('Install the latest sooth release on every machine this hub may change, then on this hub? Each restarts into it, which takes a few seconds; services keep running. This hub goes last, and you sign in again after it restarts.')" {
+                    (csrf_input(p.csrf))
+                    button.btn.btn-sm type="submit" title="Update sooth on every machine, then this hub" {
+                        (icon(Icon::AutoUpdate)) span { "Update everything" }
+                    }
+                }
+            }
             a.btn.btn-sm.btn-primary href="#add" { (icon(Icon::Plus)) span { "Add machine" } }
         }))
         div.page-meta.hub-key {
             span {
-                "This hub: " strong { (p.hub_name) } " · key "
+                "This hub: " strong { (p.hub_name) } " · sooth " (HUB_VERSION) " · key "
                 code.fingerprint { (p.hub_fingerprint) }
             }
+            (policy_form(LOCAL_PLACE, "this hub", &p.hub_policy, p.csrf))
             @if !p.rows.is_empty() {
                 form.inline-form method="post" action="/machines/rotate-hub"
                     onsubmit="return confirm('Give this hub a new key? Each machine is told the new key; one that is offline is told when it next answers.')" {
@@ -158,6 +272,13 @@ fn machine_row(row: &Row, csrf: &str) -> Markup {
                         " " span.muted { "sooth " (facts.sooth_version) " · " (millis) " ms" }
                         @if older_than_hub(&facts.sooth_version) {
                             div.field-hint { "Older than this hub's sooth (" (HUB_VERSION) ")." }
+                        }
+                        @if let Some(policy) = &facts.update {
+                            @if e.permission == Permission::Full {
+                                div.machine-sub { (policy_form(&e.id, &e.name, policy, csrf)) }
+                            } @else {
+                                (policy_text(policy))
+                            }
                         }
                     }
                     Reach::Offline { reason } => {
@@ -398,6 +519,10 @@ mod tests {
             error: None,
             ssh_key: Some("ssh-ed25519 AAAATEST sooth-hub@hub01".into()),
             health: Health::default(),
+            hub_policy: UpdatePolicy {
+                mode: UpdateMode::Off,
+                available: None,
+            },
         })
         .into_string();
         assert!(html.contains("ssh-ed25519 AAAATEST"));
@@ -438,6 +563,10 @@ mod tests {
             error: None,
             ssh_key: None,
             health: Health::default(),
+            hub_policy: UpdatePolicy {
+                mode: UpdateMode::Off,
+                available: None,
+            },
         })
         .into_string();
         assert!(html.contains(r#"action="/machines/rotate""#));
@@ -458,6 +587,10 @@ mod tests {
         full.permission = Permission::Full;
         let mut facts = crate::machine::fake::FakeMachine::default().facts();
         facts.sooth_version = "0.1.0".into();
+        facts.update = Some(UpdatePolicy {
+            mode: UpdateMode::Notify,
+            available: Some("9.9.9".into()),
+        });
         let rows = [Row {
             entry: full,
             reach: Reach::Online { facts, millis: 3 },
@@ -475,10 +608,22 @@ mod tests {
             error: None,
             ssh_key: None,
             health: Health::default(),
+            hub_policy: UpdatePolicy {
+                mode: UpdateMode::Off,
+                available: None,
+            },
         })
         .into_string();
         assert!(html.contains(r#"action="/machines/update""#));
         assert!(html.contains("Older than this hub"));
+        assert!(html.contains(r#"action="/machines/update-all""#));
+        assert!(html.contains(r#"id="policy-pi""#));
+        assert!(html.contains(r#"<option value="notify" selected>"#));
+        assert!(html.contains("9.9.9 available"));
+        assert!(
+            html.contains(r#"id="policy-local""#),
+            "the hub's own setting sits beside its version"
+        );
         assert!(older_than_hub("0.1.0"));
         assert!(!older_than_hub(HUB_VERSION));
         assert!(!older_than_hub("99.0.0"));
@@ -544,5 +689,50 @@ mod tests {
         assert!(html.contains(r#"name="fingerprint" value="ab12 cd34""#));
         assert!(html.contains(r#"name="code" value="AAAA-BBBB-CCCC""#));
         assert!(html.contains(r#"name="agent_port" value="8422""#));
+    }
+
+    #[test]
+    fn a_read_only_machine_shows_its_update_setting_without_a_choice() {
+        let mut facts = crate::machine::fake::FakeMachine::default().facts();
+        facts.update = Some(UpdatePolicy {
+            mode: UpdateMode::Auto,
+            available: None,
+        });
+        let row = Row {
+            entry: entry(),
+            reach: Reach::Online { facts, millis: 3 },
+            via: "HTTPS",
+            last_answered: None,
+            gap: None,
+        };
+        let html = machine_row(&row, "tok").into_string();
+        assert!(html.contains("Updates: Auto"));
+        assert!(!html.contains("update-policy"));
+    }
+
+    #[test]
+    fn the_update_report_says_what_each_machine_and_the_hub_did() {
+        let machines = vec![
+            (
+                "Pi".to_string(),
+                AgentUpdate::Updated {
+                    from: "2.0.0".into(),
+                    to: "2.1.0".into(),
+                },
+            ),
+            (
+                "Nas".to_string(),
+                AgentUpdate::Failed("couldn't reach GitHub".into()),
+            ),
+            (
+                "Box".to_string(),
+                AgentUpdate::Skipped("this hub may only look at it".into()),
+            ),
+        ];
+        let html = update_report(&machines, &HubUpdate::Held(vec!["Nas".into()])).into_string();
+        assert!(html.contains("installed sooth 2.1.0 (from 2.0.0)"));
+        assert!(html.contains("didn't update: couldn't reach GitHub"));
+        assert!(html.contains("left alone: this hub may only look at it."));
+        assert!(html.contains("because Nas didn't update"));
     }
 }

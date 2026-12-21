@@ -17,7 +17,9 @@ use tracing::{info, warn};
 
 use crate::events::{DashboardEvent, EventSender};
 
-use super::{SelfUpdateConfig, SelfUpdateError, UpdateMode, UpdateState, UpdateStatus};
+use super::{
+    SelfUpdateConfig, SelfUpdateError, UpdateMode, UpdatePolicy, UpdateState, UpdateStatus,
+};
 
 /// Shares `HealthCell`'s "`Clone`, `Arc`-backed" shape, just with more than
 /// one field to share -- every clone of `AppState` sees the same live poll
@@ -137,6 +139,22 @@ impl SelfUpdateManager {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// The mode and what the last check found (see [`UpdatePolicy`]).
+    pub fn policy(&self) -> UpdatePolicy {
+        UpdatePolicy::new(self.config_snapshot().mode, &self.snapshot().state)
+    }
+
+    /// Changes only the mode, keeping the rest of the settings, as a hub
+    /// does from its Machines page.
+    pub fn set_mode(&self, mode: UpdateMode) -> Result<UpdatePolicy, SelfUpdateError> {
+        let mut config = self.config_snapshot();
+        if config.mode != mode {
+            config.mode = mode;
+            self.configure(config)?;
+        }
+        Ok(self.policy())
     }
 
     pub fn config_snapshot(&self) -> SelfUpdateConfig {
@@ -651,5 +669,43 @@ mod tests {
             crate::config::Config::load(Some(config_dir.path().join("config.toml"))).unwrap();
         assert_eq!(reloaded.self_update.poll_interval_secs, 120);
         assert_eq!(reloaded.self_update.repo, "someone/sooth");
+    }
+
+    #[tokio::test]
+    async fn set_mode_keeps_the_other_settings() {
+        let (mgr, config_dir) = manager();
+        mgr.configure(SelfUpdateConfig {
+            mode: UpdateMode::Off,
+            poll_interval_secs: 120,
+            repo: "someone/sooth".into(),
+        })
+        .unwrap();
+        let policy = mgr.set_mode(UpdateMode::Notify).unwrap();
+        assert_eq!(policy.mode, UpdateMode::Notify);
+        assert_eq!(policy.available, None);
+        let reloaded =
+            crate::config::Config::load(Some(config_dir.path().join("config.toml"))).unwrap();
+        assert_eq!(reloaded.self_update.mode, UpdateMode::Notify);
+        assert_eq!(reloaded.self_update.poll_interval_secs, 120);
+        assert_eq!(reloaded.self_update.repo, "someone/sooth");
+        mgr.abort();
+    }
+
+    #[test]
+    fn a_policy_names_the_release_its_check_found() {
+        use super::super::UpdatePolicy;
+        let found = UpdateState::UpdateAvailable {
+            version: "2.1.0".into(),
+        };
+        assert_eq!(
+            UpdatePolicy::new(UpdateMode::Notify, &found)
+                .available
+                .as_deref(),
+            Some("2.1.0")
+        );
+        assert_eq!(
+            UpdatePolicy::new(UpdateMode::Auto, &UpdateState::UpToDate).available,
+            None
+        );
     }
 }

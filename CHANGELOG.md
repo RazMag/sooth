@@ -106,7 +106,12 @@ All notable changes to sooth are documented here. The format follows
   install the latest sooth release and restart into it, while its services
   keep running. A machine running an older sooth than the hub says so, and
   one on another agent API version can still be updated this way. Agents
-  also follow their own `[self_update]` mode.
+  also follow their own `[self_update]` mode, which each machine's row now
+  shows beside its version (Off, Notify or Auto, plus a newer release its
+  last check found) and which the hub can change from there with full
+  access; the hub's own setting sits beside its version too. *Update
+  everything* updates every machine the hub may change, then the hub
+  itself last, and keeps the hub on its version if any machine failed.
 - **Live updates from other machines (v2 work in progress).** Agents now
   stream their changes to the hub, so Services, the Overview, Ports and
   another machine's unit page redraw within a second when a unit there

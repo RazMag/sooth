@@ -237,6 +237,21 @@ impl RemoteMachine {
             .await
     }
 
+    /// Changes the agent's self-update mode.
+    pub async fn set_update_mode(
+        &self,
+        mode: crate::selfupdate::UpdateMode,
+    ) -> Result<crate::selfupdate::UpdatePolicy, AppError> {
+        self.agent
+            .call(
+                Method::PUT,
+                self.agent.url(&["update"]),
+                Some(&crate::machine::api::UpdateModeChoice { mode }),
+                "update",
+            )
+            .await
+    }
+
     /// Tells the agent to switch to the key `fingerprint`.
     pub async fn commit_key(&self, fingerprint: Fingerprint) -> Result<(), AppError> {
         self.agent
@@ -525,6 +540,8 @@ pub mod tests {
         pub events: crate::events::EventSender,
         /// How many times a hub asked it to update.
         pub updates: Arc<std::sync::atomic::AtomicUsize>,
+        /// Its self-update mode, as a hub set it.
+        pub update_mode: Arc<std::sync::Mutex<crate::selfupdate::UpdateMode>>,
         _shutdown: tokio::sync::watch::Sender<bool>,
         _dir: tempfile::TempDir,
     }
@@ -541,6 +558,7 @@ pub mod tests {
         let (events, _) = tokio::sync::broadcast::channel(16);
         let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
         let updates = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let update_mode = Arc::new(std::sync::Mutex::new(crate::selfupdate::UpdateMode::Off));
         let app = router(ApiState {
             machine: Machine::Fake(fake),
             hubs: hubs.clone(),
@@ -550,6 +568,7 @@ pub mod tests {
             updater: crate::machine::api::Updater::Fake {
                 to: to.map(str::to_string),
                 asked: updates.clone(),
+                mode: update_mode.clone(),
             },
         });
         let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -569,6 +588,7 @@ pub mod tests {
             hubs,
             events,
             updates,
+            update_mode,
             _shutdown: shutdown,
             _dir: dir,
         }
