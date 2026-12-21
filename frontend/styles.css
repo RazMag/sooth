@@ -2278,6 +2278,13 @@
   .conn-line { display: flex; align-items: center; gap: 0.45rem; color: var(--color-muted); padding: 0.3rem 0; text-decoration: none; }
   .conn-line:hover { color: var(--color-ink); text-decoration: none; }
   .hub-key { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
+  .update-policy { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+  .update-policy select { width: auto; }
+  .machine-sub .update-policy { margin-top: 0.25rem; }
+  .chip-available { background: color-mix(in srgb, var(--color-accent) 15%, transparent); color: var(--color-accent); }
+  .update-report p { margin: 0; }
+  .update-report ul { margin: 0.25rem 0 0; padding-left: 1.1rem; }
+  .login-card .update-report { text-align: left; font-size: 0.9rem; }
   .ports-machine-title { display: flex; align-items: center; gap: 0.5rem; margin: 1.5rem 0 0.6rem; font-size: 1rem; }
   .ports-machine + .ports-machine { margin-top: 0.5rem; }
   .machine-card .machine-dot { vertical-align: middle; }

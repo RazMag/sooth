@@ -59,6 +59,7 @@ use crate::link::rotate::{AgentKey, CommitRefused};
 use crate::link::trust::{HubStore, Permission, TrustedHub};
 use crate::link::{API_VERSION, Fingerprint};
 use crate::quadlet::{QuadletError, UnitKind};
+use crate::selfupdate::{UpdateMode, UpdatePolicy};
 
 /// The version prefix every route lives under.
 pub const PREFIX: &str = "/api/v1";
@@ -77,31 +78,66 @@ pub struct ApiState {
     pub updater: Updater,
 }
 
-/// How this agent updates sooth when a hub asks (`POST /update`).
+/// How this agent updates sooth when a hub asks (`POST /update`), and the
+/// self-update setting a hub reads (`GET /info`) and changes (`PUT /update`).
 #[derive(Clone)]
 pub enum Updater {
-    /// The latest GitHub release of `repo` (the agent's `[self_update]`
-    /// repo) over the running binary, then `restart` to re-execute into it.
+    /// The latest GitHub release of the agent's `[self_update]` repo over
+    /// the running binary, then `restart` to re-execute into it. `manager`
+    /// is the agent's own self-update loop, whose mode a hub may change.
     /// `busy` keeps two hubs from downloading at once.
     Releases {
-        repo: String,
+        manager: crate::selfupdate::SelfUpdateManager,
         restart: Arc<tokio::sync::Notify>,
         busy: Arc<tokio::sync::Mutex<()>>,
     },
-    /// Tests: answers `to` without touching anything, counting the calls.
+    /// Tests: answers `to` without touching anything, counting the calls,
+    /// and keeps `mode` in memory.
     #[cfg(test)]
     Fake {
         to: Option<String>,
         asked: Arc<std::sync::atomic::AtomicUsize>,
+        mode: Arc<std::sync::Mutex<UpdateMode>>,
     },
 }
 
 impl Updater {
-    pub fn releases(repo: String, restart: Arc<tokio::sync::Notify>) -> Self {
+    pub fn releases(
+        manager: crate::selfupdate::SelfUpdateManager,
+        restart: Arc<tokio::sync::Notify>,
+    ) -> Self {
         Self::Releases {
-            repo,
+            manager,
             restart,
             busy: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    pub fn policy(&self) -> UpdatePolicy {
+        match self {
+            Self::Releases { manager, .. } => manager.policy(),
+            #[cfg(test)]
+            Self::Fake { mode, .. } => UpdatePolicy {
+                mode: *mode.lock().unwrap(),
+                available: None,
+            },
+        }
+    }
+
+    fn set_mode(&self, to: UpdateMode) -> Result<UpdatePolicy, ApiError> {
+        match self {
+            Self::Releases { manager, .. } => manager.set_mode(to).map_err(|e| {
+                tracing::warn!(error = %e, "couldn't change the self-update mode");
+                ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("couldn't save the update setting: {e}"),
+                )
+            }),
+            #[cfg(test)]
+            Self::Fake { mode, .. } => {
+                *mode.lock().unwrap() = to;
+                Ok(self.policy())
+            }
         }
     }
 }
@@ -139,7 +175,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/registries/permanent", post(registry_make_permanent))
         .route("/units/{file}/status", get(status))
         .route("/units/{file}/logs", get(logs))
-        .route("/update", post(update))
+        .route("/update", post(update).put(set_update_mode))
         .route("/key", post(next_key))
         .route("/key/commit", post(commit_key));
     for action in actions {
@@ -318,7 +354,9 @@ async fn announce_hub_key(
 }
 
 async fn info(State(s): State<ApiState>) -> Result<impl IntoResponse, ApiError> {
-    Ok(Json(s.machine.facts().await?))
+    let mut facts = s.machine.facts().await?;
+    facts.update = Some(s.updater.policy());
+    Ok(Json(facts))
 }
 
 /// This machine's changes as they happen. A hub that falls behind skips
@@ -690,10 +728,11 @@ async fn update(
     let from = env!("CARGO_PKG_VERSION").to_string();
     let to = match &s.updater {
         Updater::Releases {
-            repo,
+            manager,
             restart,
             busy,
         } => {
+            let repo = manager.config_snapshot().repo;
             let Ok(_held) = busy.try_lock() else {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
@@ -701,7 +740,7 @@ async fn update(
                 ));
             };
             tracing::info!(hub = %hub.name, %repo, "a hub asked for a sooth update");
-            let to = crate::selfupdate::update_once(repo, None, None).await?;
+            let to = crate::selfupdate::update_once(&repo, None, None).await?;
             if let Some(version) = &to {
                 tracing::info!(%version, "sooth updated for a hub; restarting");
                 let restart = restart.clone();
@@ -713,12 +752,29 @@ async fn update(
             to
         }
         #[cfg(test)]
-        Updater::Fake { to, asked } => {
+        Updater::Fake { to, asked, .. } => {
             asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             to.clone()
         }
     };
     Ok(Json(UpdateDone { from, to }))
+}
+
+/// The update setting a hub chooses for this machine (`PUT /update`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct UpdateModeChoice {
+    pub mode: UpdateMode,
+}
+
+async fn set_update_mode(
+    State(s): State<ApiState>,
+    Extension(hub): Extension<TrustedHub>,
+    Json(choice): Json<UpdateModeChoice>,
+) -> Result<Json<UpdatePolicy>, ApiError> {
+    require_full(&hub)?;
+    let policy = s.updater.set_mode(choice.mode)?;
+    tracing::info!(hub = %hub.name, mode = choice.mode.as_str(), "a hub changed this machine's update setting");
+    Ok(Json(policy))
 }
 
 /// The key this agent would switch to.

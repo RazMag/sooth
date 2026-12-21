@@ -568,6 +568,28 @@ fn status_pill(ok: bool, label: &str, title: &str) -> Markup {
 /// down, so no sidebar/SSE shell) that polls `/healthz` and returns to the
 /// dashboard once the fresh process answers.
 pub fn restarting_page() -> Markup {
+    restarting_page_with(
+        "/",
+        html! {
+            p.field-hint {
+                "Sooth is restarting to apply your saved settings. This page "
+                "returns to the dashboard automatically once it's back."
+            }
+        },
+    )
+}
+
+/// A "Restarting…" page saying `message`, which goes to `back_to` once
+/// `/healthz` answers again.
+pub fn restarting_page_with(back_to: &str, message: Markup) -> Markup {
+    let script = format!(
+        "(function(){{function ping(){{\
+         fetch('/healthz',{{cache:'no-store'}}).then(function(r){{\
+         if(r.ok){{location.href={back};}}else{{setTimeout(ping,1000);}}\
+         }}).catch(function(){{setTimeout(ping,1000);}});}}\
+         setTimeout(ping,2500);}})()",
+        back = serde_json::to_string(back_to).unwrap_or_else(|_| "'/'".into()),
+    );
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -577,25 +599,14 @@ pub fn restarting_page() -> Markup {
                 title { "Restarting · Sooth" }
                 link rel="icon" type="image/svg+xml" href=(super::favicon_href());
                 link rel="stylesheet" href="/static/style.css";
-                noscript { meta http-equiv="refresh" content="6;url=/"; }
+                noscript { meta http-equiv="refresh" content={"6;url=" (back_to)}; }
             }
             body.login-body {
                 main.login-card {
                     h1 { "Restarting…" }
-                    p.field-hint {
-                        "Sooth is restarting to apply your saved settings. This page "
-                        "returns to the dashboard automatically once it's back."
-                    }
+                    (message)
                 }
-                script {
-                    (maud::PreEscaped(
-                        "(function(){function ping(){\
-                         fetch('/healthz',{cache:'no-store'}).then(function(r){\
-                         if(r.ok){location.href='/';}else{setTimeout(ping,1000);}\
-                         }).catch(function(){setTimeout(ping,1000);});}\
-                         setTimeout(ping,2500);})()"
-                    ))
-                }
+                script { (maud::PreEscaped(script)) }
             }
         }
     }

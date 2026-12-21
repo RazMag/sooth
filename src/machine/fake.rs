@@ -55,6 +55,7 @@ impl FakeMachine {
             quadlet_dir: "/fake".into(),
             health: Health::default(),
             api_version: crate::link::API_VERSION,
+            update: None,
         }
     }
 

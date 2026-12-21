@@ -406,6 +406,21 @@ comes back on the new version. A machine older than the hub says so under
 its version, and one whose agent API no longer matches the hub's can still
 be updated this way. An agent's own `[self_update]` mode (`notify` or
 `auto`) works as on a hub, with no dashboard of its own to click through.
+Each machine's row shows that mode beside its version as *Updates:
+Off / Notify / Auto*, with the newer release its last check found, and the
+hub's own setting sits beside the hub's version at the top. With Full
+access you change it right there; the agent saves it in its
+`[self_update]` and applies it at once. Agents too old to report it show
+nothing there.
+
+**Update everything** (at the top of the Machines page) updates every
+machine the hub has Full access to and that answers, all at once, and
+then the hub itself. The hub goes last because a hub newer than an agent
+may no longer manage it, so if any machine fails to update the hub stays
+on its version and the report says which machine held it back. Machines
+the hub may only look at, or that aren't answering, are left alone and
+listed with the reason. When the hub installs a new version it restarts
+into it, and you sign in again once it's back.
 
 **Rotating a machine's key.** The key button on a machine's row (with Full
 access) has its agent make a new key and switch to it, without a restart.

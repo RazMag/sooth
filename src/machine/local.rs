@@ -47,6 +47,7 @@ impl LocalMachine {
             quadlet_dir: self.quadlet_dir.display().to_string(),
             health: self.health.get(),
             api_version: crate::link::API_VERSION,
+            update: None,
         }
     }
 

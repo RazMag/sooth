@@ -232,7 +232,7 @@ async fn run_agent() -> anyhow::Result<()> {
         key: key.clone(),
         events: events_tx,
         shutdown: shutdown_rx,
-        updater: machine::api::Updater::releases(config.self_update.repo.clone(), restart.clone()),
+        updater: machine::api::Updater::releases(self_update.clone(), restart.clone()),
     });
 
     let addr = config.agent_bind_addr;

@@ -174,6 +174,29 @@ pub enum UpdateState {
     Error(String),
 }
 
+/// A machine's self-update setting and what its last check found, as an
+/// agent reports it to its hubs (`Facts::update`) and the Machines page
+/// shows it beside the machine's version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePolicy {
+    pub mode: UpdateMode,
+    /// A newer release its last check found, not yet running there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available: Option<String>,
+}
+
+impl UpdatePolicy {
+    pub fn new(mode: UpdateMode, state: &UpdateState) -> Self {
+        let available = match state {
+            UpdateState::UpdateAvailable { version } | UpdateState::ReadyToRestart { version } => {
+                Some(version.clone())
+            }
+            _ => None,
+        };
+        Self { mode, available }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct UpdateStatus {
     pub checked_at: Option<SystemTime>,

@@ -13,10 +13,13 @@ use tower_sessions::Session;
 
 use crate::config::AppState;
 use crate::error::{AppError, PageError};
+use crate::fleet::AgentUpdate;
 use crate::link::Fingerprint;
+use crate::selfupdate::UpdateMode;
+use crate::web::templates::generic::LOCAL_PLACE;
 use crate::web::templates::machines::{
-    ConfirmPage, MachinesPage, NavMachine, Row, confirm_page, connection_status, machines_page,
-    nav_machines,
+    ConfirmPage, HubUpdate, MachinesPage, NavMachine, Row, confirm_page, connection_status,
+    machines_page, nav_machines, update_report,
 };
 use crate::web::templates::overview::MachineInfo;
 
@@ -48,6 +51,14 @@ enum Flash {
         name: String,
         from: String,
         to: Option<String>,
+    },
+    UpdatedAll {
+        machines: Vec<(String, AgentUpdate)>,
+        hub: HubUpdate,
+    },
+    Policy {
+        name: String,
+        mode: UpdateMode,
     },
 }
 
@@ -144,6 +155,10 @@ async fn render_list(
                     None => { strong { (name) } " already runs the latest sooth (" (from) ")." }
                 }
             },
+            Flash::UpdatedAll { machines, hub } => update_report(&machines, &hub),
+            Flash::Policy { name, mode } => html! {
+                strong { (name) } " now " (crate::web::templates::machines::policy_phrase(mode)) "."
+            },
             Flash::HubRotated {
                 fingerprint,
                 waiting,
@@ -172,6 +187,7 @@ async fn render_list(
             error,
             ssh_key: state.fleet.ssh_setup().map(|s| s.key.public).ok(),
             health: state.health.get(),
+            hub_policy: state.self_update.policy(),
         }),
     )
         .into_response()
@@ -476,6 +492,144 @@ pub async fn update(
 }
 
 #[derive(Deserialize)]
+pub struct PolicyForm {
+    csrf_token: String,
+    /// A machine's id, or `local` for this hub.
+    id: String,
+    mode: String,
+}
+
+/// Sets how a machine (or this hub) updates sooth: Off, Notify or Auto.
+pub async fn update_policy(
+    State(state): State<AppState>,
+    session: Session,
+    Form(form): Form<PolicyForm>,
+) -> Result<Response, PageError> {
+    check_csrf(&session, &form.csrf_token).await?;
+    let Some(mode) = UpdateMode::parse(&form.mode) else {
+        return Ok(render_list(
+            &state,
+            &session,
+            "",
+            Some("Pick Off, Notify or Auto."),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await);
+    };
+    let (name, result) = if form.id == LOCAL_PLACE {
+        let name = format!("{} (this hub)", MachineInfo::detect().hostname);
+        let result = state
+            .self_update
+            .set_mode(mode)
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+        (name, result)
+    } else {
+        let name = state
+            .fleet
+            .get(&form.id)
+            .map(|m| m.entry.name)
+            .ok_or_else(|| AppError::NotFound(form.id.clone()))?;
+        let result = state
+            .fleet
+            .set_update_mode(&form.id, mode)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.user_message());
+        (name, result)
+    };
+    match result {
+        Ok(()) => {
+            stash(&session, Flash::Policy { name, mode }).await;
+            Ok(Redirect::to("/machines").into_response())
+        }
+        Err(e) => {
+            let message = format!("Couldn't change how {name} updates: {e}");
+            Ok(render_list(
+                &state,
+                &session,
+                "",
+                Some(&message),
+                StatusCode::BAD_GATEWAY,
+            )
+            .await)
+        }
+    }
+}
+
+/// Only one Update everything at a time.
+static UPDATING_ALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// How long after answering the hub restarts into its new sooth, so the
+/// page reaches the browser first.
+const HUB_RESTART_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The machines that failed to update: while any did, the hub stays on its
+/// version, since a hub newer than an agent may no longer manage it.
+fn holding_back(machines: &[(String, AgentUpdate)]) -> Vec<String> {
+    machines
+        .iter()
+        .filter(|(_, u)| matches!(u, AgentUpdate::Failed(_)))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// Update everything: every machine this hub may change updates sooth
+/// first (`Fleet::update_all`), then this hub, unless one of them failed.
+/// When the hub installs a new version it answers with a restarting page
+/// carrying the report, since restarting ends every sign-in.
+pub async fn update_all(
+    State(state): State<AppState>,
+    session: Session,
+    Form(form): Form<RotateHubForm>,
+) -> Result<Response, PageError> {
+    check_csrf(&session, &form.csrf_token).await?;
+    let Ok(_held) = UPDATING_ALL.try_lock() else {
+        return Ok(render_list(
+            &state,
+            &session,
+            "",
+            Some("Update everything is already running."),
+            StatusCode::CONFLICT,
+        )
+        .await);
+    };
+    let machines: Vec<(String, AgentUpdate)> = state
+        .fleet
+        .update_all()
+        .await
+        .into_iter()
+        .map(|(entry, outcome)| (entry.name, outcome))
+        .collect();
+    let held = holding_back(&machines);
+    let hub = if !held.is_empty() {
+        HubUpdate::Held(held)
+    } else {
+        let repo = state.self_update.config_snapshot().repo;
+        match crate::selfupdate::update_once(&repo, None, None).await {
+            Ok(Some(to)) => HubUpdate::Restarting { to },
+            Ok(None) => HubUpdate::Current,
+            Err(e) => HubUpdate::Failed(e.to_string()),
+        }
+    };
+    tracing::info!(machines = machines.len(), hub = ?hub, "update everything finished");
+    if matches!(hub, HubUpdate::Restarting { .. }) {
+        let restart = state.restart.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(HUB_RESTART_AFTER).await;
+            restart.notify_one();
+        });
+        return Ok(crate::web::templates::settings::restarting_page_with(
+            "/machines",
+            update_report(&machines, &hub),
+        )
+        .into_response());
+    }
+    stash(&session, Flash::UpdatedAll { machines, hub }).await;
+    Ok(Redirect::to("/machines").into_response())
+}
+
+#[derive(Deserialize)]
 pub struct RotateHubForm {
     csrf_token: String,
 }
@@ -504,5 +658,24 @@ pub async fn rotate_hub(
             let message = format!("Couldn't change this hub's key: {}", e.user_message());
             Ok(render_list(&state, &session, "", Some(&message), e.status()).await)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_machine_that_failed_to_update_holds_the_hub_back() {
+        let ok = (
+            "Pi".to_string(),
+            AgentUpdate::Current {
+                version: "2.0.0".into(),
+            },
+        );
+        let off = ("Box".to_string(), AgentUpdate::Skipped("offline".into()));
+        assert!(holding_back(&[ok.clone(), off.clone()]).is_empty());
+        let bad = ("Nas".to_string(), AgentUpdate::Failed("503".into()));
+        assert_eq!(holding_back(&[ok, bad, off]), vec!["Nas".to_string()]);
     }
 }
