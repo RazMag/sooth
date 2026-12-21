@@ -259,13 +259,28 @@ section; only the timer is enabled. The interval can be changed per folder.
    no longer knows how to clean up their containers.
 6. **Update** the files.
 7. **Reload** systemd, always, if any quadlet or drop-in changed. Confirm that
-   the changed units loaded; if not, put the old version back and reload.
+   the changed units loaded; if not, put the old version back, reload, and start
+   the units stopped in step 5 again.
 8. **Restart** changed units that are running or failed, pods first. **Start** new
    ones that start at boot or belong to a running pod.
 
 Units stopped on purpose stay stopped. Volumes and networks are left alone. Any
 failure in these steps makes the sync service fail, so the sync card and alerts
-show it, and the timer tries again.
+show it.
+
+**A bad commit is tried once, not every 5 minutes.** The sync records its last
+failure (commit, step, reason) next to the checkout in `~/.local/state/sooth-sync`:
+
+| Failure | Next timer runs |
+|---|---|
+| Commit rejected in step 3, or undone in step 7 | Fetch only, and skip that commit until a new one arrives or someone presses "Sync now" |
+| Temporary: network, registry, a failed pull | Try again; nothing has been touched yet |
+| A unit fails to start in step 8 | Nothing to do: the files are in place and the unit itself shows as failed. Not undone, not restarted again |
+
+Alerts fire once per failure, not once per run: a repeat of the recorded failure
+logs a line and exits successfully. The sync card reads the record, so it keeps
+showing the problem until a sync succeeds. Deleting the record is safe and costs
+one more attempt.
 
 Steps 5 to 8 port v1's tested logic, with these gaps closed:
 
@@ -492,7 +507,8 @@ across two machines.
 
 **Done when** an edit in sooth reaches two machines through git, a push from
 elsewhere arrives with sooth stopped, and a broken quadlet pushed from elsewhere
-leaves the running containers alone and marks the sync as failed.
+leaves the running containers alone, alerts once and isn't tried again until the
+next commit.
 
 ### Phase 6: upgrade guide
 
