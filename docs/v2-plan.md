@@ -183,8 +183,8 @@ and a CSRF header.
 
 ### 5.1 Unit page and edit lock
 
-Tabs: **Quadlet**, **Drop-ins**, **Generated service**, **Logs**, and **History**
-for git folders.
+Tabs: **Quadlet**, **Env file**, **Logs**, **Drop-ins**, **Generated**, and
+**History** for git folders.
 
 - The file opens read-only, always. **Edit** unlocks this file only. In a git
   folder the button says **Edit and commit**.
@@ -349,23 +349,19 @@ run commands as the user, so the guide says to protect the branch it follows.
 
 ### 5.4 Interface
 
-Four entries in the sidebar: **Apps**, **Updates**, **Machines**, **Settings**.
+The design, style and build order are in [v2-frontend.md](v2-frontend.md), which is
+still subject to change. In short:
 
-- **Apps:** one list for all machines. Group by folder, pod or machine; a folder
-  is an app. Filter by text, machine, kind, failed, update available or changed.
-  Filters live in the URL.
-- **Rows** are one line: status, name, machine, short image and tag, ports, CPU,
-  memory, badges. Full values on hover.
-- **Selection** gives start, stop, restart and update for many units, with a
-  result for each.
-- **Side panel** opens a unit without losing the list; it can be opened as a page.
-- **Volumes, networks, images and ports** are filters on this list, including
-  port conflicts per machine.
-- **Machines:** one page each for connection, versions, secrets, registries,
-  environment, syncs and timers.
-- **Ctrl+K** jumps to any unit, machine or action. Arrow keys move through lists.
-- Works on a phone, in light and dark, by keyboard and with a screen reader.
-  Status is never shown by colour alone.
+- **Six sections** in a top bar: Overview, Apps, Resources, Updates, Machines,
+  Settings.
+- **Apps:** one list for all machines, grouped by folder, pod or machine; a folder is
+  an app. A side panel opens a unit without losing the list.
+- **Resources:** volumes, networks, images, ports, secrets, variables and registries
+  for all machines, each with what uses it.
+- **Machines:** connection, versions, health, git syncs, timers and defaults.
+- **Ctrl+K** jumps to any unit, resource, machine or action.
+- Works on a phone, in light and dark, by keyboard and with a screen reader. Status
+  is never shown by colour alone.
 
 CPU and memory come from systemd's own accounting. Fetch them only for visible
 rows, and only while the page is open.
@@ -412,7 +408,8 @@ rows, and only while the page is open.
   something outside Svelte, never to copy one state into another.
 - API client, event stream and editor setup are plain TypeScript, with no Svelte
   imports.
-- Components from Bits UI, styled with Tailwind using v1's colour tokens.
+- Components from Bits UI, styled with Tailwind using the tokens in
+  [v2-frontend.md](v2-frontend.md).
 - Plain Vite, not SvelteKit: the server is Rust, and there is nothing to
   pre-render.
 
@@ -570,8 +567,8 @@ pod, host ports and a git sync, using only the guide.
 | `web/*`, `frontend/*` | Replace |
 
 Leaves the interface: drag-and-drop filing (use Move or a bulk move), the pod
-picker page (use pod and container templates in **New**), and the separate
-Volumes, Networks, Images and Ports pages (use filters).
+picker page (use **New**), and the separate Volumes, Networks, Images, Ports,
+Secrets, Environment and Registries pages (now one Resources section).
 
 ## 10. Risks
 

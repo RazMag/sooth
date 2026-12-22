@@ -1,0 +1,439 @@
+# sooth v2 frontend plan
+
+> **Subject to change.** This records where the design stands after the mockups,
+> so building can start from something concrete. Expect screens, wording and
+> values to move once they are used with real machines. Section 10 lists what is
+> still open. When something changes, change this file in the same commit.
+
+Companion to [v2-plan.md](v2-plan.md), which covers the architecture, the write
+path, git and updates. If the two disagree about the interface, this file wins;
+about anything else, that one does.
+
+The mockups are a canvas called "Sooth v2 interface", page "Style 1, dark green",
+private to the maintainer. They use sample data, and this file is meant to be
+enough without them.
+
+## 1. How firm each part is
+
+| Part | State |
+|---|---|
+| White top bar, list with a side panel, quadlet locked until **Edit** | Chosen |
+| Dark green accent | Latest direction; blue (`#2558d4`) was the alternative |
+| Six sections, with Resources for volumes, secrets and the rest | Proposed, drawn |
+| Colours, sizes and spacing in section 2 | Taken from the mockups; adjust freely |
+| Overview opens first | Assumed |
+| Component and file structure | Proposed, untested |
+
+## 2. Style
+
+### 2.1 Direction
+
+A management tool for servers: calm and roomy, but clear and high contrast, with
+technical details where they help. Two earlier rounds mark the limits. One was too
+soft: tinted cards, large radii, little contrast. One was far too technical: dense,
+monospace everywhere.
+
+1. **White surfaces, thin lines.** Structure comes from borders and spacing, not
+   tinted cards or shadows. Only things that float have a shadow.
+2. **One accent.** Green marks what is selected, what is the main action, and
+   where you are. Nothing decorative.
+3. **Colour for problems.** Red means failed, amber means needs attention. A page
+   with no problems has neither.
+4. **Bold for names, grey for details.** A row can be scanned by its first column.
+5. **Monospace only for text from a file or a machine:** quadlets, logs, file
+   names, error messages. Not for tags, ports or numbers in tables.
+6. **Plain words.** "Starts at boot", not "WantedBy=default.target". The quadlet
+   tab has the exact version.
+
+### 2.2 Colour
+
+Every colour is a token. Components never contain a hex value.
+
+| Token | Light | Dark | Used for |
+|---|---|---|---|
+| `ground` | `#ffffff` | `#13161b` | Page |
+| `surface` | `#ffffff` | `#1a1e24` | Top bar, panels, tables, buttons, fields |
+| `raised` | `#f4f5f7` | `#232830` | Table headers, folder rows, section headings, segmented controls |
+| `ink` | `#181b21` | `#eef0f3` | Text |
+| `muted` | `#565c68` | `#a5adb9` | Labels, secondary text, line numbers |
+| `line` | `#e6e8ec` | `#2a3038` | Lines between rows |
+| `line-strong` | `#cfd3da` | `#434b57` | Borders of boxes, buttons and fields |
+| `accent` | `#14532d` | `#86cfa3` | Links, current tab, logo, bars, focus ring, `[Section]` names |
+| `accent-fill` | `#14532d` | `#1f6b43` | Main buttons, switches |
+| `on-accent` | `#ffffff` | `#ffffff` | Text on `accent-fill` |
+| `accent-soft` | `#e1eee6` | `#1c3a2a` | Selected row, count badges, "18 available" |
+| `ok` | `#1d8a55` | `#45c986` | Running dot |
+| `bad` | `#b3261e` | `#ff9a93` | Failed, delete |
+| `bad-soft` | `#fcebea` | `#3b2022` | Failed row and notice |
+| `warn` | `#7a5200` | `#f0c674` | Needs attention |
+| `warn-soft` | `#fdf2d8` | `#3a2f16` | Attention row and notice |
+| `added` | `#dcf3e4` | `#173b29` | Added lines in a diff |
+| `added-ink` | `#0f5c36` | `#8fe6b6` | Text of added lines |
+
+- **The accent needs two tokens.** In dark mode text and lines need a pale green,
+  but white text on it is unreadable, so buttons use a deeper one.
+- **Accent and "Running" are both green.** Status therefore always has a dot *and*
+  a word, `ok` is brighter than the accent, and the accent is never used for status.
+- Removed diff lines use `bad-soft` and `bad`.
+- Themes: System, Light, Dark. System is the default.
+
+Measured contrast:
+
+| Pair | Light | Dark |
+|---|---|---|
+| `ink` on `surface` | 17.2 | 14.7 |
+| `muted` on `surface` | 6.7 | 7.4 |
+| `muted` on `accent-soft` (selected row) | 5.6 | 5.5 |
+| `accent` on `surface` | 9.1 | 9.1 |
+| `on-accent` on `accent-fill` | 9.1 | 6.5 |
+| `bad` on `bad-soft` | 5.7 | 7.3 |
+| `warn` on `warn-soft` | 6.2 | 8.2 |
+| `ok` on `surface` | 4.4 | 7.9 |
+| `line-strong` on `surface` | 1.5 | 1.9 |
+
+Text needs 4.5. `ok` in light mode falls just short, so it is for dots only and the
+word beside it uses `ink`. `line-strong` is below the 3 that WCAG asks for the edge
+of an input field; see section 10.
+
+### 2.3 Type
+
+Geist for the interface, Geist Mono for code, both under the OFL licence. They are
+served by sooth itself, from `@fontsource-variable/geist` and
+`@fontsource-variable/geist-mono` (29 KB and 23 KB for the Latin files). The mockups
+load them from Google; the app must not contact any outside host.
+
+| Use | Size | Weight |
+|---|---|---|
+| Overview headline | 30 px | 700 |
+| Page title | 26 px, spacing -0.015em | 700 |
+| Side panel title | 24 px, spacing -0.015em | 700 |
+| Dialog title | 21 px | 700 |
+| Box and section heading | 18 px | 700 |
+| Folder name in a list | 16 px | 700 |
+| Body, table cells, buttons | 15 px, line height 1.45 | 400, 500 or 600 |
+| Table headers, labels, help text | 14 px | 500 |
+| Badges, keyboard hints | 13 px | 600 or 700 |
+| Code and logs | 14 px, line height 24 px | 400 |
+
+Nothing is smaller than 13 px, except the phone tab labels at 12 px. Numbers in
+columns are right-aligned with `tabular-nums`.
+
+### 2.4 Size and space
+
+| Thing | Value |
+|---|---|
+| Top bar | 56 px high, 3 px accent line under the current section |
+| Page width | up to 1312 px; Settings up to 880 px; Apps, Resources and Machines use the full width |
+| Page padding | 24 px at the sides, 20 px in side panels |
+| Table row | 45 px, one line |
+| Buttons and fields | 38 px; 44 px on phones |
+| Radius | 8 px; 12 px for dialogs; 5 to 6 px for controls inside another box |
+| Gap between boxes | 16 to 20 px |
+| Shadow | Menus `0 10px 30px`, dialogs `0 18px 50px`; nothing else |
+| Icons | Lucide, 14 to 20 px, stroke 2 |
+
+### 2.5 Building blocks
+
+| Block | Rules |
+|---|---|
+| **Button** | Main (filled), normal (border), quiet (no border), danger (red text, normal border). At most one main button per view |
+| **Status** | Dot and word. Failed is also bold and red |
+| **Badge** | Count, "18 available" (`accent-soft`), "1 missing" (`warn-soft`) |
+| **Notice** | Tinted box with what happened, the reason, and the button that helps. Red or amber |
+| **Table** | Bordered box, `raised` header, 45 px rows, selected row in `accent-soft`. Long names are cut with "…" and shown in full on hover and in the panel |
+| **Folder row** | `raised`, with the name, where it runs, and a ⋯ menu |
+| **Facts** | Label above value, in a wrapping row, at the top of a panel |
+| **Segmented control** | For 2 to 4 short choices, such as All, nas, vps |
+| **Tabs** | Accent line under the current one |
+| **Side panel** | Same white surface, one line on its left, title and actions at the top, expand and close at the right |
+| **Dialog** | Up to 640 px. For confirming and short forms only |
+| **Menu** | 240 px, danger last |
+| **Code box** | File name, "Read-only" with a lock, **Edit**. While editing: accent border, "Editing" on a tinted header, Cancel and **Review changes** |
+| **Toast** | Tinted `accent-soft` line that confirms something that worked. Failures stay on the page as a notice |
+
+### 2.6 Wording
+
+- Sentence case. Buttons say what they do: "Sign out", not "OK".
+- An error says what happened, then what to do.
+- Podman and systemd names stay as they are: quadlet, pod, volume, secret.
+- v1's "Environment" is **Variables**, "group" is **folder**, "journal" is **logs**.
+- Times are relative up to a week ("14 min ago"), then dates ("9 Dec"), with the
+  full time on hover.
+- Say "Unknown" rather than guess.
+
+## 3. Structure
+
+Six sections in the top bar. On the right: each machine's connection state, and
+**Jump to** (Ctrl+K).
+
+| Section | Shows |
+|---|---|
+| **Overview** | Problems first, then each machine's containers by memory, updates, and recent activity |
+| **Apps** | Every container on every machine, by folder, pod or machine, with the side panel |
+| **Resources** | Volumes, Networks, Images, Ports, Secrets, Variables, Registries |
+| **Updates** | Major versions to decide on, automatic updates per machine, what each container follows |
+| **Machines** | Per machine: Overview, Git syncs, Timers, Defaults |
+| **Settings** | Theme, password, alerts, version checks, git, sooth's own version, server |
+
+### 3.1 Addresses
+
+Everything you can look at has an address, so reload, back and bookmarks work.
+
+```text
+/                                             Overview
+/apps?by=folder&machine=nas&q=jelly           list, with its filters
+/apps/nas/jellyfin.container?tab=logs         same list, panel open
+/apps/nas/jellyfin.container?tab=logs&full=1  panel as a page
+/resources/secrets/nas/cloud-db-password
+/new?kind=container&machine=nas&folder=home
+/updates
+/machines/nas/syncs
+/settings
+```
+
+A unit is addressed by machine and file name. Podman already requires file names to
+be unique on a machine, so its folder is not part of the address and moving it
+breaks no link.
+
+### 3.2 Where v1's features go
+
+| v1 | v2 |
+|---|---|
+| Services, with Pods and Directories layouts | Apps, grouped by folder, pod or machine |
+| Row ⋯ menu | Panel ⋯ menu, and the same menu on the row |
+| Group ⋯ menu | Folder row ⋯ menu |
+| Detail page | Side panel; expands to a page |
+| Pod page | The pod button on its folder row opens the pod in the same panel |
+| New quadlet, new pod, pod picker | One New page for all seven kinds |
+| `env/<name>.env` editor | **Env file** tab |
+| Volumes, Networks, Images, Ports | Resources |
+| Secrets, Environment, Registries | Resources (Secrets, Variables, Registries) |
+| Missing secret or variable badges | Badge on the row, amber mark in Resources, notice on Overview |
+| Git Sync | Machines, Git syncs tab |
+| Pinned tag check | Updates; how often is in Settings |
+| Settings health card (D-Bus, generator, linger) | Machines, Overview tab, for each machine |
+| Settings, self-update, theme, log out | Settings |
+| Drag and drop between directories | Dropped: use **Move**, for one or several |
+
+## 4. Screens
+
+### 4.1 Overview
+
+- The headline is the state in one sentence: "1 container failed, 11 running".
+- One red notice per failed container, with systemd's result, the last error line,
+  **View logs** and **Restart**.
+- One amber box for things that will fail later: a secret with no value, a port
+  used twice, a registry login lost at restart, a failed sync, a machine offline.
+- Each machine lists its containers with memory bars, all on one scale.
+- **Updates** has what needs a decision and what will happen by itself.
+- **Activity** is read from the journal and git history when asked for. sooth
+  stores none of it, so it goes back only as far as those do.
+
+### 4.2 Apps and the side panel
+
+- Columns: name, image, status, ports, CPU, memory, uptime. With the panel open:
+  name, image, status, memory.
+- Filter by text and machine, and by failed, update available or changed. Those last
+  three aren't drawn yet.
+- Rows have a checkbox, a restart button and ⋯. Selecting some shows a bar with
+  start, stop, restart, update and move, with a result for each.
+- The panel has facts at the top (machine, ports, memory, uptime, updates, at boot)
+  and tabs: **Quadlet**, **Env file**, **Logs**, **Drop-ins**, **Generated**, and
+  **History** in git folders.
+- Under the quadlet, **Uses** links to its volumes, network, secrets and variables.
+- The ⋯ menu: check for a new image, start at boot, automatic updates, move to
+  another folder, delete.
+- **Logs** follow live. "Latest run only" is on by default, as in v1; earlier runs
+  are dimmed and divided.
+
+### 4.3 Editing
+
+The write path is section 4.4 of the architecture plan. On screen:
+
+1. The file opens read-only. **Edit** unlocks it, or **Edit and commit** in a git
+   folder.
+2. The editor checks while you type and says how many lines changed, or shows the
+   error on its line.
+3. **Review changes** opens the diff, with an editable commit message in a git
+   folder. The final button names the result: **Save**, **Save and restart** or
+   **Commit and restart**.
+4. Selecting another row, a tab or a section with unsaved changes is held back with
+   "Finish or cancel your edit first."
+5. Saving locks the file again.
+
+A menu item that changes the file, such as start at boot, goes straight to step 3.
+
+### 4.4 Resources
+
+Kinds on the left, with counts and an amber mark where something needs attention;
+the table in the middle; details on the right. All have machine, name and used by.
+
+| Kind | Also shows | Actions |
+|---|---|---|
+| Volumes | Size, driver, last backup, quadlet | Back up, delete when unused |
+| Networks | Subnet, driver, quadlet | Edit, delete when unused |
+| Images | Registry, running version, size, major version notice; `.image` and `.build` quadlets | Check for a new build |
+| Ports | Port in the container, protocol, where it comes from, clashes | Choose which container in a pod answers |
+| Secrets | When it changed, and names that are needed but don't exist | Show, copy, replace, delete when unused |
+| Variables | Value and which file sets it; read-only if set outside sooth | Change, delete when unused |
+| Registries | Who is signed in, and whether the login survives a restart | Sign in, change login, sign out |
+
+- Replacing a secret or variable offers to restart the containers that use it.
+- A secret's value is fetched only when **Show** or **Copy** is pressed, is never in
+  the event stream or an address, and is forgotten when the panel closes.
+- Choosing the container for a pod port writes `ExposeHostPort=` to its quadlet, so
+  it goes through review like any other edit.
+- Sizes are slow to work out. They load after the table does and never delay it.
+
+### 4.5 New, Updates, Machines, Settings
+
+- **New:** kind, machine, folder and name; the editor with a starting template; an
+  env file; and buttons that insert this machine's secrets, variables, volumes and
+  networks. For a pod, which containers join it.
+- **Updates:** decisions on top, each with release notes and **Review switch**,
+  which offers a volume backup and shows the diff. Then a switch and **Run now** per
+  machine, then a table of what each container follows and runs.
+- **Machines:** the list on the left with "8 of 9 running". Tabs for Overview
+  (versions, connection, health), Git syncs (state, last check, **Sync now**, edit,
+  remove, missing secrets), Timers and Defaults (`container.d/` drop-ins).
+- **Settings:** one page. Settings that need a restart say so.
+
+### 4.6 States every screen needs
+
+| State | What is shown |
+|---|---|
+| Loading | The page frame at once; rows when the first snapshot arrives. No spinner under 300 ms |
+| Nothing yet | One sentence and the button that adds the first one |
+| No match | "Nothing matches" and a button to clear the filter |
+| Machine offline | Rows stay, greyed, with "Last seen 10 min ago". Actions are off and say why |
+| Connection to sooth lost | A bar under the top bar. The page stays and reconnects by itself |
+| Working | The button pressed shows progress; the rest of the page stays usable |
+| Failed action | A notice where it happened, with podman's or systemd's own message |
+
+## 5. Phone and keyboard
+
+**Phone** (under 700 px): the six sections become a bar at the bottom. Lists become
+two-line rows with name and image on the left, memory and status on the right. The
+panel becomes its own page with a back link. Resources starts with the list of kinds.
+Everything touchable is at least 44 px. Between 700 and 1100 px the panel covers the
+list instead of sitting beside it.
+
+| Key | Does |
+|---|---|
+| Ctrl+K or Cmd+K | Jump to a container, resource, machine or action |
+| Up, Down | Move through the list; the open panel follows |
+| Enter | Open the panel |
+| Esc | Close the menu, dialog or panel, in that order |
+| `/` | Go to the filter |
+| Ctrl+S or Cmd+S while editing | Review changes |
+
+Every control works by keyboard and shows a 2 px accent focus ring. Closing a panel
+or dialog puts focus back where it was. Status changes are announced politely, and
+only for failures and for actions the user started.
+
+## 6. Code
+
+```text
+web/src/
+  main.ts  App.svelte  router.ts
+  api/         client.ts  events.ts  types.ts (generated from Rust)
+  state/       machines.svelte.ts  selection.svelte.ts  edit.svelte.ts  theme.svelte.ts
+  ui/          Button  Status  Badge  Notice  Table  Facts  Segmented  Tabs  Menu
+               Dialog  Panel  CodeBox  Toast
+  editor/      setup.ts  quadlet-lang.ts  complete.ts      (loaded on first Edit)
+  pages/       overview/  apps/  resources/  new/  updates/  machines/  settings/
+  styles/      tokens.css  base.css
+```
+
+- **Tokens** live in `tokens.css` as CSS variables, exposed to Tailwind through
+  `@theme`. Dark mode changes the variables; components have no dark variants.
+- **`ui/`** knows nothing about sooth. `pages/` may import `ui/`, never the other way.
+- **Behaviour from Bits UI:** Dialog, DropdownMenu, Tabs, ToggleGroup, Switch,
+  Checkbox, RadioGroup, Tooltip and Command (for Ctrl+K). Tables, panel and layout
+  are our own.
+- **Icons:** `@lucide/svelte`, imported one at a time.
+- **Router:** about 100 lines of our own over the History API. The routes are few and
+  fixed; add a library only if this grows.
+- **One Resources page** driven by a description of each kind: columns, facts,
+  actions. Not seven copies.
+- **Read-only code is not CodeMirror.** A small highlighter shared with the diff
+  draws it, so the editor (about 123 KB) loads only when someone presses Edit.
+
+### State
+
+- `machines` holds the copy of the server's model. Only the event stream writes to
+  it. Lists, counts, notices and search results are `$derived` from it.
+- An action does not change the page itself. The button shows progress until the
+  event stream brings the new state, so the page never claims something systemd did
+  not do.
+- Filters, grouping, tab and open item live in the address, not in a store.
+- `edit` holds the one unlocked file: its text, base hash and check result.
+- Theme and column choices are kept in the browser.
+
+### What this adds to the server
+
+Beyond the API in the architecture plan:
+
+- The model also holds volumes, networks, images, ports, secret *names*, variables,
+  registry logins and timers, with who uses what worked out by `crates/quadlet`.
+- On demand: volume and image sizes, running version, activity, one secret's value.
+- CPU and memory: only for visible rows, as in the architecture plan. Overview counts
+  its bars as rows.
+
+## 7. Limits and checks
+
+The size limits are in section 6 of the architecture plan. Added here:
+
+| Check | How |
+|---|---|
+| No hex colour outside `tokens.css` | Lint, every push |
+| Contrast of the pairs in section 2.2 | Unit test reading `tokens.css`, both themes |
+| Accessibility | axe on every screen, both themes, every pull request |
+| Looks as intended | Playwright screenshots of each screen: light, dark, phone |
+| Keyboard only | One test that finds a container, edits it, reviews and saves |
+| No outside requests | Playwright fails on any request to another host |
+
+## 8. Build order
+
+These fit inside the phases of the architecture plan. Each step ends with something
+usable.
+
+| Phase | Frontend work |
+|---|---|
+| 1. Foundations | Tokens, fonts, `ui/`, top bar, router, event stream, connection states. A plain Apps list with live status |
+| 2. Daily use | Full Apps list, side panel, lock, review and conflict, logs, New, Ctrl+K, phone layout. Overview with failures and memory |
+| 3. Machines and host pages | Resources with all seven kinds, Machines, the amber notices, Settings |
+| 4. Updates | Updates page, "available" badges, updates on Overview |
+| 5. Git | Git syncs tab and dialog, commit in review, History, activity |
+| 7. Release | Accessibility pass, README screenshots |
+
+Start with one real screen, Apps with the panel, before finishing `ui/`. It uses
+nearly every block, so it shows early whether they are right.
+
+## 9. Not drawn yet
+
+Settle these when they are built, or mock them up first if they turn out awkward:
+
+- A git sync that failed, and "Force resync"
+- A conflict: the file changed while it was being edited
+- "Latest run only" in logs
+- The bar for several selected rows, and its results
+- Choosing `local` instead of `registry` for automatic updates
+- Offering to pull an image that isn't there yet, to find its ports
+- Ctrl+K open
+- Adding a machine, with its host key to accept
+- Signing in, and setting the first password
+- Resources, Updates, Machines and Settings on a phone
+- Empty, loading and offline states
+
+## 10. Open questions
+
+| Question | Current answer |
+|---|---|
+| Dark green or blue accent? | Green |
+| Does sooth open on Overview or Apps? | Overview |
+| Field borders are fainter than WCAG asks (1.5, should be 3). Darken them? | Undecided. A darker border for fields only would keep the look |
+| Is six sections too many for the phone bar? | Fits at 390 px; check at 360 px |
+| Where do volume backups go, and how is "last backup" known? | Undecided. It should come from the backup files, not from anything sooth stores |
+| Is the memory list on Overview useful day to day, or only pretty? | Keep, judge after a few weeks of use |
+| Should folders collapse in Apps? | Not drawn. v1 could. Probably yes, remembered in the browser |
