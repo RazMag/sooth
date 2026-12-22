@@ -262,7 +262,8 @@ section; only the timer is enabled. The interval can be changed per folder.
    the changed units loaded; if not, put the old version back, reload, and start
    the units stopped in step 5 again.
 8. **Restart** changed units that are running or failed, pods first. **Start** new
-   ones that start at boot or belong to a running pod.
+   ones that start at boot or belong to a running pod. Wait for each to finish
+   starting, which with `Notify=healthy` means until its health check passes.
 
 Units stopped on purpose stay stopped. Volumes and networks are left alone. Any
 failure in these steps makes the sync service fail, so the sync card and alerts
@@ -276,6 +277,11 @@ failure (commit, step, reason) next to the checkout in `~/.local/state/sooth-syn
 | Commit rejected in step 3, or undone in step 7 | Fetch only, and skip that commit until a new one arrives or someone presses "Sync now" |
 | Temporary: network, registry, a failed pull | Try again; nothing has been touched yet |
 | A unit fails to start in step 8 | Nothing to do: the files are in place and the unit itself shows as failed. Not undone, not restarted again |
+
+**A failed health check after a git change is not undone, only alerted.** The old
+version may not be able to read data the new one has already changed. The user
+pushes a fix or reverts the commit. Podman's own image updates are different: they
+go back by themselves (section 5.3).
 
 Alerts fire once per failure, not once per run: a repeat of the recorded failure
 logs a line and exits successfully. The sync card reads the record, so it keeps
@@ -331,7 +337,8 @@ run commands as the user, so the guide says to protect the branch it follows.
   its volumes and says where they are.
 - **Rollback.** Podman restores the old image if the restart fails. Suggest
   `HealthCmd=` with `Notify=healthy`, so an app that starts but does not work
-  also counts as failed.
+  also counts as failed. This covers `podman auto-update` only. A major version
+  switch or an edit that fails its health check raises an alert and stays as is.
 - Show the version actually running, from the image's labels or by matching its
   digest. Say "unknown" rather than guess.
 - Images with no series tag stay pinned and get manual suggestions. `latest` gets
