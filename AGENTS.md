@@ -28,7 +28,7 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, the live model |
 | `crates/sync` | Empty | Git update and applying it |
-| `crates/server` | Empty | HTTP API, login, config, embedded UI. Becomes the `sooth` binary once v1 is gone |
+| `crates/server` | Config, login, errors, event stream | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -82,6 +82,21 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `just test-machine [host]` runs the tests on this machine or over SSH. Run
   both after a change here; CI runs neither. Never write a real host name into
   the repo.
+
+`crates/server`:
+
+- `cargo run -p server` starts it, with the same `config.toml` and `SOOTH_`
+  variables as v1. Use `SOOTH_CONFIG` and another `bind_addr` to try things.
+- Requests read the live models (`Machines`) and never wait for a machine.
+- `api.rs` has the routes. A new one goes into `for_users`; anything outside it
+  is open to everyone. Requests that change something need the header
+  `x-sooth-csrf`, which `only_own_pages` checks for all routes.
+- A stream outlives the check that let it in, so it has to end with
+  `Session::over` and `App::shutdown`, as in `events.rs`.
+- `types.rs` is all JSON that goes in or out. After a change run `just types`;
+  a test fails while `web/src/api/types.ts` is out of date. A quadlet's text
+  isn't in the event stream, because it can hold passwords.
+- An error is an `ApiError` with an `ErrorCode`. The code decides the status.
 
 ## Commands
 

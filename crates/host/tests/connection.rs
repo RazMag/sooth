@@ -8,7 +8,7 @@ use std::time::Duration;
 use host::files::Files;
 use host::model::LinkState;
 use host::systemd::Systemd;
-use host::{Cmd, Error, Machine, SshHost, Transport};
+use host::{Cmd, Error, Machine, SshHost, SshProblem, Transport};
 
 #[tokio::test]
 #[ignore = "needs a machine"]
@@ -59,6 +59,8 @@ async fn a_lost_connection_is_noticed() {
         panic!("{link:?}");
     };
     println!("{why}");
+    let unreachable = matches!(**why, Error::Ssh(SshProblem::Unreachable(_)));
+    assert!(unreachable, "{why:?}");
     assert!(matches!(live.systemd(), Err(Error::Offline)));
     assert_eq!(live.snapshot().units.len(), before.units.len());
     while next().await.unwrap().link != Some(LinkState::Online) {}

@@ -31,6 +31,10 @@ test-podman:
 test-machine HOST="":
     SOOTH_TEST_HOST={{quote(HOST)}} cargo test -p host --test machine --test connection -- --ignored
 
+# Regenerate web/src/api/types.ts after a change to crates/server/src/types.rs.
+types:
+    UPDATE_TYPES=1 cargo test -p server --lib typescript
+
 # Format the Rust source in place.
 fmt:
     cargo fmt --all

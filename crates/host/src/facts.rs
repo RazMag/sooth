@@ -1,6 +1,7 @@
 //! What a machine is and has.
 
 use std::collections::HashMap;
+use std::fmt;
 
 use crate::check::GENERATOR;
 use crate::{Cmd, Result, Transport};
@@ -45,6 +46,12 @@ impl Version {
             minor: parts.next().unwrap_or(0),
             patch: parts.next().unwrap_or(0),
         })
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
     }
 }
 

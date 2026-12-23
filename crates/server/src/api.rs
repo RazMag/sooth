@@ -1,0 +1,156 @@
+//! The routes under `/api`.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::{ConnectInfo, FromRequest, Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use tokio_util::sync::CancellationToken;
+use tower_http::trace::TraceLayer;
+
+use crate::auth::{Attempts, Sessions, is_password};
+use crate::error::ApiError;
+use crate::events::events;
+use crate::types::{ErrorCode, Login};
+use crate::{Config, Machines};
+
+const COOKIE: &str = "sooth";
+/// Every request that changes something needs it, with any value. A page from
+/// elsewhere can't send it: browsers ask us first, and we never agree.
+const CSRF_HEADER: &str = "x-sooth-csrf";
+
+/// What all requests share.
+#[derive(Debug)]
+pub struct App {
+    pub(crate) machines: Machines,
+    pub(crate) sessions: Sessions,
+    pub(crate) shutdown: CancellationToken,
+    attempts: Attempts,
+    password_hash: String,
+    cookie_secure: bool,
+}
+
+impl App {
+    /// `shutdown` ends what would otherwise go on for ever.
+    pub fn new(config: &Config, machines: Machines, shutdown: CancellationToken) -> Self {
+        Self {
+            machines,
+            sessions: Sessions::new(Duration::from_secs(config.session_idle_timeout_secs)),
+            shutdown,
+            attempts: Attempts::default(),
+            password_hash: config.auth_password_hash.clone(),
+            cookie_secure: config.cookie_secure,
+        }
+    }
+
+    pub async fn stop(self) {
+        self.machines.stop().await;
+    }
+
+    fn cookie(&self, secret: &str, max_age: u32) -> String {
+        let secure = if self.cookie_secure { "; Secure" } else { "" };
+        format!("{COOKIE}={secret}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}")
+    }
+}
+
+/// Has to be served with the address of who is asking (`ConnectInfo`).
+pub fn router(app: Arc<App>) -> Router {
+    // New routes belong here. The others are open to everyone.
+    let for_users = Router::new()
+        .route("/api/events", get(events))
+        .route("/api/session", get(session).delete(logout))
+        .route_layer(middleware::from_fn_with_state(app.clone(), only_users));
+    Router::new()
+        .route("/api/session", post(login))
+        .route("/healthz", get(StatusCode::OK))
+        .merge(for_users)
+        .fallback(async || ApiError::new(ErrorCode::NotFound, "there is nothing at this address"))
+        .layer(middleware::from_fn(only_own_pages))
+        .layer(TraceLayer::new_for_http())
+        .with_state(app)
+}
+
+/// `axum::Json`, with our errors.
+#[derive(FromRequest)]
+#[from_request(via(axum::Json), rejection(ApiError))]
+struct Json<T>(T);
+
+fn secret(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find_map(|(name, value)| (name == COOKIE).then_some(value))
+}
+
+async fn only_users(
+    State(app): State<Arc<App>>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let session = secret(request.headers()).and_then(|s| app.sessions.find(s));
+    let session = session.ok_or_else(|| ApiError::new(ErrorCode::NotLoggedIn, "please log in"))?;
+    request.extensions_mut().insert(session);
+    Ok(next.run(request).await)
+}
+
+async fn only_own_pages(request: Request, next: Next) -> Result<Response, ApiError> {
+    let reads = [Method::GET, Method::HEAD].contains(request.method());
+    if !reads && !request.headers().contains_key(CSRF_HEADER) {
+        let message = format!("the header {CSRF_HEADER} is missing");
+        return Err(ApiError::new(ErrorCode::NoCsrfHeader, message));
+    }
+    Ok(next.run(request).await)
+}
+
+/// Whether one is logged in: [`only_users`] has the answer.
+async fn session() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+async fn login(
+    State(app): State<Arc<App>>,
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(Login { password }): Json<Login>,
+) -> Result<impl IntoResponse, ApiError> {
+    let from = from.ip();
+    app.attempts
+        .begin(from)
+        .map_err(ApiError::too_many_attempts)?;
+    let hash = app.password_hash.clone();
+    let right = tokio::task::spawn_blocking(move || is_password(&hash, &password))
+        .await
+        .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
+    if !right {
+        tracing::warn!(%from, "wrong password");
+        return Err(ApiError::new(
+            ErrorCode::WrongPassword,
+            "that isn't the password",
+        ));
+    }
+    app.attempts.succeeded(from);
+    if let Some(old) = secret(&headers) {
+        app.sessions.end(old);
+    }
+    tracing::info!(%from, "logged in");
+    // The server decides when it's over. The browser only has to keep it.
+    let year = 365 * 24 * 60 * 60;
+    let cookie = app.cookie(&app.sessions.begin(), year);
+    Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]))
+}
+
+async fn logout(State(app): State<Arc<App>>, headers: HeaderMap) -> impl IntoResponse {
+    if let Some(secret) = secret(&headers) {
+        app.sessions.end(secret);
+    }
+    let cookie = app.cookie("", 0);
+    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)])
+}

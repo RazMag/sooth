@@ -1,0 +1,218 @@
+//! The API as a browser sees it. Its one machine is this one, with a folder
+//! that is empty at first. Whether systemd can be reached makes no difference.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::connect_info::MockConnectInfo;
+use axum::http::{Request, Response, StatusCode, header};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use server::{App, Config, Machines, hash_password, router};
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
+
+struct Server {
+    router: Router,
+    shutdown: CancellationToken,
+    _folder: tempfile::TempDir,
+}
+
+impl Server {
+    fn start() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let config = Config {
+            auth_password_hash: hash_password("right").unwrap(),
+            quadlet_dir: Some(folder.path().to_path_buf()),
+            ..Config::default()
+        };
+        let shutdown = CancellationToken::new();
+        let machines = Machines::start(&config).unwrap();
+        let app = Arc::new(App::new(&config, machines, shutdown.clone()));
+        let from = MockConnectInfo(SocketAddr::from(([10, 0, 0, 1], 1)));
+        Self {
+            router: router(app).layer(from),
+            shutdown,
+            _folder: folder,
+        }
+    }
+
+    async fn ask(&self, request: Request<Body>) -> Response<Body> {
+        self.router.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn get(&self, path: &str, cookie: &str) -> Response<Body> {
+        let request = Request::get(path).header(header::COOKIE, cookie);
+        self.ask(request.body(Body::empty()).unwrap()).await
+    }
+
+    async fn log_in(&self, password: &str) -> Response<Body> {
+        let request = Request::post("/api/session")
+            .header("x-sooth-csrf", "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "password": password }).to_string()));
+        self.ask(request.unwrap()).await
+    }
+
+    /// The cookie, as the browser sends it back.
+    async fn cookie(&self) -> String {
+        let response = self.log_in("right").await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        for part in ["HttpOnly", "SameSite=Strict", "Path=/"] {
+            assert!(cookie.contains(part), "{cookie}");
+        }
+        assert!(!cookie.contains("Secure"), "{cookie}");
+        cookie.split(';').next().unwrap().to_string()
+    }
+}
+
+async fn error(response: Response<Body>) -> (u16, String) {
+    let status = response.status().as_u16();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert!(!body["message"].as_str().unwrap().is_empty());
+    assert!(body.get("details").is_some());
+    (status, body["code"].as_str().unwrap().to_string())
+}
+
+fn is(status: u16, code: &str) -> (u16, String) {
+    (status, code.to_string())
+}
+
+/// The next event, or `None` at the end of the stream.
+async fn event(body: &mut Body) -> Option<Value> {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(30), body.frame());
+        let data = frame.await.expect("an event in time")?.unwrap();
+        let text = String::from_utf8(data.into_data().unwrap().to_vec()).unwrap();
+        // Anything else is there to keep the connection open.
+        if let Some(json) = text.strip_prefix("data: ") {
+            return Some(serde_json::from_str(json).unwrap());
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_with_the_password() {
+    let server = Server::start();
+    for path in ["/api/events", "/api/session"] {
+        for cookie in ["", "sooth=", "sooth=guess", "other=x; sooth"] {
+            let refused = error(server.get(path, cookie).await).await;
+            assert_eq!(refused, is(401, "notLoggedIn"), "{path} {cookie}");
+        }
+    }
+    let wrong = error(server.log_in("wrong").await).await;
+    assert_eq!(wrong, is(401, "wrongPassword"));
+
+    let cookie = server.cookie().await;
+    let among_others = format!("a=b; {cookie}; c=d");
+    let known = server.get("/api/session", &among_others).await;
+    assert_eq!(known.status(), StatusCode::NO_CONTENT);
+    assert_eq!(server.get("/healthz", "").await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn guessing_is_slowed_down() {
+    let server = Server::start();
+    // More at once than are allowed.
+    let tries = (0..8).map(|_| server.log_in("wrong"));
+    let answers = futures_util::future::join_all(tries).await;
+    let refused = |r: &&Response<Body>| r.status() == StatusCode::TOO_MANY_REQUESTS;
+    assert_eq!(answers.iter().filter(refused).count(), 3);
+    // Not even the right one, or guessing on would pay off.
+    let answer = server.log_in("right").await;
+    assert!(answer.headers().contains_key(header::RETRY_AFTER));
+    assert_eq!(error(answer).await, is(429, "tooManyAttempts"));
+}
+
+#[tokio::test]
+async fn errors_have_one_shape() {
+    let server = Server::start();
+    let nothing = server.get("/api/nothing", "").await;
+    assert_eq!(error(nothing).await, is(404, "notFound"));
+
+    let post = |csrf: bool, kind: &str, body: &str| {
+        let mut request = Request::post("/api/session").header(header::CONTENT_TYPE, kind);
+        if csrf {
+            request = request.header("x-sooth-csrf", "1");
+        }
+        request.body(Body::from(body.to_string())).unwrap()
+    };
+    let json = "application/json";
+    let right = r#"{"password":"right"}"#;
+    for (request, expected) in [
+        // What a form on another site can send.
+        (post(false, "text/plain", right), is(403, "noCsrfHeader")),
+        (post(false, json, right), is(403, "noCsrfHeader")),
+        (post(true, "text/plain", right), is(415, "badRequest")),
+        (post(true, json, "{"), is(400, "badRequest")),
+        (post(true, json, "{}"), is(422, "badRequest")),
+    ] {
+        assert_eq!(error(server.ask(request).await).await, expected);
+    }
+}
+
+#[tokio::test]
+async fn events_begin_with_everything() {
+    let server = Server::start();
+    let cookie = server.cookie().await;
+    let response = server.get("/api/events", &cookie).await;
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/event-stream"
+    );
+    let mut body = response.into_body();
+
+    let first = event(&mut body).await.unwrap();
+    assert_eq!(first["type"], "snapshot");
+    let machine = &first["machines"][0];
+    assert_eq!(machine["id"], "local");
+    assert_eq!(first["machines"].as_array().unwrap().len(), 1);
+    let (mut rev, mut link) = (machine["rev"].clone(), machine["link"].clone());
+    while link["state"] == "connecting" {
+        let update = event(&mut body).await.unwrap();
+        assert_eq!(update["type"], "update");
+        assert_eq!(update["machine"], "local");
+        assert_eq!(update["since"], rev);
+        rev = update["rev"].clone();
+        link = update["link"].clone();
+    }
+    if link["state"] == "offline" {
+        assert!(link["since"].as_u64().unwrap() > 1_700_000_000_000);
+        assert!(!link["message"].as_str().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn events_end_with_the_session() {
+    let server = Server::start();
+    let (mine, other) = (server.cookie().await, server.cookie().await);
+    let mut mine_open = server.get("/api/events", &mine).await.into_body();
+    let mut other_open = server.get("/api/events", &other).await.into_body();
+    event(&mut mine_open).await.unwrap();
+    event(&mut other_open).await.unwrap();
+
+    let logout = Request::delete("/api/session")
+        .header("x-sooth-csrf", "1")
+        .header(header::COOKIE, &mine);
+    let answer = server.ask(logout.body(Body::empty()).unwrap()).await;
+    assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+    let cookie = answer.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.contains("Max-Age=0"), "{cookie}");
+
+    while event(&mut mine_open).await.is_some() {}
+    let refused = error(server.get("/api/session", &mine).await).await;
+    assert_eq!(refused, is(401, "notLoggedIn"));
+
+    // The other one goes on, until sooth stops.
+    let known = server.get("/api/session", &other).await;
+    assert_eq!(known.status(), StatusCode::NO_CONTENT);
+    server.shutdown.cancel();
+    while event(&mut other_open).await.is_some() {}
+}

@@ -253,15 +253,16 @@ impl Bus {
     /// Waits until the connection is lost, and says why.
     pub async fn lost(&self) -> Error {
         self.connection.closed().await;
-        let why = match &self.link {
-            Some(link) => link.why().await,
-            None => None,
-        };
-        why.unwrap_or_else(|| {
-            Error::Bus(zbus::Error::Failure(
+        match &self.link {
+            // Without a word from ssh, that is still what was lost.
+            Some(link) => link
+                .why()
+                .await
+                .unwrap_or_else(|| Error::Ssh(SshProblem::from_stderr(""))),
+            None => Error::Bus(zbus::Error::Failure(
                 "the connection was closed".to_string(),
-            ))
-        })
+            )),
+        }
     }
 }
 

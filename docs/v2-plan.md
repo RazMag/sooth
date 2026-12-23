@@ -191,7 +191,8 @@ fails if the generated file is out of date.
 
 | Route | Purpose |
 |---|---|
-| `GET /api/events` | Snapshot, then changes, for all machines |
+| `GET /api/events` | Snapshot, then changes, for all machines. Ends with the login |
+| `GET`, `POST`, `DELETE /api/session` | Whether one is logged in; log in; log out |
 | `GET /api/machines/{m}/units/{file}` | Text, hash, drop-ins, generated service |
 | `POST .../units/{file}/check` | Validate and return the diff |
 | `PUT .../units/{file}` | Write, with the base hash |
@@ -203,7 +204,9 @@ fails if the generated file is out of date.
 
 Errors share one shape: `{ code, message, details }`. State-changing requests
 need the session cookie (`HttpOnly`, `SameSite=Strict`), a JSON content type
-and a CSRF header.
+and a CSRF header, `x-sooth-csrf`, whose value doesn't matter: a page from elsewhere
+can't send it. After five wrong passwords from one address, each further try has to
+wait, up to a minute.
 
 ## 5. Features
 
@@ -534,8 +537,7 @@ fails, change section 5.2 before phase 5; nothing earlier depends on it.
 ### Phase 1: foundations
 
 - [ ] Workspace, crates, CI, generated types, size limits.
-      **Partly done:** the workspace, crates and Rust checks. Types and size limits come
-      with the API and the Svelte app.
+      **Partly done:** all but the size limits, which come with the Svelte app.
 - [x] `quadlet`: the lossless type; port naming, references, ports, version tags
       and their tests.
       Reading was checked against podman's generator, which differs from v1 in several
@@ -544,9 +546,9 @@ fails, change section 5.2 before phase 5; nothing earlier depends on it.
 - [x] `host`: both transports, systemd, files, podman, journal. Secrets,
       registry logins, `environment.d` and image update checks follow with
       their pages.
-- [ ] Live model, event stream, login, API errors.
-      **Partly done:** the live model, tried here and over SSH on the phase 0 server,
-      including a connection that is cut. Not yet with a server that reboots.
+- [x] Live model, event stream, login, API errors.
+      **Done**, tried with this machine and the phase 0 server, including a connection
+      that is cut. Still to do for this phase: a server that reboots, with the app open.
 - [ ] Svelte shell: navigation, theme, connection state.
 
 **Done when** the app lists units from one local and one SSH machine, live, and

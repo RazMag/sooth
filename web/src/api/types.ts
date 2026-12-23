@@ -1,0 +1,129 @@
+// Generated from crates/server/src/types.rs by `just types`.
+
+export type ErrorCode = "notLoggedIn" | "wrongPassword" | "tooManyAttempts" | "badRequest" | "noCsrfHeader" | "notFound" | "internal";
+
+/**
+ * The body of every answer that isn't a success.
+ */
+export type ApiError = { code: ErrorCode, 
+/**
+ * For people.
+ */
+message: string, 
+/**
+ * What it holds depends on the code.
+ */
+details: unknown, };
+
+export type Login = { password: string, };
+
+/**
+ * One message of `GET /api/events`. The first is a snapshot, also after
+ * connecting again.
+ */
+export type Event = { "type": "snapshot", machines: Array<Machine>, } | { "type": "update" } & Update;
+
+/**
+ * All that is known about a machine.
+ */
+export type Machine = { id: string, 
+/**
+ * Goes up with each change.
+ */
+rev: number, link: Link, 
+/**
+ * Null until the machine was reached once.
+ */
+facts: Facts | null, units: Array<Unit>, folder: Folder, };
+
+/**
+ * What has changed on a machine. What is missing is as it was.
+ */
+export type Update = { machine: string, 
+/**
+ * The `rev` this has to be added to.
+ */
+since: number, rev: number, link?: Link, facts?: Facts, 
+/**
+ * New ones and changed ones, each complete.
+ */
+units: Array<Unit>, 
+/**
+ * The files of those that are gone.
+ */
+removed: Array<string>, folder?: Folder, };
+
+export type Link = { "state": "connecting" } | { "state": "online" } | { "state": "offline", 
+/**
+ * Milliseconds since 1970.
+ */
+since: number, problem: LinkProblem, message: string, };
+
+/**
+ * Why a machine is offline, where that decides what the user can do.
+ */
+export type LinkProblem = "unknownKey" | "changedKey" | "loginRefused" | "unreachable" | "missingProgram" | "other";
+
+export type Facts = { hostname: string, user: string, system: string, 
+/**
+ * Null if it isn't installed. The same for systemd.
+ */
+podman: string | null, systemd: string | null, 
+/**
+ * Whether podman's part that reads quadlets is there.
+ */
+generator: boolean, 
+/**
+ * Whether services run while nobody is logged in.
+ */
+linger: boolean, selinux: boolean, };
+
+/**
+ * What the quadlet folder has besides quadlets.
+ */
+export type Folder = { folders: Array<string>, dropIns: Array<string>, 
+/**
+ * Files that aren't text, so nobody can read them.
+ */
+notText: Array<string>, 
+/**
+ * Quadlets podman ignores: another folder has one of that name.
+ */
+ignored: Array<string>, };
+
+/**
+ * A quadlet. Its text isn't part of it: that can hold passwords, and is only
+ * sent when asked for.
+ */
+export type Unit = { 
+/**
+ * Unique on its machine.
+ */
+file: string, 
+/**
+ * Empty for the quadlet folder itself.
+ */
+folder: string, kind: Kind, service: string, 
+/**
+ * What `Image=` says, which can be another quadlet's file.
+ */
+image: string | null, 
+/**
+ * Null if systemd can't say, as for a template.
+ */
+state: UnitState | null, };
+
+export type Kind = "container" | "volume" | "network" | "pod" | "kube" | "build" | "image";
+
+export type UnitState = { 
+/**
+ * False if systemd has no such service: podman rejects the file, or
+ * systemd hasn't been told about it yet.
+ */
+loaded: boolean, active: ActiveState, 
+/**
+ * systemd's finer state, such as `running`.
+ */
+sub: string, };
+
+export type ActiveState = "active" | "reloading" | "inactive" | "failed" | "activating" | "deactivating" | "other";

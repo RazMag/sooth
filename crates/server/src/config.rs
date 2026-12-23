@@ -1,0 +1,203 @@
+//! `config.toml` and the `SOOTH_` variables. Keys v1 had and v2 doesn't are
+//! ignored, so v2 starts with v1's file and keeps its login.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail, ensure};
+use figment::Figment;
+use figment::providers::{Env, Format, Toml};
+use host::files::Files;
+use host::{SshHost, Transport};
+use serde::{Deserialize, Serialize};
+
+/// What a machine is called, in addresses and on screen.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct MachineId(String);
+
+impl MachineId {
+    /// The machine sooth runs on.
+    pub fn local() -> Self {
+        Self("local".to_string())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for MachineId {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        if name.is_empty() || name.len() > 40 || name.starts_with('-') || !name.chars().all(plain) {
+            return Err(format!(
+                "{name:?} can't be a machine's name: use lowercase letters, digits and '-'"
+            ));
+        }
+        Ok(Self(name))
+    }
+}
+
+impl From<MachineId> for String {
+    fn from(id: MachineId) -> Self {
+        id.0
+    }
+}
+
+impl fmt::Display for MachineId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A machine besides this one: a `[[machines]]` table.
+#[derive(Debug, Clone, Deserialize)]
+pub struct MachineConfig {
+    pub name: MachineId,
+    /// Where to connect, in the form `ssh` takes. Anything more, such as a
+    /// port or a key, belongs in `~/.ssh/config`.
+    pub ssh: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub bind_addr: SocketAddr,
+    /// This machine's quadlet folder, if it isn't the usual one.
+    pub quadlet_dir: Option<PathBuf>,
+    /// An argon2 hash, from `--hash-password`.
+    pub auth_password_hash: String,
+    /// Whether browsers send the session cookie over HTTPS only. For use
+    /// behind a proxy that does TLS.
+    pub cookie_secure: bool,
+    pub log_filter: Option<String>,
+    pub session_idle_timeout_secs: u64,
+    pub machines: Vec<MachineConfig>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            bind_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 8420)),
+            quadlet_dir: None,
+            auth_password_hash: String::new(),
+            cookie_secure: false,
+            log_filter: None,
+            session_idle_timeout_secs: 12 * 60 * 60,
+            machines: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    /// The variables win over the file, which doesn't have to exist.
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        Self::read(Figment::from(Toml::file(path)).merge(Env::prefixed("SOOTH_")))
+            .with_context(|| format!("can't use the config ({})", path.display()))
+    }
+
+    fn read(figment: Figment) -> anyhow::Result<Self> {
+        let config: Self = figment.extract().map_err(Box::new)?;
+        ensure!(
+            !config.auth_password_hash.trim().is_empty(),
+            "there is no password yet: set auth_password_hash to what --hash-password prints"
+        );
+        if let Err(e) = argon2::PasswordHash::new(&config.auth_password_hash) {
+            bail!("auth_password_hash isn't an argon2 hash: {e}");
+        }
+        config.machines()?;
+        Ok(config)
+    }
+
+    /// This machine first, then the others.
+    pub(crate) fn machines(&self) -> anyhow::Result<Vec<(MachineId, Files)>> {
+        let folder = match &self.quadlet_dir {
+            Some(dir) => dir.to_str().context("quadlet_dir isn't text")?,
+            None => "",
+        };
+        let mut all = vec![(MachineId::local(), Files::at(Transport::Local, folder))];
+        let mut names = BTreeSet::from([MachineId::local()]);
+        for MachineConfig { name, ssh } in &self.machines {
+            ensure!(names.insert(name.clone()), "two machines are called {name}");
+            let host = SshHost::parse(ssh)
+                .with_context(|| format!("{name}: {ssh:?} isn't a host ssh can connect to"))?;
+            all.push((name.clone(), Files::new(Transport::ssh(host)?)));
+        }
+        Ok(all)
+    }
+}
+
+pub(crate) fn default_path() -> PathBuf {
+    let base = dirs::config_dir().unwrap_or_default();
+    base.join("sooth").join("config.toml")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH: &str =
+        "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b7dWRWJTmaaJObG";
+
+    fn read(text: &str) -> Result<Config, String> {
+        let toml = format!("auth_password_hash = \"{HASH}\"\n{text}");
+        Config::read(Figment::from(Toml::string(&toml))).map_err(|e| format!("{e:#}"))
+    }
+
+    #[test]
+    fn a_config_from_v1() {
+        let config = read(
+            r#"
+            bind_addr = "0.0.0.0:9000"
+            quadlet_dir = "/srv/quadlets"
+            cookie_secure = true
+            github_token = "x"
+            [[git_syncs]]
+            group = "media"
+            remote = "https://example.org/x.git"
+            [self_update]
+            mode = "auto"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.bind_addr.port(), 9000);
+        assert_eq!(config.auth_password_hash, HASH);
+        assert!(config.cookie_secure);
+        assert_eq!(config.session_idle_timeout_secs, 43_200);
+        assert_eq!(config.machines().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_password_is_required() {
+        let without = Config::read(Figment::from(Toml::string("")));
+        assert!(
+            without
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("--hash-password")
+        );
+        let plain = Config::read(Figment::from(Toml::string("auth_password_hash = \"x\"")));
+        assert!(plain.err().unwrap().to_string().contains("argon2"));
+    }
+
+    #[test]
+    fn machines_need_names_of_their_own() {
+        let machine =
+            |name: &str, ssh: &str| format!("[[machines]]\nname = \"{name}\"\nssh = \"{ssh}\"\n");
+        for (text, said) in [
+            (machine("local", "nas"), "two machines are called local"),
+            (machine("a", "x") + &machine("a", "y"), "two machines"),
+            (machine("My NAS", "nas"), "lowercase"),
+            (machine("nas", "-oProxyCommand=x"), "nas"),
+        ] {
+            let error = read(&text).err().unwrap();
+            assert!(error.contains(said), "{error}");
+        }
+    }
+}

@@ -3,11 +3,41 @@ name = "server"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+default-run = "sooth2"
 
 [lints]
 workspace = true
 
+[lib]
+
+# Called `sooth` once v1, which builds that now, is gone.
+[[bin]]
+name = "sooth2"
+path = "src/main.rs"
+
 [dependencies]
+anyhow.workspace = true
+argon2.workspace = true
+axum.workspace = true
+dirs.workspace = true
+figment.workspace = true
+futures-util.workspace = true
 host.workspace = true
 quadlet.workspace = true
+rand.workspace = true
+rpassword.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 sync.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
+tokio-util.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tower.workspace = true
+ts-rs.workspace = true
