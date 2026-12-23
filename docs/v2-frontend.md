@@ -1,9 +1,10 @@
 # sooth v2 frontend plan
 
-> **Subject to change.** This records where the design stands after the mockups,
-> so building can start from something concrete. Expect screens, wording and
-> values to move once they are used with real machines. Section 10 lists what is
-> still open. When something changes, change this file in the same commit.
+> **Subject to change.** This records where the design stands after the mockups, so
+> building can start from something concrete. Expect screens, wording and values to
+> move once they are used with real machines. Section 9 lists what isn't drawn yet,
+> and section 10 what is still open. When something changes, change this file in the
+> same commit.
 
 Companion to [v2-plan.md](v2-plan.md), which covers the architecture, the write
 path, git and updates. If the two disagree about the interface, this file wins;
@@ -22,6 +23,7 @@ enough without them.
 | Six sections, with Resources for volumes, secrets and the rest | Proposed, drawn |
 | Colours, sizes and spacing in section 2 | Taken from the mockups; adjust freely |
 | Overview opens first, with memory bars for each machine | Chosen |
+| Darker borders on fields | Chosen |
 | Folders in Apps can be collapsed | Chosen, not drawn yet |
 | Component and file structure | Proposed, untested |
 
@@ -58,7 +60,8 @@ Every colour is a token. Components never contain a hex value.
 | `ink` | `#181b21` | `#eef0f3` | Text |
 | `muted` | `#565c68` | `#a5adb9` | Labels, secondary text, line numbers |
 | `line` | `#e6e8ec` | `#2a3038` | Lines between rows |
-| `line-strong` | `#cfd3da` | `#434b57` | Borders of boxes, buttons and fields |
+| `line-strong` | `#cfd3da` | `#434b57` | Borders of boxes and buttons |
+| `line-field` | `#878e9b` | `#6b7585` | Borders of anything you type in |
 | `accent` | `#14532d` | `#86cfa3` | Links, current tab, logo, bars, focus ring, `[Section]` names |
 | `accent-fill` | `#14532d` | `#1f6b43` | Main buttons, switches |
 | `on-accent` | `#ffffff` | `#ffffff` | Text on `accent-fill` |
@@ -90,11 +93,13 @@ Measured contrast:
 | `bad` on `bad-soft` | 5.7 | 7.3 |
 | `warn` on `warn-soft` | 6.2 | 8.2 |
 | `ok` on `surface` | 4.4 | 7.9 |
+| `line-field` on `surface` | 3.3 | 3.6 |
 | `line-strong` on `surface` | 1.5 | 1.9 |
 
 Text needs 4.5. `ok` in light mode falls just short, so it is for dots only and the
-word beside it uses `ink`. `line-strong` is below the 3 that WCAG asks for the edge
-of an input field; see section 10.
+word beside it uses `ink`. WCAG asks for 3 at the edge of an input field, which is why
+fields have their own, darker border. It is for text fields, the filter, and the quadlet
+and env file boxes while they can be edited; everything else keeps the thin lines.
 
 ### 2.3 Type
 
@@ -273,7 +278,7 @@ the table in the middle; details on the right. All have machine, name and used b
 
 | Kind | Also shows | Actions |
 |---|---|---|
-| Volumes | Size, driver, last backup, quadlet | Back up, delete when unused |
+| Volumes | Size, driver, quadlet, and its backups with date and size | Back up, restore, delete when unused |
 | Networks | Subnet, driver, quadlet | Edit, delete when unused |
 | Images | Registry, running version, size, major version notice; `.image` and `.build` quadlets | Check for a new build |
 | Ports | Port in the container, protocol, where it comes from, clashes | Choose which container in a pod answers |
@@ -286,6 +291,9 @@ the table in the middle; details on the right. All have machine, name and used b
   the event stream or an address, and is forgotten when the panel closes.
 - Choosing the container for a pod port writes `ExposeHostPort=` to its quadlet, so
   it goes through review like any other edit.
+- **Back up** and **Restore** first say which containers they stop. "Last backup" is
+  the date of the newest file in the machine's backup folder; if that folder can't be
+  read it says so, rather than "Never".
 - Sizes are slow to work out. They load after the table does and never delay it.
 
 ### 4.5 New, Updates, Machines, Settings
@@ -297,8 +305,9 @@ the table in the middle; details on the right. All have machine, name and used b
   which offers a volume backup and shows the diff. Then a switch and **Run now** per
   machine, then a table of what each container follows and runs.
 - **Machines:** the list on the left with "8 of 9 running". Tabs for Overview
-  (versions, connection, health), Git syncs (state, last check, **Sync now**, edit,
-  remove, missing secrets), Timers and Defaults (`container.d/` drop-ins).
+  (versions, connection, health, backup folder and the space it uses), Git syncs
+  (state, last check, **Sync now**, edit, remove, missing secrets), Timers and
+  Defaults (`container.d/` drop-ins).
 - **Settings:** one page. Settings that need a restart say so.
 
 ### 4.6 States every screen needs
@@ -429,11 +438,11 @@ Settle these when they are built, or mock them up first if they turn out awkward
 - Signing in, and setting the first password
 - Resources, Updates, Machines and Settings on a phone
 - Collapsed folders
+- Restoring a volume, and changing the backup folder
 - Empty, loading and offline states
 
 ## 10. Open questions
 
-| Question | Current answer |
-|---|---|
-| Field borders are fainter than WCAG asks (1.5, should be 3). Darken them? | Compared in the mockups: `#878e9b` light (3.3) and `#6b7585` dark (3.6), on fields only |
-| Where do volume backups go, and how is "last backup" known? | Undecided. It should come from the backup files, not from anything sooth stores |
+None at the moment. The first round (accent, first page, field borders, memory bars,
+collapsing folders, volume backups) is settled and written into the sections above.
+Add new ones here as building raises them.

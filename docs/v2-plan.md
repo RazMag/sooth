@@ -58,6 +58,8 @@ Any change that breaks one of these is wrong, however convenient.
 | Secrets, registry logins | podman | Unchanged |
 | Metadata podman has no key for | none | `[X-Sooth]` section, only if it is purely for display |
 | Machine list, login, listen address, GitHub push token | `config.toml` | `config.toml`; SSH details stay in `~/.ssh/config` |
+| Backup folder, if not `~/sooth-backups` | none | `config.toml`, per machine |
+| Volume backups | none | Plain `.tar` files in that folder |
 
 `[X-Sooth]` passes through podman's generator untouched. An unknown key in
 `[Container]` makes the generator reject the file, so never add one there.
@@ -333,8 +335,22 @@ run commands as the user, so the guide says to protect the branch it follows.
 - **Major versions** appear on the Updates page, grouped by image across
   machines, with a release link when the image provides one. **Switch** edits the
   tag through section 4.4, and pulls the new image before restarting.
-- **Volume backup** is offered before a major switch. It stops the unit, exports
-  its volumes and says where they are.
+- **Volume backup** is offered before a major switch, and available for any volume at
+  any time. It stops every running container that uses the volume, runs `podman volume
+  export`, and starts them again.
+  - Files go to `~/sooth-backups` on the machine that has the volume, named
+    `<volume>-<date>-<time>.tar`. Each machine can use another folder, such as a second
+    disk or a network drive. Only the user can read them.
+  - Check first that the folder can be written and has room. Write to a temporary name
+    and rename when complete, so a broken copy never looks like a backup. If the backup
+    fails, the switch doesn't happen.
+  - sooth keeps no list: the files are the list. It never deletes one by itself, and
+    shows how much space they use.
+  - **Restore** stops the containers, empties the volume and imports the file.
+    `podman volume import` merges into what is there, so emptying matters. It offers a
+    backup of the current contents first.
+  - This is for undoing an update. On the same disk it is no replacement for regular
+    backups, and the interface says so.
 - **Rollback.** Podman restores the old image if the restart fails. Suggest
   `HealthCmd=` with `Notify=healthy`, so an app that starts but does not work
   also counts as failed. This covers `podman auto-update` only. A major version
@@ -498,7 +514,8 @@ or updates.
 ### Phase 4: updates
 
 - [ ] Series suggestions, auto-update timer control, pending and last results.
-- [ ] Updates page, Switch, volume backup, running version, health check hint.
+- [ ] Updates page, Switch, running version, health check hint.
+- [ ] Volume backup and restore, with a backup folder per machine.
 
 **Done when** a patch update arrives with sooth stopped, and a major switch works
 across two machines.
