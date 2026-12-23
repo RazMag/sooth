@@ -117,6 +117,8 @@ SSH rules:
   script and its arguments go over stdin, so the remote login shell (fish, for
   example) never parses our quoting. One tested function quotes arguments.
 - Secret values go over stdin only: never in arguments, files or logs.
+- Capture `ssh`'s stderr. When `ssh` itself fails, D-Bus only reports "Unexpected EOF
+  during handshake"; the real reason (timed out, reset, wrong key) is on stderr.
 - Host keys are never accepted silently. An unknown key is shown with its
   fingerprint for the user to accept.
 
@@ -130,12 +132,15 @@ pub enum LinkState { Connecting, Online, Offline { since: SystemTime, reason: St
 ```
 
 - **On connect:** read all quadlets in one round trip (`tar` of the quadlet
-  directory), and all unit states with one `ListUnitsByPatterns` call.
+  directory), and all unit states with one `ListUnitsByNames` call, using the service
+  names worked out from the files. Not `ListUnitsByPatterns`: it leaves out units
+  systemd hasn't loaded, such as a stopped container that nothing refers to.
 - **Afterwards:** systemd signals update single units. File changes come from
   inotify locally. Remotely, compare names, sizes and times every 10 s while
   someone is watching that machine, and every 5 min otherwise.
 - **To browsers:** one event stream. It sends a snapshot, then changes numbered
   by `rev`. A browser that misses a number asks for a new snapshot.
+- **After a lost connection**, read everything again: signals sent meanwhile are gone.
 - **Page loads never contact a machine.** They read the model.
 - **Offline machines** keep their last known state, marked as old. Actions on
   them are refused, not queued.
@@ -156,7 +161,9 @@ Every change takes this path, whether from the editor, a button or an update:
 4. **Write atomically** if the file's hash still matches; otherwise return a
    conflict with both versions.
 5. **Reload** systemd and confirm the unit loaded.
-6. **Offer a restart** if the unit is running. Never restart unasked.
+6. **Offer a restart** if the unit is running. Never restart unasked. A start job that
+   ends as "done" is not proof: a container that exits straight away reports it too, so
+   read the unit's state afterwards.
 
 In a git folder, step 4 is a commit and push instead (section 5.2).
 
@@ -245,7 +252,9 @@ WantedBy=timers.target
 `UserNS=keep-id` matters: without it the process claims to be root while the
 socket sees the real user, and D-Bus refuses the login. The checkout lives in
 `~/.local/state/sooth-sync`, with a symlink in the quadlet folder pointing at
-`SYNC_PATH`, so one repository can serve several machines and shared folders.
+`SYNC_PATH`, so one repository can serve several machines and shared folders. A unit's
+`SourcePath` then names the file in the checkout, not the one in the quadlet folder, so
+compare resolved paths.
 
 **What starts a sync.** The timer, sooth after a push, "Sync now", or
 `systemctl --user start media-sync.service`. The sync quadlet has no `[Install]`
@@ -302,8 +311,10 @@ Steps 5 to 8 port v1's tested logic, with these gaps closed:
 
 The container has no podman. Steps 3 and 4 ask systemd, over the bus, to run the
 machine's own generator and `podman pull` as short transient units
-(`StartTransientUnit`). Phase 0 tests this. Bus access also means the sync can
-run commands as the user, so the guide says to protect the branch it follows.
+(`StartTransientUnit`), with `StandardOutputFile` and `StandardErrorFile` pointing into
+`~/.local/state/sooth-sync` so the container can read what they said. A failed one stays
+listed until `ResetFailedUnit`. Bus access also means the sync can run commands as the
+user, so the guide says to protect the branch it follows.
 
 **Editing.**
 
@@ -355,6 +366,14 @@ run commands as the user, so the guide says to protect the branch it follows.
   `HealthCmd=` with `Notify=healthy`, so an app that starts but does not work
   also counts as failed. This covers `podman auto-update` only. A major version
   switch or an edit that fails its health check raises an alert and stays as is.
+  Three things to handle, all seen in phase 0:
+  - The container is down until its start times out (`TimeoutStartSec=`, 90 s by
+    default), because podman doesn't give up when a check fails. An app that ignores the
+    stop signal adds up to 90 s more. Suggest a shorter time that suits the app.
+  - The tag still points at the bad image, so every later run tries it again, with the
+    same downtime. Show this on the Updates page and offer to pause updates for it.
+  - `podman-auto-update.service` succeeds even when it rolled something back. Alerts must
+    come from the container's own unit, and the last results from the service's log.
 - Show the version actually running, from the image's labels or by matching its
   digest. Say "unknown" rather than guess.
 - Images with no series tag stay pinned and get manual suggestions. `latest` gets
@@ -461,23 +480,38 @@ merged into `v2-small` regularly, until phase 7.
 
 ### Phase 0: prove the risky parts
 
-Throwaway code. Each answer is written into this file. This needs a Debian 13 machine
-with Podman 5.4 that may be broken and rebooted; there isn't one yet.
+Throwaway code, run on a Debian 13.8 server with Podman 5.4.2 and systemd 257.13, about
+230 ms away.
 
-- [ ] SSH and D-Bus to a real Debian 13 machine: status, start, signals, a
-      dropped connection, a reboot. So far tested only against a stand-in.
+- [x] SSH and D-Bus to a real Debian 13 machine: status, start, signals, a
+      dropped connection, a reboot.
+      **Works.** One call is one round trip. Connecting takes about 3 s at this distance,
+      1 s over a shared connection. A killed connection is noticed at once and a silent
+      one after 15 s (`ServerAliveInterval=5`, `ServerAliveCountMax=2`). Retrying every
+      2 s got it back by itself 16 s after the server booted. The reboots took from 1 to
+      over 2 minutes, so never stop retrying.
 - [ ] `sooth-sync` in a rootless container reaching the user bus with `keep-id`,
       with and without SELinux.
-- [ ] `sooth-sync` running the machine's generator and `podman pull` through
+      **Works without SELinux**, and is refused without `keep-id`, as expected. Files it
+      writes belong to the user. Still to do on a machine that enforces SELinux.
+- [x] `sooth-sync` running the machine's generator and `podman pull` through
       `StartTransientUnit`, and reading their result.
-- [ ] A symlinked quadlet folder on Podman 5.4: loading, reboot, relative paths.
-- [ ] `ExposeHostPort=` on pod members and `Network=host` containers starts
-      cleanly. The generator accepts it; actually running it is untested.
-- [ ] `podman auto-update` with a series tag, `Notify=healthy` and a broken image
+      **Works**, including failures and timeouts. The generator is
+      `/usr/lib/systemd/user-generators/podman-user-generator -dryrun -user` with
+      `QUADLET_UNIT_DIRS`. One bad file makes it exit 1 and name that file, while it still
+      prints the good ones.
+- [x] A symlinked quadlet folder on Podman 5.4: loading, reboot, relative paths.
+      **Works**, with drop-ins and subfolders. Relative paths start from the real folder.
+- [x] `ExposeHostPort=` on pod members and `Network=host` containers starts
+      cleanly.
+      **Works** for both, and the published pod port still answers.
+- [x] `podman auto-update` with a series tag, `Notify=healthy` and a broken image
       rolls back.
+      **Works**, with and without `Restart=on-failure`. Without `Notify=healthy` the broken
+      image stays. Section 5.3 lists three side effects.
 
-**Done when** all six have an answer. If one fails, change sections 4 and 5
-before going on.
+**Done when** all six have an answer. Only the SELinux half of the second is open. If it
+fails, change section 5.2 before phase 5; nothing earlier depends on it.
 
 ### Phase 1: foundations
 
