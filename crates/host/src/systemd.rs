@@ -1,0 +1,383 @@
+//! The user's systemd, over D-Bus.
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use quadlet::ServiceName;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
+use zbus::{MatchRule, Message, MessageStream, message};
+
+use crate::{Bus, Error, Result, Transport};
+
+const UNIT_INTERFACE: &str = "org.freedesktop.systemd1.Unit";
+const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit";
+
+/// How long to wait for a unit to start or stop. Podman may have to download
+/// an image first.
+const JOB: Duration = Duration::from_secs(15 * 60);
+
+/// name, description, load state, active state, sub state, followed unit,
+/// object path, job id, job type, job path
+type ListedUnit = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    OwnedObjectPath,
+    u32,
+    String,
+    OwnedObjectPath,
+);
+
+#[zbus::proxy(
+    interface = "org.freedesktop.systemd1.Manager",
+    default_service = "org.freedesktop.systemd1",
+    default_path = "/org/freedesktop/systemd1"
+)]
+trait Manager {
+    fn subscribe(&self) -> zbus::Result<()>;
+    fn reload(&self) -> zbus::Result<()>;
+    fn start_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
+    fn stop_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
+    fn restart_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
+    fn reset_failed_unit(&self, name: &str) -> zbus::Result<()>;
+    fn load_unit(&self, name: &str) -> zbus::Result<OwnedObjectPath>;
+    fn list_units_by_names(&self, names: &[&str]) -> zbus::Result<Vec<ListedUnit>>;
+
+    #[zbus(signal)]
+    fn job_removed(
+        &self,
+        id: u32,
+        job: ObjectPath<'_>,
+        unit: &str,
+        result: &str,
+    ) -> zbus::Result<()>;
+
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn environment(&self) -> zbus::Result<Vec<String>>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Active {
+    Active,
+    Reloading,
+    Inactive,
+    Failed,
+    Activating,
+    Deactivating,
+    /// Something newer than this program.
+    Other,
+}
+
+impl Active {
+    fn parse(state: &str) -> Self {
+        match state {
+            "active" => Self::Active,
+            "reloading" | "refreshing" => Self::Reloading,
+            "inactive" => Self::Inactive,
+            "failed" => Self::Failed,
+            "activating" => Self::Activating,
+            "deactivating" => Self::Deactivating,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitState {
+    /// False if systemd has no such unit: the quadlet is new and nothing was
+    /// reloaded yet, or podman rejects it.
+    pub loaded: bool,
+    pub active: Active,
+    /// systemd's finer state, such as `running` or `start-pre`.
+    pub sub: String,
+}
+
+/// More about one unit, for when it's looked at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Details {
+    /// Whether something that is started at boot wants it. This is systemd's
+    /// own conclusion, not what the file asks for.
+    pub starts_at_boot: bool,
+    /// Why it stopped, such as `exit-code` or `timeout`. `success` otherwise.
+    pub result: String,
+    /// The current state since when, in microseconds since 1970.
+    pub since: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Start,
+    Stop,
+    Restart,
+}
+
+/// What became of an [`Action`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    /// systemd's word for how the job ended. `done` only means that it was
+    /// carried out: a container that starts and exits at once is `done` too.
+    /// [`state`](Self::state) has the truth.
+    pub result: String,
+    pub state: UnitState,
+}
+
+/// Something that happened on the machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    State {
+        service: ServiceName,
+        active: Active,
+        sub: String,
+    },
+    /// systemd has read its units again. Any of them can be new or gone.
+    Reloaded,
+}
+
+#[derive(Debug)]
+pub struct Systemd {
+    bus: Bus,
+    manager: ManagerProxy<'static>,
+}
+
+impl Systemd {
+    pub async fn connect(transport: &Transport) -> Result<Self> {
+        let bus = transport.bus().await?;
+        let manager = ManagerProxy::builder(&bus.connection)
+            // Nothing read here is worth keeping a copy of.
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await?;
+        // Without this systemd sends no signals.
+        manager.subscribe().await?;
+        Ok(Self { bus, manager })
+    }
+
+    /// Waits until the connection is lost, and says why.
+    pub async fn lost(&self) -> Error {
+        self.bus.lost().await
+    }
+
+    /// The states of all these services, in one call.
+    pub async fn states(
+        &self,
+        services: &[ServiceName],
+    ) -> Result<BTreeMap<ServiceName, UnitState>> {
+        let names: Vec<&str> = services.iter().map(ServiceName::as_str).collect();
+        let units = self.manager.list_units_by_names(&names).await?;
+        Ok(units
+            .into_iter()
+            .filter_map(|(name, _, load, active, sub, ..)| {
+                let state = UnitState {
+                    loaded: load == "loaded",
+                    active: Active::parse(&active),
+                    sub,
+                };
+                Some((ServiceName::parse(&name)?, state))
+            })
+            .collect())
+    }
+
+    pub async fn state(&self, service: &ServiceName) -> Result<UnitState> {
+        let mut states = self.states(std::slice::from_ref(service)).await?;
+        states.remove(service).ok_or_else(|| Error::Unexpected {
+            what: "systemd".to_string(),
+            detail: format!("no state for {service}"),
+        })
+    }
+
+    pub async fn details(&self, service: &ServiceName) -> Result<Details> {
+        let path = self.manager.load_unit(service.as_str()).await?;
+        let properties = zbus::fdo::PropertiesProxy::builder(&self.bus.connection)
+            .destination("org.freedesktop.systemd1")?
+            .path(path)?
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await?;
+        let service_interface = "org.freedesktop.systemd1.Service";
+        let (unit, result) = tokio::try_join!(
+            properties.get_all(UNIT_INTERFACE.try_into().map_err(zbus::Error::from)?),
+            properties.get(
+                service_interface.try_into().map_err(zbus::Error::from)?,
+                "Result"
+            ),
+        )?;
+        let wanted_by = |key: &str| get::<Vec<String>>(&unit, key).unwrap_or_default();
+        Ok(Details {
+            starts_at_boot: wanted_by("WantedBy")
+                .iter()
+                .chain(&wanted_by("RequiredBy"))
+                .any(|t| t == "default.target"),
+            result: String::try_from(result).unwrap_or_default(),
+            since: get::<u64>(&unit, "StateChangeTimestamp").filter(|t| *t > 0),
+        })
+    }
+
+    /// Starts, stops or restarts a service, and waits until that is over.
+    pub async fn act(&self, service: &ServiceName, action: Action) -> Result<Outcome> {
+        // Listen first, so that a job that ends at once isn't missed.
+        let mut removed = self.manager.receive_job_removed().await?;
+        let name = service.as_str();
+        let job = match action {
+            Action::Start => self.manager.start_unit(name, "replace").await,
+            Action::Stop => self.manager.stop_unit(name, "replace").await,
+            Action::Restart => self.manager.restart_unit(name, "replace").await,
+        }?;
+        let finished = async {
+            while let Some(signal) = removed.next().await {
+                let args = signal.args()?;
+                if *args.job() == *job {
+                    return Ok(args.result().to_string());
+                }
+            }
+            Err(self.lost().await)
+        };
+        let result = tokio::time::timeout(JOB, finished)
+            .await
+            .unwrap_or_else(|_| {
+                Err(Error::Timeout {
+                    what: format!("waiting for {service}"),
+                    after: JOB,
+                })
+            })?;
+        let mut state = self.state(service).await?;
+        // A container that ignores the stop signal is killed, which systemd
+        // counts as a failure. The user asked for it to stop, and it did.
+        if action == Action::Stop && state.active == Active::Failed {
+            self.manager.reset_failed_unit(name).await?;
+            state = self.state(service).await?;
+        }
+        Ok(Outcome { result, state })
+    }
+
+    /// Makes systemd read its units again, which runs podman's generator.
+    /// Needed after any change to a quadlet.
+    pub async fn reload(&self) -> Result<()> {
+        Ok(self.manager.reload().await?)
+    }
+
+    /// The variables a quadlet's `${NAME}` can use.
+    pub async fn environment(&self) -> Result<BTreeMap<String, String>> {
+        let entries = self.manager.environment().await?;
+        Ok(entries
+            .iter()
+            .map(|e| e.split_once('=').unwrap_or((e, "")))
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect())
+    }
+
+    /// Everything that changes from now on. Read the states after calling
+    /// this, not before, or a change in between is lost.
+    pub async fn changes(&self) -> Result<Changes> {
+        let rule = |interface: &'static str, member: &'static str| {
+            MatchRule::builder()
+                .msg_type(message::Type::Signal)
+                .sender("org.freedesktop.systemd1")?
+                .interface(interface)?
+                .member(member)
+        };
+        let units = rule("org.freedesktop.DBus.Properties", "PropertiesChanged")?
+            .path_namespace(UNIT_PATH)?
+            .arg(0, UNIT_INTERFACE)?
+            .build();
+        let reloads = rule("org.freedesktop.systemd1.Manager", "Reloading")?.build();
+        let connection = &self.bus.connection;
+        let units = MessageStream::for_match_rule(units, connection, None).await?;
+        let reloads = MessageStream::for_match_rule(reloads, connection, None).await?;
+
+        // Signals nobody picks up block every reply on the same connection. So
+        // a task takes them at once, however busy the receiver is.
+        let (send, receive) = mpsc::unbounded_channel();
+        let mut signals = futures_util::stream::select(units, reloads);
+        let task = tokio::spawn(async move {
+            while let Some(Ok(signal)) = signals.next().await {
+                if let Some(change) = read_change(&signal)
+                    && send.send(change).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Ok(Changes { receive, task })
+    }
+}
+
+/// See [`Systemd::changes`].
+#[derive(Debug)]
+pub struct Changes {
+    receive: mpsc::UnboundedReceiver<Change>,
+    task: JoinHandle<()>,
+}
+
+impl Changes {
+    /// The next change. `None` when the connection is lost. Safe to use in
+    /// `select!`.
+    pub async fn next(&mut self) -> Option<Change> {
+        self.receive.recv().await
+    }
+}
+
+impl Drop for Changes {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn read_change(signal: &Message) -> Option<Change> {
+    let header = signal.header();
+    if header.member()?.as_str() == "Reloading" {
+        // Sent with true at the start and false at the end.
+        let starting: bool = signal.body().deserialize().ok()?;
+        return (!starting).then_some(Change::Reloaded);
+    }
+    let service = ServiceName::parse(&unit_name(header.path()?.as_str())?)?;
+    let body = signal.body();
+    let (_, changed, _): (String, HashMap<String, OwnedValue>, Vec<String>) =
+        body.deserialize().ok()?;
+    Some(Change::State {
+        service,
+        active: Active::parse(&get::<String>(&changed, "ActiveState")?),
+        sub: get(&changed, "SubState")?,
+    })
+}
+
+fn get<T: TryFrom<OwnedValue>>(properties: &HashMap<String, OwnedValue>, key: &str) -> Option<T> {
+    T::try_from(properties.get(key)?.try_clone().ok()?).ok()
+}
+
+/// The unit an object path stands for: systemd writes every byte that isn't a
+/// letter or digit as `_` and two hex digits.
+fn unit_name(path: &str) -> Option<String> {
+    let mut rest = path.strip_prefix(UNIT_PATH)?.strip_prefix('/')?;
+    let mut name = Vec::with_capacity(rest.len());
+    while let Some((plain, escaped)) = rest.split_once('_') {
+        name.extend_from_slice(plain.as_bytes());
+        name.push(u8::from_str_radix(escaped.get(..2)?, 16).ok()?);
+        rest = &escaped[2..];
+    }
+    name.extend_from_slice(rest.as_bytes());
+    String::from_utf8(name).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unit_names_from_paths() {
+        let name = |s: &str| unit_name(&format!("{UNIT_PATH}/{s}"));
+        assert_eq!(name("web_2eservice").as_deref(), Some("web.service"));
+        assert_eq!(
+            name("my_2dapp_40a_2eservice").as_deref(),
+            Some("my-app@a.service")
+        );
+        assert_eq!(name("caf_c3_a9_2eservice").as_deref(), Some("café.service"));
+        assert_eq!(name("broken_2"), None);
+        assert_eq!(unit_name("/org/freedesktop/systemd1"), None);
+    }
+}

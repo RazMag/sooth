@@ -96,10 +96,10 @@ the only place with two implementations. systemd, podman and file code are
 written once on top.
 
 ```rust
-pub enum Transport { Local(Local), Ssh(Ssh) }
+pub enum Transport { Local, Ssh(Arc<Ssh>) }
 
 impl Transport {
-    async fn bus(&self) -> Result<zbus::Connection>;
+    async fn bus(&self) -> Result<Bus>;                    // Bus::lost() says why it ended
     async fn run(&self, cmd: Cmd) -> Result<Output>;       // always has a timeout
     async fn stream(&self, cmd: Cmd) -> Result<Lines>;     // journalctl -f
 }
@@ -111,11 +111,13 @@ SSH rules:
   Set `BatchMode=yes`, keep-alives and connection sharing (`ControlMaster`).
 - D-Bus: `exec systemd-stdio-bridge -p unix:path=$XDG_RUNTIME_DIR/bus`. Pass the
   path explicitly: up to systemd 257, `--user` alone connects to the *system*
-  bus. Build the address with `zbus`'s `Unixexec::new`; the string form did not
-  decode percent-escaped arguments.
-- Commands: the remote command line is always the constant `exec sh -s`. The
+  bus. We start this `ssh` ourselves and hand `zbus` a socket: `zbus` can start
+  it too, but then its stderr is lost.
+- Commands: the remote command line is always the constant `exec sh -s`, and
+  this machine uses `sh -s` too. The
   script and its arguments go over stdin, so the remote login shell (fish, for
-  example) never parses our quoting. One tested function quotes arguments.
+  example) never parses our quoting. One tested function quotes arguments. The
+  script is wrapped in braces, so one that arrives cut off runs nothing.
 - Secret values go over stdin only: never in arguments, files or logs.
 - Capture `ssh`'s stderr. When `ssh` itself fails, D-Bus only reports "Unexpected EOF
   during handshake"; the real reason (timed out, reset, wrong key) is on stderr.
@@ -156,7 +158,12 @@ Every change takes this path, whether from the editor, a button or an update:
 2. **Check.** Stage a copy of the machine's quadlet tree, including drop-ins, in
    a temporary directory with the change applied. Run the generator there with
    `QUADLET_UNIT_DIRS`. Report only messages about the changed files. (v1 checks
-   the old files on disk, so one broken quadlet blocks every save.)
+   the old files on disk, so one broken quadlet blocks every save.) Two kinds of
+   mistake differ a lot:
+   - An unknown key or a missing reference loses that one unit.
+   - A line that isn't `Key=Value`, a section or a comment makes podman drop **every
+     quadlet in the same folder**, in 5.4 and 6.2 alike. Refuse to write such a
+     file, and if one is already there, say which other units it takes down.
 3. **Show the diff** and any warnings. The user confirms.
 4. **Write atomically** if the file's hash still matches; otherwise return a
    conflict with both versions.
@@ -499,7 +506,8 @@ Throwaway code, run on a Debian 13.8 server with Podman 5.4.2 and systemd 257.13
       **Works**, including failures and timeouts. The generator is
       `/usr/lib/systemd/user-generators/podman-user-generator -dryrun -user` with
       `QUADLET_UNIT_DIRS`. One bad file makes it exit 1 and name that file, while it still
-      prints the good ones.
+      prints the good ones, except when a line can't be read at all: then every quadlet
+      in that folder is missing (section 4.4).
 - [x] A symlinked quadlet folder on Podman 5.4: loading, reboot, relative paths.
       **Works**, with drop-ins and subfolders. Relative paths start from the real folder.
 - [x] `ExposeHostPort=` on pod members and `Network=host` containers starts
@@ -516,9 +524,16 @@ fails, change section 5.2 before phase 5; nothing earlier depends on it.
 ### Phase 1: foundations
 
 - [ ] Workspace, crates, CI, generated types, size limits.
-- [ ] `quadlet`: the lossless type; port naming, references, ports, version tags
+      **Partly done:** the workspace, crates and Rust checks. Types and size limits come
+      with the API and the Svelte app.
+- [x] `quadlet`: the lossless type; port naming, references, ports, version tags
       and their tests.
-- [ ] `host`: both transports, systemd, files, podman, journal.
+      Reading was checked against podman's generator, which differs from v1 in several
+      ways; `AGENTS.md` lists them. Not ported: v1's pod tree helpers, which the new Apps
+      list doesn't need, and env file parsing, which comes with the Env file tab.
+- [x] `host`: both transports, systemd, files, podman, journal. Secrets,
+      registry logins, `environment.d` and image update checks follow with
+      their pages.
 - [ ] Live model, event stream, login, API errors.
 - [ ] Svelte shell: navigation, theme, connection state.
 

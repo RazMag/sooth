@@ -16,13 +16,67 @@ request. See `README.md` for the user-facing description.
 Rust 2024 edition, stable toolchain. HTML is server-rendered with `maud`;
 interactivity is htmx + SSE plus a small bundled JS layer.
 
+## v2, in `crates/`
+
+v2 is a rewrite that follows `docs/v2-plan.md` and `docs/v2-frontend.md`. It
+grows in `crates/`, beside v1 in `src/`, on the `v2-small` branch. v1 stays
+untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
+**Everything below this section describes v1.**
+
+| Crate | State | Contains |
+|---|---|---|
+| `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
+| `crates/host` | Done for phase 1, except the live model | One machine: transport, systemd, podman, files, journal |
+| `crates/sync` | Empty | Git update and applying it |
+| `crates/server` | Empty | HTTP API, login, config, embedded UI. Becomes the `sooth` binary once v1 is gone |
+
+A crate may only depend on those above it. Lints are in the root `Cargo.toml`
+(`unwrap`/`expect` are denied outside tests).
+
+`crates/quadlet`:
+
+- `QuadletFile` (`file.rs`) keeps every byte. Parsing never fails: lines podman
+  can't read are kept and listed by `problems()`, and edits are refused until
+  they're fixed. All edits go through `set`/`add`/`replace`/`remove*`; a value
+  that wouldn't read back the same is refused.
+- **Its reading rules are podman's, not systemd's or v1's**: case-sensitive
+  names, last duplicate wins, an empty value resets, repeated sections merge,
+  and `\` joins lines with nothing in between and carries on past blank lines.
+  Change one only if podman does, and extend `tests/podman.rs`.
+- `Unit::service()` honours `ServiceName=`. Never work a service name out from
+  the file name alone.
+- `refs` covers `Mount=`, `.kube` and `.build` too, so "used by nothing" can be
+  trusted when offering to delete.
+- `tests/properties.rs` checks any file round-trips and an edit changes only its
+  line. `just test-podman` compares the crate with the installed podman.
+
+`crates/host`:
+
+- `Transport` (`transport.rs`) is the only code that knows whether a machine is
+  local or behind SSH. Everything else goes through `run`, `output`, `stream`
+  and `bus`, so never use `std::fs` or `Command` for something on a machine.
+- A `Cmd` is a POSIX `sh` script sent to `sh -s` over stdin. Changing values go
+  in with `arg()` and are used as `"$1"`; never format them into the script. To
+  give a program a secret: `printf %s "$1" | program`.
+- `files` reads the whole folder in one round trip and writes only if the file
+  still has the text the edit was based on (`Revision`). `check` runs podman's
+  generator on a copy, before and after a change, and reports only what's new,
+  including services that would disappear.
+- `Systemd::act` waits for the job and then reads the state. A job that is
+  `done` says nothing about the container still running.
+- `Systemd::changes` always drains its signals: unread ones would block every
+  other reply on that connection.
+- `just test-machine [host]` runs the tests on this machine or over SSH. Run
+  both after a change here; CI runs neither. Never write a real host name into
+  the repo.
+
 ## Commands
 
 ```sh
 cargo run                 # serve (rebuilds static/ from frontend/** if Node is set up)
-cargo test                # unit tests live in-module (#[cfg(test)]); no integration suite
-cargo clippy --all-targets
-cargo fmt --check
+cargo test --workspace    # v1's unit tests live in-module (#[cfg(test)]); crates/ also have tests/
+cargo clippy --workspace --all-targets
+cargo fmt --all --check
 npm ci && npm run build   # rebuild static/style.css + static/app.js after a frontend/** edit
 npm run watch             # sub-second static/ rebuilds while iterating; debug server re-reads per request
 scripts/run-dev.sh      # run against a throwaway scratch quadlet dir + its own empty config
