@@ -536,8 +536,7 @@ fails, change section 5.2 before phase 5; nothing earlier depends on it.
 
 ### Phase 1: foundations
 
-- [ ] Workspace, crates, CI, generated types, size limits.
-      **Partly done:** all but the size limits, which come with the Svelte app.
+- [x] Workspace, crates, CI, generated types, size limits.
 - [x] `quadlet`: the lossless type; port naming, references, ports, version tags
       and their tests.
       Reading was checked against podman's generator, which differs from v1 in several
@@ -548,11 +547,14 @@ fails, change section 5.2 before phase 5; nothing earlier depends on it.
       their pages.
 - [x] Live model, event stream, login, API errors.
       **Done**, tried with this machine and the phase 0 server, including a connection
-      that is cut. Still to do for this phase: a server that reboots, with the app open.
-- [ ] Svelte shell: navigation, theme, connection state.
+      that is cut and a server that reboots with the app open.
+- [x] Svelte shell: navigation, theme, connection state.
+      **Done**, with login, a plain Apps list and a first Overview: 31 KB of JavaScript.
+      Resources, Updates and Machines only say that they aren't built yet. The checks in a
+      real browser (axe, screenshots, no outside requests) are still to come.
 
 **Done when** the app lists units from one local and one SSH machine, live, and
-survives the SSH machine rebooting.
+survives the SSH machine rebooting. **Done.**
 
 ### Phase 2: daily use
 

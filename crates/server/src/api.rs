@@ -1,4 +1,4 @@
-//! The routes under `/api`.
+//! The routes under `/api`. The interface answers all others.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -17,6 +17,7 @@ use crate::auth::{Attempts, Sessions, is_password};
 use crate::error::ApiError;
 use crate::events::events;
 use crate::types::{ErrorCode, Login};
+use crate::web::web;
 use crate::{Config, Machines};
 
 const COOKIE: &str = "sooth";
@@ -69,7 +70,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/session", post(login))
         .route("/healthz", get(StatusCode::OK))
         .merge(for_users)
-        .fallback(async || ApiError::new(ErrorCode::NotFound, "there is nothing at this address"))
+        .fallback_service(web().with_state(app.clone()))
         .layer(middleware::from_fn(only_own_pages))
         .layer(TraceLayer::new_for_http())
         .with_state(app)

@@ -216,3 +216,23 @@ async fn events_end_with_the_session() {
     server.shutdown.cancel();
     while event(&mut other_open).await.is_some() {}
 }
+
+/// Whether or not the interface was built.
+#[tokio::test]
+async fn pages_run_nothing_from_elsewhere() {
+    let server = Server::start();
+    for path in ["/", "/apps/local/web", "/icon.svg"] {
+        let page = server.get(path, "").await;
+        let policy = page.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(policy.contains("default-src 'none'"), "{policy}");
+        assert!(!policy.contains("unsafe"), "{policy}");
+        assert_eq!(page.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    }
+    // Not the app's start page, which a browser would try to run.
+    for path in ["/assets/old-hash.js", "/api", "/api/apps"] {
+        let nothing = error(server.get(path, "").await).await;
+        assert_eq!(nothing, is(404, "notFound"), "{path}");
+    }
+}

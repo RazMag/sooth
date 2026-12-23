@@ -1,4 +1,4 @@
-//! The HTTP API, login and config, and in time self-update and the embedded UI.
+//! The HTTP API, login, config and the embedded interface, and in time self-update.
 //!
 //! Everything a page shows comes from the machines' live models: a request
 //! reads those and never waits for a machine. A library as well as the
@@ -12,6 +12,7 @@ mod events;
 mod machines;
 mod run;
 mod types;
+mod web;
 
 pub use api::{App, router};
 pub use auth::hash_password;

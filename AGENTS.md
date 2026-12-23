@@ -16,7 +16,7 @@ request. See `README.md` for the user-facing description.
 Rust 2024 edition, stable toolchain. HTML is server-rendered with `maud`;
 interactivity is htmx + SSE plus a small bundled JS layer.
 
-## v2, in `crates/`
+## v2, in `crates/` and `web/`
 
 v2 is a rewrite that follows `docs/v2-plan.md` and `docs/v2-frontend.md`. It
 grows in `crates/`, beside v1 in `src/`, on the `v2-small` branch. v1 stays
@@ -28,7 +28,8 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, the live model |
 | `crates/sync` | Empty | Git update and applying it |
-| `crates/server` | Config, login, errors, event stream | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
+| `crates/server` | Config, login, errors, event stream, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
+| `web/` | Login, top bar, plain Apps list, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -97,6 +98,29 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   a test fails while `web/src/api/types.ts` is out of date. A quadlet's text
   isn't in the event stream, because it can hold passwords.
 - An error is an `ApiError` with an `ErrorCode`. The code decides the status.
+- `web.rs` serves `web/dist` for every address that isn't under `/api`. It's
+  inside release builds; debug builds read it from disk. It may be missing, so
+  Rust builds without Node, and tests must pass either way.
+- Its content policy allows nothing inline: no inline scripts, and no `style`
+  attributes in HTML.
+
+`web/` (it has its own `package.json`; the one at the top is v1's):
+
+- `just dev2` builds everything and starts v2, with its settings in `dev.toml`
+  (not in git: it can name real hosts).
+- `just web` builds it, `just web-check` runs what CI does. While working on it,
+  run `cargo run -p server` and `npm run dev` in `web/`; `SOOTH_URL` says where
+  the server is if not on port 8420.
+- `state/machines.svelte.ts` is the copy of the server's model, and only the
+  event stream writes to it. After an action, wait for the stream; don't change
+  the page yourself. Machines are replaced, never changed in place.
+- `api/` and `status.ts` know nothing about Svelte, so they can be tested in Node.
+- Colours and sizes come from `styles/tokens.css`. Tailwind's own are switched
+  off, and a test fails on a colour anywhere else.
+- `ui/` knows nothing about sooth and imports nothing from `pages/`.
+- A status is always a dot and a word. What was last known of a machine that is
+  offline is shown greyed out, not as if it were true.
+- `size.mjs` fails the build if the first load is over 80 KB of JavaScript.
 
 ## Commands
 
