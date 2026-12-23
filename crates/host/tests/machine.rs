@@ -1,0 +1,433 @@
+//! Runs against a real machine: this one, or the one `SOOTH_TEST_HOST` names
+//! in the form `ssh` takes. `just test-machine [host]`.
+//!
+//! Leaves the machine as it was. Quadlets go to a temporary folder, and units
+//! have names of their own in the folder systemd forgets at reboot.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::time::{Duration, Instant};
+
+use host::files::{FilePath, Files, Revision, WriteError};
+use host::systemd::{Action, Active, Change, Systemd};
+use host::{Cmd, Error, SshHost, SshProblem, Transport};
+use quadlet::ServiceName;
+
+fn machine() -> Transport {
+    match std::env::var("SOOTH_TEST_HOST") {
+        Ok(host) if !host.is_empty() => {
+            Transport::ssh(SshHost::parse(&host).expect("a host")).unwrap()
+        }
+        _ => Transport::Local,
+    }
+}
+
+async fn sh(machine: &Transport, script: &str, args: &[&str]) -> String {
+    let cmd = args
+        .iter()
+        .fold(Cmd::script("test", script), |c, a| c.arg(*a));
+    machine.run(cmd).await.unwrap().text().trim().to_string()
+}
+
+fn path(p: &str) -> FilePath {
+    FilePath::parse(p).unwrap()
+}
+
+/// An empty quadlet folder. Removed by [`Folder::remove`]; a failed test
+/// leaves it, to be looked at.
+struct Folder {
+    machine: Transport,
+    dir: String,
+    files: Files,
+}
+
+impl Folder {
+    async fn new() -> Self {
+        let machine = machine();
+        let script = "mktemp -d \"$XDG_RUNTIME_DIR/sooth-test-XXXXXX\"";
+        let dir = sh(&machine, script, &[]).await;
+        let files = Files::at(machine.clone(), &format!("{dir}/q"));
+        Self {
+            machine,
+            dir,
+            files,
+        }
+    }
+
+    async fn sh(&self, script: &str) -> String {
+        let script = format!("cd \"$1/q\" || exit 1\n{script}");
+        sh(&self.machine, &script, &[&self.dir]).await
+    }
+
+    async fn remove(self) {
+        sh(&self.machine, "rm -r -- \"$1\"", &[&self.dir]).await;
+    }
+}
+
+/// A unit that isn't a quadlet, so that no image is needed.
+struct TestUnit {
+    machine: Transport,
+    service: ServiceName,
+}
+
+impl TestUnit {
+    async fn new(name: &str, service: &str) -> Self {
+        let machine = machine();
+        let name = format!("sooth-test-{}-{name}.service", std::process::id());
+        let script = "mkdir -p \"$XDG_RUNTIME_DIR/systemd/user\"\n\
+                      printf %s \"$2\" > \"$XDG_RUNTIME_DIR/systemd/user/$1\"";
+        sh(&machine, script, &[&name, service]).await;
+        Self {
+            machine,
+            service: ServiceName::parse(&name).unwrap(),
+        }
+    }
+
+    async fn remove(self) {
+        let script = "systemctl --user stop \"$1\"\n\
+                      rm \"$XDG_RUNTIME_DIR/systemd/user/$1\"\n\
+                      systemctl --user reset-failed \"$1\" 2>/dev/null\n\
+                      systemctl --user daemon-reload";
+        sh(&self.machine, script, &[self.service.as_str()]).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn commands() {
+    let machine = machine();
+    let odd = "it's $(id) `id` \"x\" \\ \n\ttab é 😀 -n %s";
+    let echo = Cmd::script("test", "printf %s \"$1\"").arg(odd);
+    assert_eq!(machine.run(echo).await.unwrap().text(), odd);
+    assert_eq!(sh(&machine, "echo $#", &["", "a b", ""]).await, "3");
+
+    // More than any pipe holds, both ways.
+    let long = "0123456789abcdef".repeat(200_000);
+    let echo = Cmd::script("test", "printf %s \"$1\"; printf %s \"$1\" >&2").arg(&long);
+    let out = machine.run(echo).await.unwrap();
+    assert!(out.text() == long && out.stderr == long);
+
+    let fail = |code: &str| Cmd::script("test", &format!("echo no >&2; exit {code}"));
+    let error = machine.run(fail("7")).await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Failed { code: 7, message, .. } if message == "no"),
+        "{error:?}"
+    );
+    // ssh's own exit code can't be mistaken for the script's.
+    let error = machine.run(fail("255")).await.unwrap_err();
+    assert!(
+        matches!(error, Error::Failed { code: 254, .. }),
+        "{error:?}"
+    );
+
+    let started = Instant::now();
+    let slow = Cmd::program(&["sleep", "20"]).timeout(Duration::from_secs(1));
+    let error = machine.run(slow).await.unwrap_err();
+    assert!(matches!(error, Error::Timeout { .. }), "{error:?}");
+    assert!(started.elapsed() < Duration::from_secs(3));
+
+    // A secret isn't in any process's arguments.
+    let ps =
+        "printf %s \"$1\" | cat >/dev/null; case $(ps -eo args) in *\"$2$3\"*) echo seen;; esac";
+    let seen = sh(&machine, ps, &["sooth-se-cret", "sooth-se", "-cret"]).await;
+    assert_eq!(seen, "");
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn facts() {
+    let facts = machine().facts().await.unwrap();
+    println!("{facts:#?}");
+    assert!(!facts.hostname.is_empty() && !facts.user.is_empty() && !facts.system.is_empty());
+    assert!(facts.podman.unwrap().major >= 5);
+    assert!(facts.systemd.unwrap().major >= 250);
+    assert!(facts.generator);
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn reading_and_writing() {
+    let t = Folder::new().await;
+    let files = &t.files;
+
+    // The folder doesn't exist yet.
+    let tree = files.read_tree().await.unwrap();
+    assert!(tree.units.is_empty() && tree.folders.is_empty());
+    let nothing = files.stamp().await.unwrap();
+    assert_eq!(tree.stamp, nothing);
+
+    let web = path("media/web.container");
+    let one = "[Container]\nImage=one # é\n\n";
+    files.write(&web, one, None).await.unwrap();
+    let conf = path("media/web.container.d/10-a.conf");
+    files.write(&conf, "[Container]\n", None).await.unwrap();
+    files
+        .write(&path("env/web.env"), "PASSWORD=x\n", None)
+        .await
+        .unwrap();
+    t.sh(
+        "mkdir empty .git; echo x > .git/no.container; echo x > readme.md
+          printf 'a\\377' > bad.volume; echo > 'two words.pod'
+          mkdir ../elsewhere; echo '[Network]' > ../elsewhere/a.network; ln -s ../elsewhere linked
+          echo > media/web.container.d/no.container; ln -s /nowhere broken.container",
+    )
+    .await;
+    let modes = t.sh("stat -c %a media/web.container env/web.env").await;
+    assert_eq!(modes, "644\n600");
+
+    let tree = files.read_tree().await.unwrap();
+    let units: Vec<_> = tree
+        .units
+        .iter()
+        .map(|u| FilePath::of(u).to_string())
+        .collect();
+    assert_eq!(
+        units,
+        ["linked/a.network", "two words.pod", "media/web.container"]
+    );
+    assert_eq!(tree.units[2].file.to_string(), one);
+    let folders: Vec<_> = tree.folders.iter().map(|f| f.as_str()).collect();
+    assert_eq!(folders, ["empty", "env", "linked", "media"]);
+    assert_eq!(tree.drop_ins.keys().collect::<Vec<_>>(), [&conf]);
+    assert_eq!(tree.not_text, [path("bad.volume")]);
+    assert_eq!(files.stamp().await.unwrap(), tree.stamp);
+    assert_eq!(files.read(&web).await.unwrap().as_deref(), Some(one));
+    assert_eq!(files.read(&path("gone.pod")).await.unwrap(), None);
+
+    // An edit keeps the file's mode, and is noticed.
+    t.sh("chmod 640 media/web.container").await;
+    let two = "[Container]\nImage=two";
+    files
+        .write(&web, two, Some(&Revision::of(one)))
+        .await
+        .unwrap();
+    assert_eq!(t.sh("stat -c %a media/web.container").await, "640");
+    assert_ne!(files.stamp().await.unwrap(), tree.stamp);
+
+    // Based on an old version, or on none: refused, with what is there now.
+    for based_on in [Some(Revision::of(one)), None] {
+        let refused = files.write(&web, "x", based_on.as_ref()).await.unwrap_err();
+        assert!(
+            matches!(&refused, WriteError::Conflict { current: Some(c) } if c == two),
+            "{refused:?}"
+        );
+    }
+    let refused = files.remove(&web, &Revision::of(one)).await.unwrap_err();
+    assert!(matches!(refused, WriteError::Conflict { .. }));
+    assert_eq!(files.read(&web).await.unwrap().as_deref(), Some(two));
+
+    files.remove(&web, &Revision::of(two)).await.unwrap();
+    let refused = files
+        .write(&web, "x", Some(&Revision::of(two)))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, WriteError::Conflict { current: None }));
+
+    // Writing through a link changes the file, not the link.
+    t.sh("echo old > ../real; ln -s ../real l.volume").await;
+    let old = Revision::of("old\n");
+    files
+        .write(&path("l.volume"), "new", Some(&old))
+        .await
+        .unwrap();
+    assert_eq!(
+        t.sh("cat ../real; test -L l.volume && echo link").await,
+        "newlink"
+    );
+    assert_eq!(t.sh("find .. -name '.sooth-*'").await, "");
+    t.remove().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn checking_a_change() {
+    let t = Folder::new().await;
+    let good = "[Container]\nImage=quay.io/a/b:1\n";
+    let known = "[Container]\nImage=quay.io/a/b:1\nNoSuchKey=1\n";
+    for (file, text) in [
+        ("a.container", good),
+        ("known.container", known),
+        ("other/b.container", good),
+    ] {
+        t.files.write(&path(file), text, None).await.unwrap();
+    }
+    let service = |n: &str| ServiceName::parse(n).unwrap();
+    let before = t.files.stamp().await.unwrap();
+    let check = async |file: &str, text: Option<&str>| {
+        let change = (path(file), text.map(str::to_string));
+        t.files.check(&[change]).await.unwrap()
+    };
+
+    // Fine. What was already wrong isn't mentioned.
+    let ok = check("new/c.container", Some(good)).await;
+    assert!(ok.errors.is_empty() && ok.lost.is_empty(), "{ok:?}");
+    assert!(ok.generated[&service("c.service")].contains("quay.io/a/b:1"));
+
+    let wrong = check("a.container", Some(known)).await;
+    assert_eq!(wrong.errors.len(), 1, "{wrong:?}");
+    assert!(wrong.errors[0].contains("a.container"));
+    assert_eq!(wrong.lost, [service("a.service")]);
+
+    // One unreadable line takes the folder's other quadlets with it.
+    let broken = check("d.container", Some("[Container]\nnonsense\n")).await;
+    assert!(!broken.errors.is_empty(), "{broken:?}");
+    assert_eq!(broken.lost, [service("a.service")], "{broken:?}");
+    assert!(broken.generated.contains_key(&service("b.service")));
+
+    let removed = check("a.container", None).await;
+    assert_eq!(removed.lost, [service("a.service")]);
+
+    // A drop-in counts too.
+    let drop_in = check(
+        "a.container.d/x.conf",
+        Some("[Container]\nImage=quay.io/a/c:2\n"),
+    )
+    .await;
+    assert!(drop_in.generated[&service("a.service")].contains("quay.io/a/c:2"));
+
+    assert_eq!(t.files.stamp().await.unwrap(), before);
+    let left = "ls -d \"$XDG_RUNTIME_DIR\"/sooth-check-* 2>/dev/null || true";
+    assert_eq!(sh(&t.machine, left, &[]).await, "");
+    t.remove().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn units() {
+    // Ignores the stop signal, so that systemd has to kill it.
+    let stubborn = "[Service]\nTimeoutStopSec=1\nExecStart=/bin/sh -c 'trap \"\" TERM; while :; do sleep 0.2; done'\n";
+    let unit = TestUnit::new("stubborn", stubborn).await;
+    let broken = TestUnit::new("broken", "[Service]\nExecStart=/bin/false\n").await;
+    let systemd = Systemd::connect(&unit.machine).await.unwrap();
+    let mut changes = systemd.changes().await.unwrap();
+    systemd.reload().await.unwrap();
+
+    let missing = ServiceName::parse("sooth-test-no-such.service").unwrap();
+    let all = [
+        unit.service.clone(),
+        broken.service.clone(),
+        missing.clone(),
+    ];
+    let states = systemd.states(&all).await.unwrap();
+    assert_eq!(states.len(), 3, "{states:?}");
+    assert!(states[&unit.service].loaded && !states[&missing].loaded);
+    assert_eq!(states[&unit.service].active, Active::Inactive);
+
+    let started = systemd.act(&unit.service, Action::Start).await.unwrap();
+    assert_eq!(started.state.active, Active::Active);
+    assert_eq!(started.state.sub, "running");
+    let details = systemd.details(&unit.service).await.unwrap();
+    assert!(details.since.is_some() && !details.starts_at_boot);
+
+    // Or it's stopped before the shell gets to ignoring the signal.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let stopped = systemd.act(&unit.service, Action::Stop).await.unwrap();
+    assert_eq!(stopped.state.active, Active::Inactive, "{stopped:?}");
+
+    // The job is done, the service isn't running.
+    systemd.act(&broken.service, Action::Start).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let state = systemd.state(&broken.service).await.unwrap();
+    assert_eq!(state.active, Active::Failed);
+    let details = systemd.details(&broken.service).await.unwrap();
+    assert_eq!(details.result, "exit-code");
+    assert!(systemd.act(&missing, Action::Start).await.is_err());
+
+    let (mut reloaded, mut seen) = (false, Vec::new());
+    let wait = Duration::from_millis(500);
+    while let Ok(Some(change)) = tokio::time::timeout(wait, changes.next()).await {
+        match change {
+            Change::Reloaded => reloaded = true,
+            Change::State {
+                service, active, ..
+            } if service == unit.service => seen.push(active),
+            Change::State { .. } => {}
+        }
+    }
+    assert!(reloaded);
+    assert!(seen.contains(&Active::Active), "{seen:?}");
+    assert!(seen.contains(&Active::Deactivating), "{seen:?}");
+    assert_eq!(seen.last(), Some(&Active::Inactive), "{seen:?}");
+    assert!(systemd.environment().await.unwrap().contains_key("PATH"));
+    unit.remove().await;
+    broken.remove().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn logs() {
+    let text = "[Service]\nExecStart=/bin/sh -c 'echo one; echo two; sleep 2; echo three; exec sleep 60'\n";
+    let unit = TestUnit::new("logs", text).await;
+    let systemd = Systemd::connect(&unit.machine).await.unwrap();
+    systemd.reload().await.unwrap();
+    systemd.act(&unit.service, Action::Start).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let own = |l: &host::journal::LogLine| ["one", "two", "three"].contains(&&*l.message);
+    let old = unit.machine.logs(&unit.service, 50).await.unwrap();
+    let run = old.iter().find(|l| own(l)).unwrap().run.clone();
+    assert!(run.is_some());
+    // systemd's own lines are told to be from the same run.
+    let started = old.iter().find(|l| l.message.starts_with("Started"));
+    assert_eq!(started.unwrap().run, run, "{old:#?}");
+
+    let mut logs = unit.machine.follow_logs(&unit.service, 50).await.unwrap();
+    let mut seen = Vec::new();
+    while seen.len() < 3 {
+        let next = tokio::time::timeout(Duration::from_secs(10), logs.next()).await;
+        let line = next.expect("a line in time").unwrap().unwrap();
+        if own(&line) {
+            seen.push(line.message);
+        }
+    }
+    assert_eq!(seen, ["one", "two", "three"]);
+
+    unit.remove().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn nothing_runs_on_when_nobody_listens() {
+    let machine = machine();
+    // Says nothing, so it can't notice by itself that nobody is there.
+    let length = format!("7{}.5", std::process::id());
+    let quiet = Cmd::script("test", "echo ready; exec sleep \"$1\"").arg(&length);
+    let mut lines = machine.stream(quiet).await.unwrap();
+    assert_eq!(lines.next().await.unwrap().as_deref(), Some("ready"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let count = "pgrep -fxc \"sleep $1\" || true";
+    assert_eq!(sh(&machine, count, &[&length]).await, "1");
+    drop(lines);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(sh(&machine, count, &[&length]).await, "0");
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn podman() {
+    let machine = machine();
+    println!("{:?}", machine.health().await.unwrap());
+    let images = sh(&machine, "podman images -q | head -n 3", &[]).await;
+    let mut images: Vec<&str> = images.lines().collect();
+    let here = images.len();
+    images.extend(["localhost/sooth-no-such:1", "--help"]);
+    let ports = machine.exposed_ports(&images).await.unwrap();
+    println!("{ports:?}");
+    assert_eq!(ports.len(), here);
+    let error = machine.pull("localhost/sooth-no-such:1").await.unwrap_err();
+    println!("{error}");
+    assert!(matches!(error, Error::Failed { .. }));
+}
+
+/// Nothing to do with the machine under test, but it needs `ssh`.
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn nobody_answers() {
+    let nobody = Transport::ssh(SshHost::parse("ssh://127.0.0.1:1").unwrap()).unwrap();
+    let is_right =
+        |e: &Error| matches!(e, Error::Ssh(SshProblem::Unreachable(m)) if m.contains("refused"));
+    let error = nobody.run(Cmd::program(&["true"])).await.unwrap_err();
+    assert!(is_right(&error), "{error:?}");
+    let error = nobody.bus().await.unwrap_err();
+    assert!(is_right(&error), "{error:?}");
+}

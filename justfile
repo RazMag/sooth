@@ -27,6 +27,10 @@ test:
 test-podman:
     cargo test -p quadlet --test podman -- --ignored
 
+# Test crates/host on this machine, or on another one: `just test-machine me@nas`.
+test-machine HOST="":
+    SOOTH_TEST_HOST={{quote(HOST)}} cargo test -p host --test machine --test connection -- --ignored
+
 # Format the Rust source in place.
 fmt:
     cargo fmt --all

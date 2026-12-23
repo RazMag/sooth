@@ -11,6 +11,13 @@ mod error;
 mod ssh;
 mod transport;
 
+pub mod check;
+pub mod facts;
+pub mod files;
+pub mod journal;
+pub mod podman;
+pub mod systemd;
+
 pub use command::{Cmd, Output};
 pub use error::{Error, Result, SshProblem};
 pub use ssh::SshHost;
