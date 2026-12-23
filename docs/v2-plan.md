@@ -156,7 +156,12 @@ Every change takes this path, whether from the editor, a button or an update:
 2. **Check.** Stage a copy of the machine's quadlet tree, including drop-ins, in
    a temporary directory with the change applied. Run the generator there with
    `QUADLET_UNIT_DIRS`. Report only messages about the changed files. (v1 checks
-   the old files on disk, so one broken quadlet blocks every save.)
+   the old files on disk, so one broken quadlet blocks every save.) Two kinds of
+   mistake differ a lot:
+   - An unknown key or a missing reference loses that one unit.
+   - A line that isn't `Key=Value`, a section or a comment makes podman drop **every
+     quadlet in the same folder**, in 5.4 and 6.2 alike. Refuse to write such a
+     file, and if one is already there, say which other units it takes down.
 3. **Show the diff** and any warnings. The user confirms.
 4. **Write atomically** if the file's hash still matches; otherwise return a
    conflict with both versions.
@@ -499,7 +504,8 @@ Throwaway code, run on a Debian 13.8 server with Podman 5.4.2 and systemd 257.13
       **Works**, including failures and timeouts. The generator is
       `/usr/lib/systemd/user-generators/podman-user-generator -dryrun -user` with
       `QUADLET_UNIT_DIRS`. One bad file makes it exit 1 and name that file, while it still
-      prints the good ones.
+      prints the good ones, except when a line can't be read at all: then every quadlet
+      in that folder is missing (section 4.4).
 - [x] A symlinked quadlet folder on Podman 5.4: loading, reboot, relative paths.
       **Works**, with drop-ins and subfolders. Relative paths start from the real folder.
 - [x] `ExposeHostPort=` on pod members and `Network=host` containers starts
@@ -516,8 +522,13 @@ fails, change section 5.2 before phase 5; nothing earlier depends on it.
 ### Phase 1: foundations
 
 - [ ] Workspace, crates, CI, generated types, size limits.
-- [ ] `quadlet`: the lossless type; port naming, references, ports, version tags
+      **Partly done:** the workspace, crates and Rust checks. Types and size limits come
+      with the API and the Svelte app.
+- [x] `quadlet`: the lossless type; port naming, references, ports, version tags
       and their tests.
+      Reading was checked against podman's generator, which differs from v1 in several
+      ways; `AGENTS.md` lists them. Not ported: v1's pod tree helpers, which the new Apps
+      list doesn't need, and env file parsing, which comes with the Env file tab.
 - [ ] `host`: both transports, systemd, files, podman, journal.
 - [ ] Live model, event stream, login, API errors.
 - [ ] Svelte shell: navigation, theme, connection state.
