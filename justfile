@@ -21,19 +21,23 @@ run:
 
 # Run the unit tests.
 test:
-    cargo test
+    cargo test --workspace
+
+# Compare crates/quadlet with this machine's podman (5.4 or newer).
+test-podman:
+    cargo test -p quadlet --test podman -- --ignored
 
 # Format the Rust source in place.
 fmt:
-    cargo fmt
+    cargo fmt --all
 
 # Fail if the Rust source isn't formatted (what CI runs).
 fmt-check:
-    cargo fmt --check
+    cargo fmt --all --check
 
 # Lint with clippy, denying warnings (what CI runs).
 lint:
-    cargo clippy --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets -- -D warnings
 
 # fmt-check + lint + test, no frontend rebuild.
 check: fmt-check lint test
@@ -54,6 +58,6 @@ dev *ARGS:
 # Mirrors .github/workflows/ci.yml locally: rebuild frontend (fail if static/ is stale), then fmt/clippy/test.
 ci: frontend
     git diff --exit-code -- static/style.css static/app.js
-    SOOTH_SKIP_FRONTEND_BUILD=1 cargo fmt --check
-    SOOTH_SKIP_FRONTEND_BUILD=1 cargo clippy --all-targets -- -D warnings
-    SOOTH_SKIP_FRONTEND_BUILD=1 cargo test
+    SOOTH_SKIP_FRONTEND_BUILD=1 cargo fmt --all --check
+    SOOTH_SKIP_FRONTEND_BUILD=1 cargo clippy --workspace --all-targets -- -D warnings
+    SOOTH_SKIP_FRONTEND_BUILD=1 cargo test --workspace
