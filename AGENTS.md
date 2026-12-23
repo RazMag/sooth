@@ -26,7 +26,7 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | Crate | State | Contains |
 |---|---|---|
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
-| `crates/host` | Empty | One machine: transport, systemd, podman, files, live model |
+| `crates/host` | Done for phase 1, except the live model | One machine: transport, systemd, podman, files, journal |
 | `crates/sync` | Empty | Git update and applying it |
 | `crates/server` | Empty | HTTP API, login, config, embedded UI. Becomes the `sooth` binary once v1 is gone |
 
@@ -49,6 +49,26 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   trusted when offering to delete.
 - `tests/properties.rs` checks any file round-trips and an edit changes only its
   line. `just test-podman` compares the crate with the installed podman.
+
+`crates/host`:
+
+- `Transport` (`transport.rs`) is the only code that knows whether a machine is
+  local or behind SSH. Everything else goes through `run`, `output`, `stream`
+  and `bus`, so never use `std::fs` or `Command` for something on a machine.
+- A `Cmd` is a POSIX `sh` script sent to `sh -s` over stdin. Changing values go
+  in with `arg()` and are used as `"$1"`; never format them into the script. To
+  give a program a secret: `printf %s "$1" | program`.
+- `files` reads the whole folder in one round trip and writes only if the file
+  still has the text the edit was based on (`Revision`). `check` runs podman's
+  generator on a copy, before and after a change, and reports only what's new,
+  including services that would disappear.
+- `Systemd::act` waits for the job and then reads the state. A job that is
+  `done` says nothing about the container still running.
+- `Systemd::changes` always drains its signals: unread ones would block every
+  other reply on that connection.
+- `just test-machine [host]` runs the tests on this machine or over SSH. Run
+  both after a change here; CI runs neither. Never write a real host name into
+  the repo.
 
 ## Commands
 

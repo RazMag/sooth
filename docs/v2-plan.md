@@ -96,10 +96,10 @@ the only place with two implementations. systemd, podman and file code are
 written once on top.
 
 ```rust
-pub enum Transport { Local(Local), Ssh(Ssh) }
+pub enum Transport { Local, Ssh(Arc<Ssh>) }
 
 impl Transport {
-    async fn bus(&self) -> Result<zbus::Connection>;
+    async fn bus(&self) -> Result<Bus>;                    // Bus::lost() says why it ended
     async fn run(&self, cmd: Cmd) -> Result<Output>;       // always has a timeout
     async fn stream(&self, cmd: Cmd) -> Result<Lines>;     // journalctl -f
 }
@@ -111,11 +111,13 @@ SSH rules:
   Set `BatchMode=yes`, keep-alives and connection sharing (`ControlMaster`).
 - D-Bus: `exec systemd-stdio-bridge -p unix:path=$XDG_RUNTIME_DIR/bus`. Pass the
   path explicitly: up to systemd 257, `--user` alone connects to the *system*
-  bus. Build the address with `zbus`'s `Unixexec::new`; the string form did not
-  decode percent-escaped arguments.
-- Commands: the remote command line is always the constant `exec sh -s`. The
+  bus. We start this `ssh` ourselves and hand `zbus` a socket: `zbus` can start
+  it too, but then its stderr is lost.
+- Commands: the remote command line is always the constant `exec sh -s`, and
+  this machine uses `sh -s` too. The
   script and its arguments go over stdin, so the remote login shell (fish, for
-  example) never parses our quoting. One tested function quotes arguments.
+  example) never parses our quoting. One tested function quotes arguments. The
+  script is wrapped in braces, so one that arrives cut off runs nothing.
 - Secret values go over stdin only: never in arguments, files or logs.
 - Capture `ssh`'s stderr. When `ssh` itself fails, D-Bus only reports "Unexpected EOF
   during handshake"; the real reason (timed out, reset, wrong key) is on stderr.
@@ -529,7 +531,9 @@ fails, change section 5.2 before phase 5; nothing earlier depends on it.
       Reading was checked against podman's generator, which differs from v1 in several
       ways; `AGENTS.md` lists them. Not ported: v1's pod tree helpers, which the new Apps
       list doesn't need, and env file parsing, which comes with the Env file tab.
-- [ ] `host`: both transports, systemd, files, podman, journal.
+- [x] `host`: both transports, systemd, files, podman, journal. Secrets,
+      registry logins, `environment.d` and image update checks follow with
+      their pages.
 - [ ] Live model, event stream, login, API errors.
 - [ ] Svelte shell: navigation, theme, connection state.
 
