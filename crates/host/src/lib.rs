@@ -1,4 +1,17 @@
-//! One machine, local or over SSH: the transport, and on top of it systemd,
-//! podman, files, the journal and the live model.
+//! One machine, local or over SSH.
 //!
-//! Empty so far; see docs/v2-plan.md, sections 4.2 to 4.4.
+//! [`Transport`] is the only part that knows which of the two it is. Files,
+//! systemd, podman and the journal are written once on top of it.
+//!
+//! What runs on a machine is always a shell script sent to `sh -s` over its
+//! standard input, here as well as over SSH. See [`Cmd`] for why.
+
+mod command;
+mod error;
+mod ssh;
+mod transport;
+
+pub use command::{Cmd, Output};
+pub use error::{Error, Result, SshProblem};
+pub use ssh::SshHost;
+pub use transport::{Bus, Lines, Transport};

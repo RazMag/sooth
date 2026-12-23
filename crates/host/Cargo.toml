@@ -8,4 +8,15 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+futures-util.workspace = true
 quadlet.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
