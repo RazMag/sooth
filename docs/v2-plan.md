@@ -445,7 +445,8 @@ merged into `v2-small` regularly, until phase 7.
 
 ### Phase 0: prove the risky parts
 
-Throwaway code. Each answer is written into this file.
+Throwaway code. Each answer is written into this file. This needs a Debian 13 machine
+with Podman 5.4 that may be broken and rebooted; there isn't one yet.
 
 - [ ] SSH and D-Bus to a real Debian 13 machine: status, start, signals, a
       dropped connection, a reboot. So far tested only against a stand-in.

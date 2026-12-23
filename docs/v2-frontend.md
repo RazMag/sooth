@@ -18,10 +18,11 @@ enough without them.
 | Part | State |
 |---|---|
 | White top bar, list with a side panel, quadlet locked until **Edit** | Chosen |
-| Dark green accent | Latest direction; blue (`#2558d4`) was the alternative |
+| Dark green accent | Chosen, over blue (`#2558d4`) |
 | Six sections, with Resources for volumes, secrets and the rest | Proposed, drawn |
 | Colours, sizes and spacing in section 2 | Taken from the mockups; adjust freely |
-| Overview opens first | Assumed |
+| Overview opens first, with memory bars for each machine | Chosen |
+| Folders in Apps can be collapsed | Chosen, not drawn yet |
 | Component and file structure | Proposed, untested |
 
 ## 2. Style
@@ -235,6 +236,8 @@ breaks no link.
   name, image, status, memory.
 - Filter by text and machine, and by failed, update available or changed. Those last
   three aren't drawn yet.
+- Folders, pods and machines can be collapsed. All start open, and the browser
+  remembers what was closed. A closed one still shows its count and anything failed.
 - Rows have a checkbox, a restart button and ⋯. Selecting some shows a bar with
   start, stop, restart, update and move, with a result for each.
 - The panel has facts at the top (machine, ports, memory, uptime, updates, at boot)
@@ -312,7 +315,8 @@ the table in the middle; details on the right. All have machine, name and used b
 
 ## 5. Phone and keyboard
 
-**Phone** (under 700 px): the six sections become a bar at the bottom. Lists become
+**Phone** (under 700 px): the six sections become a bar at the bottom. That fits down
+to 360 px, but only just: no longer names, and no seventh section. Lists become
 two-line rows with name and image on the left, memory and status on the right. The
 panel becomes its own page with a back link. Resources starts with the list of kinds.
 Everything touchable is at least 44 px. Between 700 and 1100 px the panel covers the
@@ -424,16 +428,12 @@ Settle these when they are built, or mock them up first if they turn out awkward
 - Adding a machine, with its host key to accept
 - Signing in, and setting the first password
 - Resources, Updates, Machines and Settings on a phone
+- Collapsed folders
 - Empty, loading and offline states
 
 ## 10. Open questions
 
 | Question | Current answer |
 |---|---|
-| Dark green or blue accent? | Green |
-| Does sooth open on Overview or Apps? | Overview |
-| Field borders are fainter than WCAG asks (1.5, should be 3). Darken them? | Undecided. A darker border for fields only would keep the look |
-| Is six sections too many for the phone bar? | Fits at 390 px; check at 360 px |
+| Field borders are fainter than WCAG asks (1.5, should be 3). Darken them? | Compared in the mockups: `#878e9b` light (3.3) and `#6b7585` dark (3.6), on fields only |
 | Where do volume backups go, and how is "last backup" known? | Undecided. It should come from the backup files, not from anything sooth stores |
-| Is the memory list on Overview useful day to day, or only pretty? | Keep, judge after a few weeks of use |
-| Should folders collapse in Apps? | Not drawn. v1 could. Probably yes, remembered in the browser |
