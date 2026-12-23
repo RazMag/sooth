@@ -9,8 +9,9 @@
 use std::time::{Duration, Instant};
 
 use host::files::{FilePath, Files, Revision, WriteError};
+use host::model::LinkState;
 use host::systemd::{Action, Active, Change, Systemd};
-use host::{Cmd, Error, SshHost, SshProblem, Transport};
+use host::{Cmd, Error, Follower, Machine, SshHost, SshProblem, Transport};
 use quadlet::ServiceName;
 
 fn machine() -> Transport {
@@ -351,6 +352,96 @@ async fn units() {
     assert!(systemd.environment().await.unwrap().contains_key("PATH"));
     unit.remove().await;
     broken.remove().await;
+}
+
+/// Waits until the snapshot is as expected.
+async fn until(follower: &mut Follower, what: &str, is: impl Fn(&Follower) -> bool) {
+    let wait = async {
+        while !is(follower) {
+            follower.next().await.expect("still followed");
+        }
+    };
+    let done = tokio::time::timeout(Duration::from_secs(20), wait).await;
+    assert!(done.is_ok(), "{what}: {:#?}", follower.snapshot());
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn a_template_does_not_hide_the_others() {
+    let systemd = Systemd::connect(&machine()).await.unwrap();
+    let all = [
+        "sooth-test-a@.service",
+        "two words.service",
+        "sooth-test-b.service",
+    ];
+    let all = all.map(|n| ServiceName::parse(n).unwrap());
+    let states = systemd.states(&all).await.unwrap();
+    assert_eq!(states.keys().collect::<Vec<_>>(), [&all[2]]);
+    assert!(systemd.states(&all[..1]).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn following_a_machine() {
+    let t = Folder::new().await;
+    // The quadlet is in a folder systemd doesn't read. This has its service.
+    let unit = TestUnit::new("live", "[Service]\nExecStart=/bin/sleep 60\n").await;
+    let file = path(&format!("media/{}.container", unit.service.base()));
+    let name = quadlet::FileName::parse(file.as_str().strip_prefix("media/").unwrap()).unwrap();
+    let text = "[Container]\nImage=one\n";
+    t.files.write(&file, text, None).await.unwrap();
+
+    let machine = Machine::start(t.files.clone());
+    assert!(matches!(machine.snapshot().link, LinkState::Connecting));
+    assert!(matches!(machine.systemd(), Err(Error::Offline)));
+    let mut follower = machine.follow();
+    let online = |f: &Follower| f.snapshot().link.is_online();
+    until(&mut follower, "online", online).await;
+    assert!(follower.snapshot().facts.is_some());
+    assert_eq!(follower.snapshot().units.len(), 1);
+
+    let is = |loaded: bool, active: Active| {
+        let name = name.clone();
+        move |f: &Follower| {
+            let state = f.snapshot().units.get(&name).and_then(|u| u.state.clone());
+            state.is_some_and(|s| s.loaded == loaded && s.active == active)
+        }
+    };
+    let systemd = machine.systemd().unwrap();
+    systemd.reload().await.unwrap();
+    until(&mut follower, "loaded", is(true, Active::Inactive)).await;
+    systemd.act(&unit.service, Action::Start).await.unwrap();
+    until(&mut follower, "started", is(true, Active::Active)).await;
+    systemd.act(&unit.service, Action::Stop).await.unwrap();
+    until(&mut follower, "stopped", is(true, Active::Inactive)).await;
+
+    // Files changed by someone else, without telling systemd.
+    let began = Instant::now();
+    t.sh("echo '[Volume]' > new.volume").await;
+    until(&mut follower, "a new file", |f| {
+        f.snapshot().units.len() == 2
+    })
+    .await;
+    println!("a new file was noticed after {:?}", began.elapsed());
+    let began = Instant::now();
+    t.sh("mkdir ../linked; ln -s ../linked linked; echo > linked/l.pod")
+        .await;
+    until(&mut follower, "a linked folder", |f| {
+        f.snapshot().units.len() == 3
+    })
+    .await;
+    t.sh("rm linked/l.pod").await;
+    until(&mut follower, "a file in it", |f| {
+        f.snapshot().units.len() == 2
+    })
+    .await;
+    println!("a linked folder was noticed after {:?}", began.elapsed());
+
+    drop(systemd);
+    machine.stop().await;
+    while follower.next().await.is_some() {}
+    unit.remove().await;
+    t.remove().await;
 }
 
 #[tokio::test]

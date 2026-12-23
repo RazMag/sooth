@@ -26,7 +26,7 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | Crate | State | Contains |
 |---|---|---|
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
-| `crates/host` | Done for phase 1, except the live model | One machine: transport, systemd, podman, files, journal |
+| `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, the live model |
 | `crates/sync` | Empty | Git update and applying it |
 | `crates/server` | Empty | HTTP API, login, config, embedded UI. Becomes the `sooth` binary once v1 is gone |
 
@@ -64,6 +64,19 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   including services that would disappear.
 - `Systemd::act` waits for the job and then reads the state. A job that is
   `done` says nothing about the container still running.
+- `Machine` (`machine.rs`) is a machine's one task, and the only thing that
+  writes its `Snapshot` (`model.rs`). It reads everything on connecting, then
+  follows systemd's signals and looks for changed files. Any failure ends the
+  session; connecting again reads everything anew. Don't patch the snapshot
+  after an action: systemd's signal does that.
+- `Follower::next` compares the last snapshot it returned with the current one,
+  so nobody can miss a change. A new field in `Snapshot` needs one in `Update`,
+  `is_empty` and `changes_since`, or a change to it is never sent.
+- A refused login or unknown key is retried at most every minute, and following
+  the machine doesn't hurry it: that could lock the user out of their server.
+- `machine/tests.rs` runs the task against a fake machine on a paused clock.
+- `FolderWatch` (inotify, this machine only) is just a hint to look sooner. The
+  regular look at `Files::stamp` is what can be relied on.
 - `Systemd::changes` always drains its signals: unread ones would block every
   other reply on that connection.
 - `just test-machine [host]` runs the tests on this machine or over SSH. Run

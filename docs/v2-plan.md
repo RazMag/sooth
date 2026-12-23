@@ -129,20 +129,30 @@ SSH rules:
 One task per machine owns its state. Nothing else changes it.
 
 ```rust
-pub struct Machine { id: MachineId, state: LinkState, units: BTreeMap<FileName, Unit>, rev: u64 }
-pub enum LinkState { Connecting, Online, Offline { since: SystemTime, reason: String } }
+pub struct Snapshot { rev: u64, link: LinkState, facts, units: BTreeMap<FileName, LiveUnit>, folder }
+pub enum LinkState { Connecting, Online, Offline { since: SystemTime, why: Arc<Error> } }
 ```
+
+A machine doesn't know its own id; the server keeps them by id.
 
 - **On connect:** read all quadlets in one round trip (`tar` of the quadlet
   directory), and all unit states with one `ListUnitsByNames` call, using the service
   names worked out from the files. Not `ListUnitsByPatterns`: it leaves out units
   systemd hasn't loaded, such as a stopped container that nothing refers to.
+  Leave out templates (`web@.container`): one makes systemd refuse the whole call.
 - **Afterwards:** systemd signals update single units. File changes come from
   inotify locally. Remotely, compare names, sizes and times every 10 s while
   someone is watching that machine, and every 5 min otherwise.
 - **To browsers:** one event stream. It sends a snapshot, then changes numbered
-  by `rev`. A browser that misses a number asks for a new snapshot.
+  by `rev`. Each change is worked out from the last snapshot that browser was sent, so
+  a slow one gets several changes as one and never misses any. One that reconnects gets
+  a new snapshot.
 - **After a lost connection**, read everything again: signals sent meanwhile are gone.
+  Try after 2 s, then less often, up to every 15 s, for ever. After a refused login or
+  an unknown key wait 1 to 5 minutes, so that a server that locks out repeated failures
+  isn't provoked. Opening the page tries an unreachable machine at once.
+- **Two files with one name:** podman uses the first in the order of the folders and
+  ignores the rest, so the model lists those separately.
 - **Page loads never contact a machine.** They read the model.
 - **Offline machines** keep their last known state, marked as old. Actions on
   them are refused, not queued.
@@ -535,6 +545,8 @@ fails, change section 5.2 before phase 5; nothing earlier depends on it.
       registry logins, `environment.d` and image update checks follow with
       their pages.
 - [ ] Live model, event stream, login, API errors.
+      **Partly done:** the live model, tried here and over SSH on the phase 0 server,
+      including a connection that is cut. Not yet with a server that reboots.
 - [ ] Svelte shell: navigation, theme, connection state.
 
 **Done when** the app lists units from one local and one SSH machine, live, and

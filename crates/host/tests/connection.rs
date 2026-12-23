@@ -5,8 +5,10 @@
 
 use std::time::Duration;
 
+use host::files::Files;
+use host::model::LinkState;
 use host::systemd::Systemd;
-use host::{Cmd, SshHost, Transport};
+use host::{Cmd, Error, Machine, SshHost, Transport};
 
 #[tokio::test]
 #[ignore = "needs a machine"]
@@ -38,5 +40,28 @@ async fn a_lost_connection_is_noticed() {
 
     // And the next call simply connects again.
     machine.run(Cmd::program(&["true"])).await.unwrap();
+
+    // So does a machine that is followed, by itself. In the same test, because
+    // this too cuts the connection for everyone.
+    let live = Machine::start(Files::new(machine.clone()));
+    let mut follower = live.follow();
+    let wait = Duration::from_secs(60);
+    let mut next = async || tokio::time::timeout(wait, follower.next()).await.unwrap();
+    assert_eq!(next().await.unwrap().link, Some(LinkState::Online));
+    let before = live.snapshot();
     machine.close().await;
+    let link = loop {
+        if let Some(link) = next().await.unwrap().link {
+            break link;
+        }
+    };
+    let LinkState::Offline { why, .. } = &link else {
+        panic!("{link:?}");
+    };
+    println!("{why}");
+    assert!(matches!(live.systemd(), Err(Error::Offline)));
+    assert_eq!(live.snapshot().units.len(), before.units.len());
+    while next().await.unwrap().link != Some(LinkState::Online) {}
+    live.systemd().unwrap().environment().await.unwrap();
+    live.stop().await;
 }
