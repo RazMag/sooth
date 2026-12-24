@@ -1,0 +1,38 @@
+<script lang="ts">
+  import Lock from "@lucide/svelte/icons/lock";
+  import type { Part, PartKind } from "../highlight.ts";
+
+  interface Props {
+    /** The file it is from. */
+    name: string;
+    lines: Part[][];
+    /** Lines with something wrong, counted from 1. */
+    wrong?: number[];
+  }
+  let { name, lines, wrong = [] }: Props = $props();
+
+  const LOOKS: Record<PartKind, string> = {
+    section: "font-bold text-accent",
+    key: "font-medium",
+    comment: "text-muted",
+    text: "",
+  };
+</script>
+
+<div class="overflow-hidden rounded-box border border-line-strong bg-surface">
+  <div class="flex items-center justify-between gap-4 border-b border-line-strong bg-raised px-4 py-2 text-label">
+    <span class="font-mono wrap-anywhere">{name}</span>
+    <span class="flex shrink-0 items-center gap-1.5 text-muted">
+      <Lock size={14} aria-hidden="true" /> Read-only
+    </span>
+  </div>
+  <div class="py-2 font-mono text-label leading-6">
+    {#each lines as parts, i}
+      <div class={["flex pr-4", wrong.includes(i + 1) && "bg-bad-soft"]}>
+        <span class="w-12 shrink-0 pr-4 text-right text-muted select-none" aria-hidden="true">{i + 1}</span>
+        <!-- A blank line still needs its height. -->
+        <span class="min-h-6 min-w-0 whitespace-pre-wrap wrap-anywhere">{#each parts as { kind, text }}<span class={LOOKS[kind]}>{text}</span>{/each}</span>
+      </div>
+    {/each}
+  </div>
+</div>

@@ -28,8 +28,8 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, the live model |
 | `crates/sync` | Empty | Git update and applying it |
-| `crates/server` | Config, login, errors, event stream, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, plain Apps list, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `crates/server` | Config, login, errors, event stream, a unit's text and logs, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
+| `web/` | Login, top bar, plain Apps list with a read-only side panel, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -88,12 +88,16 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 
 - `cargo run -p server` starts it, with the same `config.toml` and `SOOTH_`
   variables as v1. Use `SOOTH_CONFIG` and another `bind_addr` to try things.
-- Requests read the live models (`Machines`) and never wait for a machine.
+- Requests read the live models (`Machines`) and never wait for a machine. The
+  exception is a unit's log, which is only on the machine.
 - `api.rs` has the routes. A new one goes into `for_users`; anything outside it
   is open to everyone. Requests that change something need the header
   `x-sooth-csrf`, which `only_own_pages` checks for all routes.
 - A stream outlives the check that let it in, so it has to end with
-  `Session::over` and `App::shutdown`, as in `events.rs`.
+  `Session::over` and `App::shutdown`. Send every stream with `events::respond`,
+  which sees to that.
+- A browser can't read why a stream was refused. So `units::logs` says it in the
+  stream, as `LogEvent::Failed`, and nothing may follow that.
 - `types.rs` is all JSON that goes in or out. After a change run `just types`;
   a test fails while `web/src/api/types.ts` is out of date. A quadlet's text
   isn't in the event stream, because it can hold passwords.
@@ -114,7 +118,15 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `state/machines.svelte.ts` is the copy of the server's model, and only the
   event stream writes to it. After an action, wait for the stream; don't change
   the page yourself. Machines are replaced, never changed in place.
-- `api/` and `status.ts` know nothing about Svelte, so they can be tested in Node.
+- `api/`, `status.ts`, `highlight.ts` and `log.ts` know nothing about Svelte, so
+  they can be tested in Node.
+- What is open is in the address, and only there: `router.unit` and `router.query`.
+  Build a unit's address with `unitHref`.
+- The event stream replaces a unit when its file changes, even if nothing in it
+  looks different. That is how the Quadlet tab knows to read the text again.
+- `highlight.ts` follows the reading rules of `crates/quadlet`. Change both.
+- Apps is as high as the window, and its list and panel scroll by themselves. The
+  other pages, and all pages on a phone, scroll as a whole.
 - Colours and sizes come from `styles/tokens.css`. Tailwind's own are switched
   off, and a test fails on a colour anywhere else.
 - `ui/` knows nothing about sooth and imports nothing from `pages/`.

@@ -348,8 +348,8 @@ only for failures and for actions the user started.
 
 ```text
 web/src/
-  main.ts  App.svelte  TopBar.svelte  router.svelte.ts  status.ts
-  api/         client.ts  events.ts  merge.ts  types.ts (generated from Rust)
+  main.ts  App.svelte  TopBar.svelte  router.svelte.ts  status.ts  highlight.ts  log.ts
+  api/         client.ts  events.ts  logs.ts  merge.ts  types.ts (generated from Rust)
   state/       machines.svelte.ts  session.svelte.ts  selection.svelte.ts  edit.svelte.ts
                theme.svelte.ts  clock.svelte.ts
   ui/          Button  Status  Badge  Notice  Table  Facts  Segmented  Tabs  Menu
@@ -430,7 +430,6 @@ Settle these when they are built, or mock them up first if they turn out awkward
 
 - A git sync that failed, and "Force resync"
 - A conflict: the file changed while it was being edited
-- "Latest run only" in logs
 - The bar for several selected rows, and its results
 - Choosing `local` instead of `registry` for automatic updates
 - Offering to pull an image that isn't there yet, to find its ports

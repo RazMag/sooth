@@ -68,6 +68,13 @@ export function counts(all: Machine[]): { running: number; failed: number } {
   return { running: count("Running"), failed: count("Failed") };
 }
 
+/** What a unit is called on screen: its file without the ending. */
+export const nameOf = (file: string): string => file.slice(0, file.lastIndexOf("."));
+
+/** An error's text as a sentence. They come without a capital and a full stop. */
+export const sentence = (text: string): string =>
+  `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}`;
+
 export function plural(count: number, one: string): string {
   return `${count} ${one}${count === 1 ? "" : "s"}`;
 }

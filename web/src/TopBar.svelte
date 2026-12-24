@@ -26,7 +26,7 @@
   const many = $derived(machines.all.length > 3);
 </script>
 
-<header class="flex h-14 items-stretch gap-6 border-b border-line-strong bg-surface px-4 mid:px-6">
+<header class="flex h-14 shrink-0 items-stretch gap-6 border-b border-line-strong bg-surface px-4 mid:px-6">
   <a href="/" class="flex items-center" aria-label="Sooth, overview"><Logo /></a>
 
   <!-- At the bottom on a phone, where a thumb reaches it. -->

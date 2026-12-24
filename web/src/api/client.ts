@@ -1,6 +1,6 @@
 // Requests to the server. No Svelte here.
 
-import type { ApiError, ErrorCode } from "./types.ts";
+import type { ApiError, ErrorCode, UnitDetails } from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
 export class Problem extends Error {
@@ -38,6 +38,14 @@ export async function isLoggedIn(): Promise<boolean> {
     if (e instanceof Problem && e.code === "notLoggedIn") return false;
     throw e;
   }
+}
+
+/** Where a unit is in the API. */
+export const unitPath = (machine: string, file: string) =>
+  `/api/machines/${encodeURIComponent(machine)}/units/${encodeURIComponent(file)}`;
+
+export async function unitDetails(machine: string, file: string): Promise<UnitDetails> {
+  return (await call("GET", unitPath(machine, file))).json();
 }
 
 export const logIn = (password: string) => call("POST", "/api/session", { password });

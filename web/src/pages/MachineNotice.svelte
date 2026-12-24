@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Machine } from "../api/types.ts";
   import { clock } from "../state/clock.svelte.ts";
-  import { ago, HELP } from "../status.ts";
+  import { ago, HELP, sentence } from "../status.ts";
   import Notice from "../ui/Notice.svelte";
 
   let { machine }: { machine: Machine } = $props();
@@ -15,6 +15,6 @@
       ? `${machine.id} is offline. Last seen ${ago(since, clock.now)}`
       : `Can't connect to ${machine.id}`}
   >
-    <p class="wrap-anywhere">{message.charAt(0).toUpperCase() + message.slice(1)}. {HELP[problem]}</p>
+    <p class="wrap-anywhere">{sentence(message)} {HELP[problem]}</p>
   </Notice>
 {/if}
