@@ -1,16 +1,16 @@
 <script lang="ts">
-  import { unitDetails } from "../../api/client.ts";
+  import { Problem, unitDetails } from "../../api/client.ts";
   import type { Unit, UnitDetails } from "../../api/types.ts";
   import { highlight } from "../../highlight.ts";
-  import { sentence } from "../../status.ts";
   import Button from "../../ui/Button.svelte";
   import CodeBox from "../../ui/CodeBox.svelte";
+  import ErrorText from "../../ui/ErrorText.svelte";
   import Notice from "../../ui/Notice.svelte";
 
   let { machine, unit }: { machine: string; unit: Unit } = $props();
 
   let details = $state.raw<UnitDetails>();
-  let failed = $state<string>();
+  let failed = $state.raw<Error>();
   let attempt = $state(0);
 
   // The event stream has no text, but it replaces the unit when that changes.
@@ -22,7 +22,7 @@
         if (current) [details, failed] = [found, undefined];
       },
       (problem: Error) => {
-        if (current) failed = problem.message;
+        if (current) failed = problem;
       },
     );
     return () => (current = false);
@@ -34,8 +34,13 @@
 <div class="flex flex-col gap-4">
   {#if failed}
     <Notice tone="bad" title="Can't show the file">
-      <p class="mb-2">{sentence(failed)}</p>
-      <Button onclick={() => attempt++}>Try again</Button>
+      {#if failed instanceof Problem && failed.code === "noAnswer"}
+        <!-- Our own words: there was nobody to say it. -->
+        <p>{failed.message}</p>
+      {:else}
+        <ErrorText text={failed.message} />
+      {/if}
+      <div class="mt-2"><Button onclick={() => attempt++}>Try again</Button></div>
     </Notice>
   {/if}
   {#if details}

@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { ActiveState, Machine, Unit } from "./api/types.ts";
 import { folders } from "./pages/apps/folders.ts";
-import { ago, counts, sentence, statusOf } from "./status.ts";
+import { ago, counts, statusOf } from "./status.ts";
 
 const state = (active: ActiveState, sub: string, loaded = true) => ({ loaded, active, sub });
 
@@ -54,14 +54,6 @@ test("a name comes before longer ones that begin with it", () => {
   const [folder] = folders([machine("nas", units, online)]);
   const names = folder!.units.map((u) => u.file.split(".")[0]);
   expect(names).toEqual(["app", "app", "app-db", "app2"]);
-});
-
-test("errors as sentences", () => {
-  expect(sentence("this machine is offline")).toBe("This machine is offline.");
-  expect(sentence("Can't reach sooth. Is it running?")).toBe("Can't reach sooth. Is it running?");
-  for (const text of ["systemd-stdio-bridge is missing", "podman's generator failed", "journalctl --user failed"]) {
-    expect(sentence(text)).toBe(`${text}.`);
-  }
 });
 
 test("what an offline machine last said isn't counted", () => {

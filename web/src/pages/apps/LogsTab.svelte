@@ -1,8 +1,8 @@
 <script lang="ts">
   import { followLog } from "../../api/logs.ts";
   import { append, runs, type Line } from "../../log.ts";
-  import { sentence } from "../../status.ts";
   import Button from "../../ui/Button.svelte";
+  import ErrorText from "../../ui/ErrorText.svelte";
   import Notice from "../../ui/Notice.svelte";
 
   interface Props {
@@ -86,8 +86,8 @@
     <p class="text-muted">The logs are on the machine, and it can't be reached right now.</p>
   {:else if failed}
     <Notice tone="bad" title="Can't follow the logs">
-      <p class="mb-2 wrap-anywhere">{sentence(failed)}</p>
-      <Button onclick={() => attempt++}>Try again</Button>
+      <ErrorText text={failed} />
+      <div class="mt-2"><Button onclick={() => attempt++}>Try again</Button></div>
     </Notice>
   {/if}
   {#if lines.length > 0}

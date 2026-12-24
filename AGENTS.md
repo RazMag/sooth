@@ -137,6 +137,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `ui/` knows nothing about sooth and imports nothing from `pages/`.
 - A status is always a dot and a word. What was last known of a machine that is
   offline is shown greyed out, not as if it were true.
+- An error from the server is shown with `ErrorText`, unaltered: no capital, no
+  full stop, nothing put behind it. What to do about it is a sentence of ours below.
 - `size.mjs` fails the build if the first load is over 80 KB of JavaScript.
 
 ## Commands
