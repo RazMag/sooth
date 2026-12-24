@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { ActiveState, Machine, Unit } from "./api/types.ts";
 import { folders } from "./pages/apps/folders.ts";
-import { ago, counts, statusOf } from "./status.ts";
+import { ago, counts, sentence, statusOf } from "./status.ts";
 
 const state = (active: ActiveState, sub: string, loaded = true) => ({ loaded, active, sub });
 
@@ -46,6 +46,22 @@ test("folders by name, then machine, and those in none last", () => {
     machine("local", [unit("a.container", "media"), unit("a.volume", "data", "volume")], online),
   ]);
   expect(all.map((f) => f.key)).toEqual(["local/media", "nas/media", "nas/"]);
+});
+
+test("a name comes before longer ones that begin with it", () => {
+  const files = ["app-db.container", "app.container", "app2.container", "app.kube"];
+  const units = files.map((file) => unit(file, "", file.endsWith("kube") ? "kube" : "container"));
+  const [folder] = folders([machine("nas", units, online)]);
+  const names = folder!.units.map((u) => u.file.split(".")[0]);
+  expect(names).toEqual(["app", "app", "app-db", "app2"]);
+});
+
+test("errors as sentences", () => {
+  expect(sentence("this machine is offline")).toBe("This machine is offline.");
+  expect(sentence("Can't reach sooth. Is it running?")).toBe("Can't reach sooth. Is it running?");
+  for (const text of ["systemd-stdio-bridge is missing", "podman's generator failed", "journalctl --user failed"]) {
+    expect(sentence(text)).toBe(`${text}.`);
+  }
 });
 
 test("what an offline machine last said isn't counted", () => {
