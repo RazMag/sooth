@@ -112,6 +112,11 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 
 - `just dev2` builds everything and starts v2, with its settings in `dev.toml`
   (not in git: it can name real hosts).
+- `just mock [scenario]` shows it with made-up machines from `mock/data.ts`:
+  `full`, `trouble`, `empty`, `connecting` or `many`. No server, podman or
+  password. A new route or field needs its answer in `mock/server.ts`, and a new
+  state on screen its example in `mock/data.ts`. It doesn't replace trying things
+  with `just dev2`: nothing in it is real, and it has no content policy.
 - `just web` builds it, `just web-check` runs what CI does. While working on it,
   run `cargo run -p server` and `npm run dev` in `web/`; `SOOTH_URL` says where
   the server is if not on port 8420.

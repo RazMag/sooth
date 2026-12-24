@@ -1,0 +1,271 @@
+// Made-up machines for `just mock`. Each scenario is for looking at one side of
+// the interface. All names and addresses are invented; keep it that way.
+
+import type {
+  ActiveState, Facts, Kind, Link, LinkProblem, Problem, Unit, UnitState,
+} from "../src/api/types.ts";
+
+export interface MockUnit extends Unit {
+  text: string;
+  problems: Problem[];
+  log: Log;
+}
+
+/** What a unit has to say: `chatty` until it stops, `unreadable` can't be asked. */
+export type Log = "chatty" | "flood" | "quiet" | "silent" | "unreadable";
+
+export interface MockMachine {
+  id: string;
+  link: Link;
+  facts: Facts | null;
+  units: MockUnit[];
+  /** Folders without a quadlet, besides those that have one. */
+  emptyFolders?: string[];
+  /** Goes offline and comes back, over and over. */
+  drops?: boolean;
+}
+
+const HOUR = 3_600_000;
+
+const facts = (hostname: string, more: Partial<Facts> = {}): Facts => ({
+  hostname,
+  user: "me",
+  system: "Debian GNU/Linux 13 (trixie)",
+  podman: "5.4.2",
+  systemd: "257",
+  generator: true,
+  linger: true,
+  selinux: false,
+  ...more,
+});
+
+const offline = (problem: LinkProblem, message: string, hours = 0.2): Link => ({
+  state: "offline",
+  since: Date.now() - hours * HOUR,
+  problem,
+  message,
+});
+
+const state = (active: ActiveState, sub: string, loaded = true): UnitState => ({ active, sub, loaded });
+const RUNNING = state("active", "running");
+const STOPPED = state("inactive", "dead");
+const FAILED = state("failed", "failed");
+
+const SECTION: Record<Kind, string> = {
+  container: "Container",
+  volume: "Volume",
+  network: "Network",
+  pod: "Pod",
+  kube: "Kube",
+  build: "Build",
+  image: "Image",
+};
+
+interface More {
+  state?: UnitState | null;
+  /** The whole file, if the usual one won't do. */
+  text?: string;
+  problems?: Problem[];
+  log?: Log;
+}
+
+/** `path` is the folder and the file. */
+function unit(path: string, image: string | null, more: More = {}): MockUnit {
+  const cut = path.lastIndexOf("/");
+  const file = path.slice(cut + 1);
+  const kind = file.slice(file.lastIndexOf(".") + 1) as Kind;
+  const stem = file.slice(0, file.lastIndexOf("."));
+  const ending = kind === "container" || kind === "kube" ? "" : `-${kind}`;
+  const plain = `[Unit]
+Description=${stem}
+
+[${SECTION[kind]}]
+${image ? `Image=${image}\n` : ""}
+[Install]
+WantedBy=default.target
+`;
+  return {
+    file,
+    folder: path.slice(0, Math.max(cut, 0)),
+    kind,
+    service: `${stem}${ending}.service`,
+    image,
+    state: more.state === undefined ? RUNNING : more.state,
+    text: more.text ?? plain,
+    problems: more.problems ?? [],
+    log: more.log ?? "quiet",
+  };
+}
+
+const JELLYFIN = `# Films and series. The library is on the big disk.
+[Unit]
+Description=Jellyfin media server
+After=network-online.target
+
+[Container]
+Image=docker.io/jellyfin/jellyfin:10
+AutoUpdate=registry
+PublishPort=8096:8096
+Volume=jellyfin-config.volume:/config
+Volume=/srv/storage/media/films-and-series/with-a-rather-long-path/library:/media:ro,rslave
+Environment=TZ=Europe/Berlin
+Environment=JELLYFIN_PublishedServerUrl=https://films.example.org
+Secret=jellyfin-api-key,type=env,target=API_KEY
+HealthCmd=curl --fail \\
+  # Only answers from inside.
+  http://localhost:8096/health \\
+
+  || exit 1
+Notify=healthy
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target
+`;
+
+const BROKEN = `[Unit]
+Description=Home automation
+
+[Container]
+Image=ghcr.io/home-assistant/home-assistant:stable
+Network=host
+this line has no equals sign
+Volume=/srv/home:/config
+
+[Service
+Restart=always
+`;
+
+/** Every state, and every kind of log. */
+function nas(): MockMachine {
+  return {
+    id: "nas",
+    link: { state: "online" },
+    facts: facts("nas"),
+    emptyFolders: ["archive"],
+    units: [
+      unit("media/jellyfin.container", "docker.io/jellyfin/jellyfin:10", { text: JELLYFIN, log: "chatty" }),
+      unit("media/sonarr.container", "lscr.io/linuxserver/sonarr:4", { state: state("activating", "start") }),
+      unit("media/transcoder.container", "docker.io/example/transcoder:2.1", { log: "flood" }),
+      unit("media/library-scan.container", "docker.io/example/library-scan:1", {
+        state: state("active", "exited"),
+      }),
+      unit("media/jellyfin-config.volume", null),
+      unit("home/assistant.container", "ghcr.io/home-assistant/home-assistant:stable", {
+        state: state("inactive", "dead", false),
+        text: BROKEN,
+        problems: [
+          { line: 7, message: "expected Key=Value, [Section] or a comment" },
+          { line: 10, message: "this is not a valid section name" },
+        ],
+        log: "silent",
+      }),
+      unit("home/mosquitto.container", "docker.io/library/eclipse-mosquitto:2", { state: FAILED }),
+      unit("home/zigbee2mqtt.container", "docker.io/koenkk/zigbee2mqtt:2", {
+        // Never stays up: see `FLAKY` in server.ts.
+        state: state("activating", "auto-restart"),
+      }),
+      unit("home/node-red.container", "docker.io/nodered/node-red:4", {
+        state: state("deactivating", "stop-sigterm"),
+      }),
+      unit("home/worker@.container", "docker.io/example/worker:1", { state: null, log: "silent" }),
+      unit("cloud/nextcloud.container", "docker.io/library/nextcloud:31-apache", { log: "chatty" }),
+      unit("cloud/nextcloud-db.container", "docker.io/library/postgres:16"),
+      unit("cloud/nextcloud-redis.container", "docker.io/library/redis:7-alpine"),
+      unit("cloud/cloud.network", null),
+      unit("cloud/office.kube", null, {
+        text: "[Kube]\nYaml=office.yaml\nPublishPort=9980:9980\n",
+      }),
+      unit(
+        "cloud/a-container-with-a-very-long-name-that-has-to-be-cut-somewhere.container",
+        "registry.example.org/some-team/with-a-long-name/and-an-image-with-a-long-name-too:2026.12.24-alpine",
+        { state: STOPPED },
+      ),
+      unit("caddy.container", "docker.io/library/caddy:2", { log: "chatty" }),
+      unit("backup.container", "docker.io/restic/restic:0.18", { state: STOPPED, log: "unreadable" }),
+    ],
+  };
+}
+
+function vps(): MockMachine {
+  return {
+    id: "vps",
+    link: { state: "online" },
+    facts: facts("vps", { system: "Fedora CoreOS 43", podman: "5.7.0", systemd: "258", selinux: true }),
+    units: [
+      unit("web/website.container", "ghcr.io/example/website:3", { log: "chatty" }),
+      unit("web/analytics.container", "ghcr.io/plausible/community-edition:v3"),
+      // In a folder of the same name as one on the other machine.
+      unit("media/jellyfin.container", "docker.io/jellyfin/jellyfin:10", { state: STOPPED }),
+      unit("caddy.container", "docker.io/library/caddy:2", { log: "chatty" }),
+    ],
+  };
+}
+
+function laptop(): MockMachine {
+  return {
+    id: "laptop",
+    link: offline("unreachable", "can't reach the machine: ssh: connect to host laptop port 22: No route to host", 50),
+    facts: facts("laptop", { system: "Arch Linux", podman: "5.7.0", linger: false }),
+    units: [
+      unit("dev/gitea.container", "docker.io/gitea/gitea:1"),
+      unit("dev/runner.container", "docker.io/gitea/act_runner:0.2", { state: FAILED }),
+    ],
+  };
+}
+
+const never = (id: string, problem: LinkProblem, message: string): MockMachine => ({
+  id,
+  link: offline(problem, message),
+  facts: null,
+  units: [],
+});
+
+const APPS = ["web", "api", "db", "cache", "worker", "proxy", "metrics", "search", "queue", "mail"];
+
+/** 1,500 units, the number the limits in docs/v2-plan.md are about. */
+const many = (): MockMachine[] =>
+  Array.from({ length: 6 }, (_, m) => ({
+    id: `server-${m + 1}`,
+    link: { state: "online" },
+    facts: facts(`server-${m + 1}`),
+    units: Array.from({ length: 250 }, (_, i) => {
+      const app = APPS[i % 10]!;
+      const project = `project-${Math.floor(i / 10) + 1}`;
+      const now = i % 41 === 0 ? FAILED : i % 13 === 0 ? STOPPED : RUNNING;
+      return unit(`${project}/${project}-${app}.container`, `registry.example.org/${app}:${(i % 9) + 1}`, {
+        state: now,
+      });
+    }),
+  }));
+
+export const SCENARIOS = {
+  /** Three machines, one of them away, with every state a container can have. */
+  full: () => [nas(), vps(), laptop()],
+  /** Every way in which a machine can be a problem. */
+  trouble: () => [
+    { ...vps(), id: "comes-and-goes", drops: true },
+    laptop(),
+    never("new", "unknownKey", "this machine's key isn't known yet"),
+    never("reinstalled", "changedKey", "this machine's key has changed since the last connection"),
+    never("locked", "loginRefused", "the machine refused the login: me@locked: Permission denied (publickey)."),
+    never("bare", "missingProgram", "systemd-stdio-bridge is missing on this machine"),
+    never("odd", "other", "systemd took longer than 30 s"),
+    {
+      id: "no-podman",
+      link: { state: "online" },
+      facts: facts("no-podman", { podman: null, generator: false }),
+      units: [unit("web.container", "docker.io/library/caddy:2", { state: state("inactive", "dead", false), log: "silent" })],
+    },
+  ],
+  /** Right after installing it. */
+  empty: () => [{ id: "local", link: { state: "online" }, facts: facts("local"), units: [] }],
+  /** Nothing has answered yet, and never will. */
+  connecting: () => ["local", "nas"].map((id) => ({ id, link: { state: "connecting" }, facts: null, units: [] })),
+  many,
+} satisfies Record<string, () => MockMachine[]>;
+
+export type Scenario = keyof typeof SCENARIOS;

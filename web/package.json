@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "mock": "vite --mode mock",
     "build": "vite build && node scripts/size.mjs",
     "check": "svelte-check --fail-on-warnings",
     "test": "vitest run"

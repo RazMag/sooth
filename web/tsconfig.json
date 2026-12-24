@@ -14,5 +14,5 @@
     "noEmit": true
   },
   "contentMappers": [{ "package": "@sveltejs/ts-content-mapper" }],
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "mock", "vite.config.ts"]
 }

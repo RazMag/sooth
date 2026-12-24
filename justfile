@@ -64,6 +64,17 @@ dev2:
     fi
     SOOTH_CONFIG=dev.toml exec cargo run -q -p server
 
+# Show v2's interface with made-up machines, no podman or password needed. SCENARIO: full, trouble, empty, connecting or many. More arguments go to vite, such as `--host` to look at it on a phone.
+mock SCENARIO="full" *ARGS:
+    #!/bin/sh
+    set -eu
+    cd web
+    installed=node_modules/.package-lock.json
+    if [ ! -e $installed ] || [ package-lock.json -nt $installed ]; then
+        npm ci
+    fi
+    SCENARIO={{quote(SCENARIO)}} exec npm run mock -- {{ARGS}}
+
 # Build v2's interface into web/dist, which v2's server serves.
 web:
     cd web && npm ci && npm run build
