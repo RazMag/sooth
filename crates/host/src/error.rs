@@ -7,6 +7,9 @@ pub enum Error {
     /// The machine couldn't be reached, or the connection was lost.
     #[error("{0}")]
     Ssh(SshProblem),
+    /// There is no connection right now, so nothing was tried.
+    #[error("this machine is offline")]
+    Offline,
     #[error("{what} took longer than {} s", .after.as_secs())]
     Timeout { what: String, after: Duration },
     /// A command ran and failed. `message` is its own words.

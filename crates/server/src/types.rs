@@ -1,0 +1,390 @@
+//! What goes to the browser and comes from it, as JSON.
+//!
+//! `web/src/api/types.ts` is generated from this file, by the test below.
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use host::model::{self, LinkState, LiveUnit, Snapshot};
+use host::systemd::Active;
+use host::{Error, SshProblem};
+use quadlet::UnitKind;
+use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use ts_rs::TS;
+
+use crate::MachineId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ErrorCode {
+    NotLoggedIn,
+    WrongPassword,
+    TooManyAttempts,
+    BadRequest,
+    NoCsrfHeader,
+    NotFound,
+    Internal,
+}
+
+/// The body of every answer that isn't a success.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[cfg_attr(test, ts(rename = "ApiError"))]
+pub(crate) struct ErrorBody {
+    pub code: ErrorCode,
+    /// For people.
+    pub message: String,
+    /// What it holds depends on the code.
+    #[cfg_attr(test, ts(type = "unknown"))]
+    pub details: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Login {
+    pub password: String,
+}
+
+/// One message of `GET /api/events`. The first is a snapshot, also after
+/// connecting again.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub(crate) enum Event {
+    Snapshot { machines: Vec<Machine> },
+    Update(Box<Update>),
+}
+
+/// All that is known about a machine.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Machine {
+    #[cfg_attr(test, ts(type = "string"))]
+    pub id: MachineId,
+    /// Goes up with each change.
+    pub rev: u64,
+    pub link: Link,
+    /// Null until the machine was reached once.
+    pub facts: Option<Facts>,
+    pub units: Vec<Unit>,
+    pub folder: Folder,
+}
+
+/// What has changed on a machine. What is missing is as it was.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[cfg_attr(test, ts(optional_fields))]
+pub(crate) struct Update {
+    #[cfg_attr(test, ts(type = "string"))]
+    pub machine: MachineId,
+    /// The `rev` this has to be added to.
+    pub since: u64,
+    pub rev: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<Link>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facts: Option<Facts>,
+    /// New ones and changed ones, each complete.
+    pub units: Vec<Unit>,
+    /// The files of those that are gone.
+    pub removed: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<Folder>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub(crate) enum Link {
+    Connecting,
+    Online,
+    Offline {
+        /// Milliseconds since 1970.
+        since: u64,
+        problem: LinkProblem,
+        message: String,
+    },
+}
+
+/// Why a machine is offline, where that decides what the user can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum LinkProblem {
+    UnknownKey,
+    ChangedKey,
+    LoginRefused,
+    Unreachable,
+    /// A program sooth needs isn't installed there.
+    MissingProgram,
+    Other,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Facts {
+    pub hostname: String,
+    pub user: String,
+    pub system: String,
+    /// Null if it isn't installed. The same for systemd.
+    pub podman: Option<String>,
+    pub systemd: Option<String>,
+    /// Whether podman's part that reads quadlets is there.
+    pub generator: bool,
+    /// Whether services run while nobody is logged in.
+    pub linger: bool,
+    pub selinux: bool,
+}
+
+/// What the quadlet folder has besides quadlets.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Folder {
+    pub folders: Vec<String>,
+    #[serde(rename = "dropIns")]
+    pub drop_ins: Vec<String>,
+    /// Files that aren't text, so nobody can read them.
+    #[serde(rename = "notText")]
+    pub not_text: Vec<String>,
+    /// Quadlets podman ignores: another folder has one of that name.
+    pub ignored: Vec<String>,
+}
+
+/// A quadlet. Its text isn't part of it: that can hold passwords, and is only
+/// sent when asked for.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Unit {
+    /// Unique on its machine.
+    pub file: String,
+    /// Empty for the quadlet folder itself.
+    pub folder: String,
+    pub kind: Kind,
+    pub service: String,
+    /// What `Image=` says, which can be another quadlet's file.
+    pub image: Option<String>,
+    /// Null if systemd can't say, as for a template.
+    pub state: Option<UnitState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Kind {
+    Container,
+    Volume,
+    Network,
+    Pod,
+    Kube,
+    Build,
+    Image,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct UnitState {
+    /// False if systemd has no such service: podman rejects the file, or
+    /// systemd hasn't been told about it yet.
+    pub loaded: bool,
+    pub active: ActiveState,
+    /// systemd's finer state, such as `running`.
+    pub sub: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ActiveState {
+    Active,
+    Reloading,
+    Inactive,
+    Failed,
+    Activating,
+    Deactivating,
+    Other,
+}
+
+impl Machine {
+    pub(crate) fn new(id: MachineId, snapshot: &Snapshot) -> Self {
+        Self {
+            id,
+            rev: snapshot.rev,
+            link: (&snapshot.link).into(),
+            facts: snapshot.facts.as_deref().map(Facts::from),
+            units: units(snapshot.units.values()),
+            folder: snapshot.folder.as_ref().into(),
+        }
+    }
+}
+
+impl Update {
+    pub(crate) fn new(machine: MachineId, update: &model::Update) -> Self {
+        Self {
+            machine,
+            since: update.since,
+            rev: update.rev,
+            link: update.link.as_ref().map(Link::from),
+            facts: update.facts.as_deref().map(Facts::from),
+            units: units(&update.units),
+            removed: strings(&update.removed),
+            folder: update.folder.as_deref().map(Folder::from),
+        }
+    }
+}
+
+fn units<'a>(all: impl IntoIterator<Item = &'a Arc<LiveUnit>>) -> Vec<Unit> {
+    all.into_iter().map(|u| u.as_ref().into()).collect()
+}
+
+fn strings<'a, T: ToString + 'a>(all: impl IntoIterator<Item = &'a T>) -> Vec<String> {
+    all.into_iter().map(T::to_string).collect()
+}
+
+impl From<&LinkState> for Link {
+    fn from(link: &LinkState) -> Self {
+        match link {
+            LinkState::Connecting => Self::Connecting,
+            LinkState::Online => Self::Online,
+            LinkState::Offline { since, why } => Self::Offline {
+                since: millis(*since),
+                problem: why.as_ref().into(),
+                message: why.to_string(),
+            },
+        }
+    }
+}
+
+fn millis(time: SystemTime) -> u64 {
+    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+}
+
+impl From<&Error> for LinkProblem {
+    fn from(error: &Error) -> Self {
+        match error {
+            Error::Ssh(SshProblem::UnknownKey(_)) => Self::UnknownKey,
+            Error::Ssh(SshProblem::ChangedKey(_)) => Self::ChangedKey,
+            Error::Ssh(SshProblem::Refused(_)) => Self::LoginRefused,
+            Error::Ssh(SshProblem::Unreachable(_)) => Self::Unreachable,
+            Error::Missing(_) => Self::MissingProgram,
+            _ => Self::Other,
+        }
+    }
+}
+
+impl From<&host::facts::Facts> for Facts {
+    fn from(facts: &host::facts::Facts) -> Self {
+        Self {
+            hostname: facts.hostname.clone(),
+            user: facts.user.clone(),
+            system: facts.system.clone(),
+            podman: facts.podman.map(|v| v.to_string()),
+            systemd: facts.systemd.map(|v| v.major.to_string()),
+            generator: facts.generator,
+            linger: facts.linger,
+            selinux: facts.selinux,
+        }
+    }
+}
+
+impl From<&model::Folder> for Folder {
+    fn from(folder: &model::Folder) -> Self {
+        Self {
+            folders: strings(&folder.folders),
+            drop_ins: strings(folder.drop_ins.keys()),
+            not_text: strings(&folder.not_text),
+            ignored: strings(&folder.ignored),
+        }
+    }
+}
+
+impl From<&LiveUnit> for Unit {
+    fn from(live: &LiveUnit) -> Self {
+        let unit = &live.unit;
+        Self {
+            file: unit.name.to_string(),
+            folder: unit.folder.to_string(),
+            kind: unit.kind().into(),
+            service: live.service.to_string(),
+            image: unit.get("Image").map(str::to_string),
+            state: live.state.as_ref().map(|state| UnitState {
+                loaded: state.loaded,
+                active: state.active.into(),
+                sub: state.sub.clone(),
+            }),
+        }
+    }
+}
+
+impl From<UnitKind> for Kind {
+    fn from(kind: UnitKind) -> Self {
+        match kind {
+            UnitKind::Container => Self::Container,
+            UnitKind::Volume => Self::Volume,
+            UnitKind::Network => Self::Network,
+            UnitKind::Pod => Self::Pod,
+            UnitKind::Kube => Self::Kube,
+            UnitKind::Build => Self::Build,
+            UnitKind::Image => Self::Image,
+        }
+    }
+}
+
+impl From<Active> for ActiveState {
+    fn from(active: Active) -> Self {
+        match active {
+            Active::Active => Self::Active,
+            Active::Reloading => Self::Reloading,
+            Active::Inactive => Self::Inactive,
+            Active::Failed => Self::Failed,
+            Active::Activating => Self::Activating,
+            Active::Deactivating => Self::Deactivating,
+            Active::Other => Self::Other,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typescript_is_up_to_date() {
+        let config = ts_rs::Config::new().with_large_int("number");
+        let mut text =
+            "// Generated from crates/server/src/types.rs by `just types`.\n".to_string();
+        let mut add = |docs: Option<String>, declaration: String| {
+            text += &format!("\n{}export {declaration}\n", docs.unwrap_or_default());
+        };
+        macro_rules! declare {
+            ($($t:ty),*) => { $(add(<$t>::docs(), <$t>::decl(&config));)* };
+        }
+        declare!(
+            ErrorCode,
+            ErrorBody,
+            Login,
+            Event,
+            Machine,
+            Update,
+            Link,
+            LinkProblem,
+            Facts,
+            Folder,
+            Unit,
+            Kind,
+            UnitState,
+            ActiveState
+        );
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/api/types.ts");
+        if std::env::var_os("UPDATE_TYPES").is_some() {
+            std::fs::write(path, &text).unwrap();
+        }
+        let there = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            there == text,
+            "web/src/api/types.ts is out of date: run `just types`"
+        );
+    }
+}

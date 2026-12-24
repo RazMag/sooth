@@ -1,0 +1,61 @@
+/* Every colour and size, from docs/v2-frontend.md, section 2. Components use
+   these names and never a value of their own. Tailwind's own palette and sizes
+   are switched off, so that there is nothing else to use. */
+@theme static {
+  --color-*: initial;
+  --color-ground: light-dark(#ffffff, #13161b);
+  --color-surface: light-dark(#ffffff, #1a1e24);
+  --color-raised: light-dark(#f4f5f7, #232830);
+  --color-ink: light-dark(#181b21, #eef0f3);
+  --color-muted: light-dark(#565c68, #a5adb9);
+  --color-line: light-dark(#e6e8ec, #2a3038);
+  --color-line-strong: light-dark(#cfd3da, #434b57);
+  --color-line-field: light-dark(#878e9b, #6b7585);
+  --color-accent: light-dark(#14532d, #86cfa3);
+  --color-accent-fill: light-dark(#14532d, #1f6b43);
+  --color-on-accent: light-dark(#ffffff, #ffffff);
+  --color-accent-soft: light-dark(#e1eee6, #1c3a2a);
+  --color-ok: light-dark(#1d8a55, #45c986);
+  --color-bad: light-dark(#b3261e, #ff9a93);
+  --color-bad-soft: light-dark(#fcebea, #3b2022);
+  --color-warn: light-dark(#7a5200, #f0c674);
+  --color-warn-soft: light-dark(#fdf2d8, #3a2f16);
+  --color-added: light-dark(#dcf3e4, #173b29);
+  --color-added-ink: light-dark(#0f5c36, #8fe6b6);
+
+  --font-sans: "Geist Variable", system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+
+  --text-*: initial;
+  --text-tab: 12px;
+  --text-badge: 13px;
+  --text-label: 14px;
+  --text-body: 15px;
+  --text-body--line-height: 1.45;
+  --text-folder: 16px;
+  --text-heading: 18px;
+  --text-dialog: 21px;
+  --text-panel: 24px;
+  --text-title: 26px;
+  --text-headline: 30px;
+
+  --radius-*: initial;
+  --radius-inner: 6px;
+  --radius-box: 8px;
+  --radius-dialog: 12px;
+
+  /* Below `wide` the side panel covers the list, below `mid` it's a phone. */
+  --breakpoint-*: initial;
+  --breakpoint-mid: 700px;
+  --breakpoint-wide: 1100px;
+}
+
+:root {
+  color-scheme: light dark;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}

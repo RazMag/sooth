@@ -16,7 +16,7 @@ request. See `README.md` for the user-facing description.
 Rust 2024 edition, stable toolchain. HTML is server-rendered with `maud`;
 interactivity is htmx + SSE plus a small bundled JS layer.
 
-## v2, in `crates/`
+## v2, in `crates/` and `web/`
 
 v2 is a rewrite that follows `docs/v2-plan.md` and `docs/v2-frontend.md`. It
 grows in `crates/`, beside v1 in `src/`, on the `v2-small` branch. v1 stays
@@ -26,9 +26,10 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | Crate | State | Contains |
 |---|---|---|
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
-| `crates/host` | Done for phase 1, except the live model | One machine: transport, systemd, podman, files, journal |
+| `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, the live model |
 | `crates/sync` | Empty | Git update and applying it |
-| `crates/server` | Empty | HTTP API, login, config, embedded UI. Becomes the `sooth` binary once v1 is gone |
+| `crates/server` | Config, login, errors, event stream, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
+| `web/` | Login, top bar, plain Apps list, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -64,11 +65,62 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   including services that would disappear.
 - `Systemd::act` waits for the job and then reads the state. A job that is
   `done` says nothing about the container still running.
+- `Machine` (`machine.rs`) is a machine's one task, and the only thing that
+  writes its `Snapshot` (`model.rs`). It reads everything on connecting, then
+  follows systemd's signals and looks for changed files. Any failure ends the
+  session; connecting again reads everything anew. Don't patch the snapshot
+  after an action: systemd's signal does that.
+- `Follower::next` compares the last snapshot it returned with the current one,
+  so nobody can miss a change. A new field in `Snapshot` needs one in `Update`,
+  `is_empty` and `changes_since`, or a change to it is never sent.
+- A refused login or unknown key is retried at most every minute, and following
+  the machine doesn't hurry it: that could lock the user out of their server.
+- `machine/tests.rs` runs the task against a fake machine on a paused clock.
+- `FolderWatch` (inotify, this machine only) is just a hint to look sooner. The
+  regular look at `Files::stamp` is what can be relied on.
 - `Systemd::changes` always drains its signals: unread ones would block every
   other reply on that connection.
 - `just test-machine [host]` runs the tests on this machine or over SSH. Run
   both after a change here; CI runs neither. Never write a real host name into
   the repo.
+
+`crates/server`:
+
+- `cargo run -p server` starts it, with the same `config.toml` and `SOOTH_`
+  variables as v1. Use `SOOTH_CONFIG` and another `bind_addr` to try things.
+- Requests read the live models (`Machines`) and never wait for a machine.
+- `api.rs` has the routes. A new one goes into `for_users`; anything outside it
+  is open to everyone. Requests that change something need the header
+  `x-sooth-csrf`, which `only_own_pages` checks for all routes.
+- A stream outlives the check that let it in, so it has to end with
+  `Session::over` and `App::shutdown`, as in `events.rs`.
+- `types.rs` is all JSON that goes in or out. After a change run `just types`;
+  a test fails while `web/src/api/types.ts` is out of date. A quadlet's text
+  isn't in the event stream, because it can hold passwords.
+- An error is an `ApiError` with an `ErrorCode`. The code decides the status.
+- `web.rs` serves `web/dist` for every address that isn't under `/api`. It's
+  inside release builds; debug builds read it from disk. It may be missing, so
+  Rust builds without Node, and tests must pass either way.
+- Its content policy allows nothing inline: no inline scripts, and no `style`
+  attributes in HTML.
+
+`web/` (it has its own `package.json`; the one at the top is v1's):
+
+- `just dev2` builds everything and starts v2, with its settings in `dev.toml`
+  (not in git: it can name real hosts).
+- `just web` builds it, `just web-check` runs what CI does. While working on it,
+  run `cargo run -p server` and `npm run dev` in `web/`; `SOOTH_URL` says where
+  the server is if not on port 8420.
+- `state/machines.svelte.ts` is the copy of the server's model, and only the
+  event stream writes to it. After an action, wait for the stream; don't change
+  the page yourself. Machines are replaced, never changed in place.
+- `api/` and `status.ts` know nothing about Svelte, so they can be tested in Node.
+- Colours and sizes come from `styles/tokens.css`. Tailwind's own are switched
+  off, and a test fails on a colour anywhere else.
+- `ui/` knows nothing about sooth and imports nothing from `pages/`.
+- A status is always a dot and a word. What was last known of a machine that is
+  offline is shown greyed out, not as if it were true.
+- `size.mjs` fails the build if the first load is over 80 KB of JavaScript.
 
 ## Commands
 

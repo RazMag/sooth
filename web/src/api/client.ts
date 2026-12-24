@@ -1,0 +1,44 @@
+// Requests to the server. No Svelte here.
+
+import type { ApiError, ErrorCode } from "./types.ts";
+
+/** An answer that isn't a success, or none at all. */
+export class Problem extends Error {
+  constructor(
+    /** `noAnswer` if the server couldn't be reached. */
+    readonly code: ErrorCode | "noAnswer",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function call(method: string, path: string, body?: unknown): Promise<Response> {
+  const headers: Record<string, string> = {};
+  if (method !== "GET") headers["x-sooth-csrf"] = "1";
+  if (body !== undefined) headers["content-type"] = "application/json";
+  let response: Response;
+  try {
+    response = await fetch(path, { method, headers, body: JSON.stringify(body) });
+  } catch {
+    throw new Problem("noAnswer", "Can't reach sooth. Is it running?");
+  }
+  if (response.ok) return response;
+  // A proxy in between answers in its own way.
+  const error = (await response.json().catch(() => null)) as ApiError | null;
+  if (!error?.code) throw new Problem("noAnswer", `Sooth didn't answer (${response.status}).`);
+  throw new Problem(error.code, error.message);
+}
+
+export async function isLoggedIn(): Promise<boolean> {
+  try {
+    await call("GET", "/api/session");
+    return true;
+  } catch (e) {
+    if (e instanceof Problem && e.code === "notLoggedIn") return false;
+    throw e;
+  }
+}
+
+export const logIn = (password: string) => call("POST", "/api/session", { password });
+export const logOut = () => call("DELETE", "/api/session");

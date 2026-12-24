@@ -129,20 +129,30 @@ SSH rules:
 One task per machine owns its state. Nothing else changes it.
 
 ```rust
-pub struct Machine { id: MachineId, state: LinkState, units: BTreeMap<FileName, Unit>, rev: u64 }
-pub enum LinkState { Connecting, Online, Offline { since: SystemTime, reason: String } }
+pub struct Snapshot { rev: u64, link: LinkState, facts, units: BTreeMap<FileName, LiveUnit>, folder }
+pub enum LinkState { Connecting, Online, Offline { since: SystemTime, why: Arc<Error> } }
 ```
+
+A machine doesn't know its own id; the server keeps them by id.
 
 - **On connect:** read all quadlets in one round trip (`tar` of the quadlet
   directory), and all unit states with one `ListUnitsByNames` call, using the service
   names worked out from the files. Not `ListUnitsByPatterns`: it leaves out units
   systemd hasn't loaded, such as a stopped container that nothing refers to.
+  Leave out templates (`web@.container`): one makes systemd refuse the whole call.
 - **Afterwards:** systemd signals update single units. File changes come from
   inotify locally. Remotely, compare names, sizes and times every 10 s while
   someone is watching that machine, and every 5 min otherwise.
 - **To browsers:** one event stream. It sends a snapshot, then changes numbered
-  by `rev`. A browser that misses a number asks for a new snapshot.
+  by `rev`. Each change is worked out from the last snapshot that browser was sent, so
+  a slow one gets several changes as one and never misses any. One that reconnects gets
+  a new snapshot.
 - **After a lost connection**, read everything again: signals sent meanwhile are gone.
+  Try after 2 s, then less often, up to every 15 s, for ever. After a refused login or
+  an unknown key wait 1 to 5 minutes, so that a server that locks out repeated failures
+  isn't provoked. Opening the page tries an unreachable machine at once.
+- **Two files with one name:** podman uses the first in the order of the folders and
+  ignores the rest, so the model lists those separately.
 - **Page loads never contact a machine.** They read the model.
 - **Offline machines** keep their last known state, marked as old. Actions on
   them are refused, not queued.
@@ -181,7 +191,8 @@ fails if the generated file is out of date.
 
 | Route | Purpose |
 |---|---|
-| `GET /api/events` | Snapshot, then changes, for all machines |
+| `GET /api/events` | Snapshot, then changes, for all machines. Ends with the login |
+| `GET`, `POST`, `DELETE /api/session` | Whether one is logged in; log in; log out |
 | `GET /api/machines/{m}/units/{file}` | Text, hash, drop-ins, generated service |
 | `POST .../units/{file}/check` | Validate and return the diff |
 | `PUT .../units/{file}` | Write, with the base hash |
@@ -193,7 +204,9 @@ fails if the generated file is out of date.
 
 Errors share one shape: `{ code, message, details }`. State-changing requests
 need the session cookie (`HttpOnly`, `SameSite=Strict`), a JSON content type
-and a CSRF header.
+and a CSRF header, `x-sooth-csrf`, whose value doesn't matter: a page from elsewhere
+can't send it. After five wrong passwords from one address, each further try has to
+wait, up to a minute.
 
 ## 5. Features
 
@@ -523,9 +536,7 @@ fails, change section 5.2 before phase 5; nothing earlier depends on it.
 
 ### Phase 1: foundations
 
-- [ ] Workspace, crates, CI, generated types, size limits.
-      **Partly done:** the workspace, crates and Rust checks. Types and size limits come
-      with the API and the Svelte app.
+- [x] Workspace, crates, CI, generated types, size limits.
 - [x] `quadlet`: the lossless type; port naming, references, ports, version tags
       and their tests.
       Reading was checked against podman's generator, which differs from v1 in several
@@ -534,11 +545,16 @@ fails, change section 5.2 before phase 5; nothing earlier depends on it.
 - [x] `host`: both transports, systemd, files, podman, journal. Secrets,
       registry logins, `environment.d` and image update checks follow with
       their pages.
-- [ ] Live model, event stream, login, API errors.
-- [ ] Svelte shell: navigation, theme, connection state.
+- [x] Live model, event stream, login, API errors.
+      **Done**, tried with this machine and the phase 0 server, including a connection
+      that is cut and a server that reboots with the app open.
+- [x] Svelte shell: navigation, theme, connection state.
+      **Done**, with login, a plain Apps list and a first Overview: 31 KB of JavaScript.
+      Resources, Updates and Machines only say that they aren't built yet. The checks in a
+      real browser (axe, screenshots, no outside requests) are still to come.
 
 **Done when** the app lists units from one local and one SSH machine, live, and
-survives the SSH machine rebooting.
+survives the SSH machine rebooting. **Done.**
 
 ### Phase 2: daily use
 

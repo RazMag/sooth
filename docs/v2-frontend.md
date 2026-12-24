@@ -348,9 +348,10 @@ only for failures and for actions the user started.
 
 ```text
 web/src/
-  main.ts  App.svelte  router.ts
-  api/         client.ts  events.ts  types.ts (generated from Rust)
-  state/       machines.svelte.ts  selection.svelte.ts  edit.svelte.ts  theme.svelte.ts
+  main.ts  App.svelte  TopBar.svelte  router.svelte.ts  status.ts
+  api/         client.ts  events.ts  merge.ts  types.ts (generated from Rust)
+  state/       machines.svelte.ts  session.svelte.ts  selection.svelte.ts  edit.svelte.ts
+               theme.svelte.ts  clock.svelte.ts
   ui/          Button  Status  Badge  Notice  Table  Facts  Segmented  Tabs  Menu
                Dialog  Panel  CodeBox  Toast
   editor/      setup.ts  quadlet-lang.ts  complete.ts      (loaded on first Edit)
@@ -361,9 +362,9 @@ web/src/
 - **Tokens** live in `tokens.css` as CSS variables, exposed to Tailwind through
   `@theme`. Dark mode changes the variables; components have no dark variants.
 - **`ui/`** knows nothing about sooth. `pages/` may import `ui/`, never the other way.
-- **Behaviour from Bits UI:** Dialog, DropdownMenu, Tabs, ToggleGroup, Switch,
-  Checkbox, RadioGroup, Tooltip and Command (for Ctrl+K). Tables, panel and layout
-  are our own.
+- **Behaviour from Bits UI:** Dialog, DropdownMenu, Tabs, Switch, Checkbox, Tooltip
+  and Command (for Ctrl+K). Tables, panel and layout are our own, and segmented
+  controls are plain radio buttons.
 - **Icons:** `@lucide/svelte`, imported one at a time.
 - **Router:** about 100 lines of our own over the History API. The routes are few and
   fixed; add a library only if this grows.

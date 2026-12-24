@@ -1,4 +1,21 @@
-//! The HTTP API, login, config, self-update and embedded UI.
+//! The HTTP API, login, config and the embedded interface, and in time self-update.
 //!
-//! Empty so far; see docs/v2-plan.md, section 4.5. A library until it replaces
-//! v1, because v1 already builds a binary called `sooth`.
+//! Everything a page shows comes from the machines' live models: a request
+//! reads those and never waits for a machine. A library as well as the
+//! program, so that tests can call the [`router`].
+
+mod api;
+mod auth;
+mod config;
+mod error;
+mod events;
+mod machines;
+mod run;
+mod types;
+mod web;
+
+pub use api::{App, router};
+pub use auth::hash_password;
+pub use config::{Config, MachineConfig, MachineId};
+pub use machines::Machines;
+pub use run::run;

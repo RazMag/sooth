@@ -1,8 +1,11 @@
 //! The quadlet folder.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt;
 use std::io::Read;
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
 
 use quadlet::{FileName, FolderPath, QuadletFile, Unit};
 use sha2::{Digest, Sha256};
@@ -81,11 +84,13 @@ impl Revision {
 /// Names, sizes and times of everything in the folder. If two are equal,
 /// nothing has changed in between.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stamp(Vec<u8>);
+pub struct Stamp(pub(crate) Vec<u8>);
 
 /// Everything podman reads from the quadlet folder.
 #[derive(Debug, Clone)]
 pub struct Tree {
+    /// By name. If several have the same one, podman uses the first and ignores
+    /// the others.
     pub units: Vec<Unit>,
     /// The text of each `*.conf` in a folder whose name ends in `.d`.
     pub drop_ins: BTreeMap<FilePath, String>,
@@ -134,6 +139,16 @@ impl Files {
     /// `script` with [`PRELUDE`] in front.
     pub(crate) fn script(&self, what: &str, script: &str) -> Cmd {
         Cmd::script(what, &format!("{PRELUDE}{script}")).arg(&self.folder)
+    }
+
+    /// The folder's full path, if it's on this machine.
+    pub(crate) async fn local_folder(&self) -> Result<Option<PathBuf>> {
+        if !matches!(self.transport, Transport::Local) {
+            return Ok(None);
+        }
+        let cmd = self.script("looking for the quadlet folder", "printf %s \"$q\"");
+        let path = self.transport.run(cmd).await?.stdout;
+        Ok(Some(OsString::from_vec(path).into()))
     }
 
     /// Reads all of it in one go.
@@ -314,8 +329,11 @@ fn unpack(archive: &[u8], stamp: Stamp) -> std::io::Result<Tree> {
         }
     }
     tree.folders.sort();
-    tree.units
-        .sort_by(|a, b| (&a.name, &a.folder).cmp(&(&b.name, &b.folder)));
+    // Podman walks through the folders one by one, so `a/b` is before `a-b`.
+    tree.units.sort_by(|a, b| {
+        let (x, y) = (a.folder.as_str().split('/'), b.folder.as_str().split('/'));
+        a.name.cmp(&b.name).then_with(|| x.cmp(y))
+    });
     Ok(tree)
 }
 
@@ -332,6 +350,22 @@ mod tests {
         assert_eq!(
             Revision::of("abc").0,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn units_come_in_the_order_podman_reads_them() {
+        let mut archive = tar::Builder::new(Vec::new());
+        for path in ["z/w.pod", "a-b/w.pod", "a/b/w.pod", "w.pod", "a.pod"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(0);
+            archive.append_data(&mut header, path, &b""[..]).unwrap();
+        }
+        let tree = unpack(&archive.into_inner().unwrap(), Stamp(Vec::new())).unwrap();
+        let paths: Vec<_> = tree.units.iter().map(|u| u.folder.join(&u.name)).collect();
+        assert_eq!(
+            paths,
+            ["a.pod", "w.pod", "a/b/w.pod", "a-b/w.pod", "z/w.pod"]
         );
     }
 

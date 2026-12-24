@@ -1,0 +1,22 @@
+@import "@fontsource-variable/geist/index.css";
+@import "@fontsource-variable/geist-mono/index.css";
+@import "tailwindcss";
+@import "./tokens.css";
+
+@layer base {
+  body {
+    @apply bg-ground text-body text-ink font-sans;
+  }
+  h1 {
+    @apply text-title font-bold tracking-[-0.015em];
+  }
+  h2 {
+    @apply text-heading font-bold;
+  }
+  :focus-visible {
+    @apply outline-accent outline-2 outline-offset-2;
+  }
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+}

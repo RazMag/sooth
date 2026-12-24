@@ -5,20 +5,27 @@
 //!
 //! What runs on a machine is always a shell script sent to `sh -s` over its
 //! standard input, here as well as over SSH. See [`Cmd`] for why.
+//!
+//! [`Machine`] puts it together: it keeps a [`model::Snapshot`] of a machine up
+//! to date for as long as it exists.
 
 mod command;
 mod error;
+mod machine;
 mod ssh;
 mod transport;
+mod watch;
 
 pub mod check;
 pub mod facts;
 pub mod files;
 pub mod journal;
+pub mod model;
 pub mod podman;
 pub mod systemd;
 
 pub use command::{Cmd, Output};
 pub use error::{Error, Result, SshProblem};
+pub use machine::{Follower, Machine};
 pub use ssh::SshHost;
 pub use transport::{Bus, Lines, Transport};

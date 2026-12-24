@@ -19,6 +19,24 @@ jobs:
       # The built assets are committed; fail if they're stale.
       - run: git diff --exit-code -- static/style.css static/app.js
 
+  # The interface of v2. `build` also checks how large it is.
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+
   rust:
     runs-on: ubuntu-latest
     # No Node here: build.rs falls back to the committed static/ assets, which

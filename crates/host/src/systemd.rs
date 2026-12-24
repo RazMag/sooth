@@ -163,12 +163,18 @@ impl Systemd {
         self.bus.lost().await
     }
 
-    /// The states of all these services, in one call.
+    /// The states of all these services, in one call. Those systemd can have no
+    /// state for are left out: templates, and names it doesn't allow.
     pub async fn states(
         &self,
         services: &[ServiceName],
     ) -> Result<BTreeMap<ServiceName, UnitState>> {
-        let names: Vec<&str> = services.iter().map(ServiceName::as_str).collect();
+        // A single template would make systemd refuse the whole call.
+        let names: Vec<&str> = services
+            .iter()
+            .filter(|s| !s.base().ends_with('@'))
+            .map(ServiceName::as_str)
+            .collect();
         let units = self.manager.list_units_by_names(&names).await?;
         Ok(units
             .into_iter()
@@ -319,6 +325,11 @@ impl Changes {
     /// `select!`.
     pub async fn next(&mut self) -> Option<Change> {
         self.receive.recv().await
+    }
+
+    /// The next change, if there already is one.
+    pub fn next_ready(&mut self) -> Option<Change> {
+        self.receive.try_recv().ok()
     }
 }
 

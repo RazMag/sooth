@@ -31,6 +31,47 @@ test-podman:
 test-machine HOST="":
     SOOTH_TEST_HOST={{quote(HOST)}} cargo test -p host --test machine --test connection -- --ignored
 
+# Regenerate web/src/api/types.ts after a change to crates/server/src/types.rs.
+types:
+    UPDATE_TYPES=1 cargo test -p server --lib typescript
+
+# Build and run v2, interface included. Asks for a password the first time; settings are in dev.toml.
+dev2:
+    #!/bin/sh
+    set -eu
+    installed=web/node_modules/.package-lock.json
+    if [ ! -e $installed ] || [ web/package-lock.json -nt $installed ]; then
+        (cd web && npm ci)
+    fi
+    (cd web && npm run build)
+    cargo build -p server
+    if [ ! -e dev.toml ]; then
+        echo "Choose a password for this sooth. Only its hash is saved, in dev.toml."
+        hash=$(cargo run -q -p server -- --hash-password)
+        umask 077
+        cat > dev.toml <<EOF
+    # For \`just dev2\`. Not in git. docs/upgrading-to-v2.md has all settings.
+    auth_password_hash = '$hash'
+
+    # Another folder than ~/.config/containers/systemd:
+    # quadlet_dir = "/some/folder"
+
+    # More machines, over SSH:
+    # [[machines]]
+    # name = "nas"
+    # ssh = "me@nas"
+    EOF
+    fi
+    SOOTH_CONFIG=dev.toml exec cargo run -q -p server
+
+# Build v2's interface into web/dist, which v2's server serves.
+web:
+    cd web && npm ci && npm run build
+
+# Check v2's interface: types, tests, size (what CI runs).
+web-check:
+    cd web && npm run check && npm test && npm run build
+
 # Format the Rust source in place.
 fmt:
     cargo fmt --all

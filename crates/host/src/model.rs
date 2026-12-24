@@ -1,0 +1,339 @@
+//! What is known about a machine, and how it differs from what was known
+//! before. No I/O: [`Machine`](crate::Machine) keeps it up to date.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use quadlet::{FileName, FolderPath, ServiceName, Unit};
+
+use crate::Error;
+use crate::facts::Facts;
+use crate::files::{FilePath, Tree};
+use crate::systemd::{Active, UnitState};
+
+#[derive(Debug, Clone)]
+pub enum LinkState {
+    /// Not reached yet, and not failed either.
+    Connecting,
+    Online,
+    /// Everything else in the snapshot is as it was last seen.
+    Offline {
+        /// Since when, however often it was tried again.
+        since: SystemTime,
+        /// Why the last attempt failed.
+        why: Arc<Error>,
+    },
+}
+
+impl LinkState {
+    pub fn is_online(&self) -> bool {
+        matches!(self, Self::Online)
+    }
+}
+
+impl PartialEq for LinkState {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Connecting, Self::Connecting) | (Self::Online, Self::Online) => true,
+            (Self::Offline { since: a, why: x }, Self::Offline { since: b, why: y }) => {
+                a == b && (Arc::ptr_eq(x, y) || x.to_string() == y.to_string())
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A quadlet and what systemd says about its service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveUnit {
+    pub unit: Arc<Unit>,
+    pub service: ServiceName,
+    /// `None` if systemd can't say: a template, or a name it doesn't allow.
+    pub state: Option<UnitState>,
+}
+
+/// What is in the quadlet folder besides the quadlets.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Folder {
+    pub folders: Vec<FolderPath>,
+    pub drop_ins: BTreeMap<FilePath, String>,
+    /// Quadlets and drop-ins that aren't text.
+    pub not_text: Vec<FilePath>,
+    /// Quadlets podman ignores because another folder has one of that name.
+    pub ignored: Vec<FilePath>,
+}
+
+/// All that is known about a machine at one moment. Cheap to clone.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    /// Higher for each change. Starts again when sooth does.
+    pub rev: u64,
+    pub link: LinkState,
+    /// `None` until the machine was reached once.
+    pub facts: Option<Arc<Facts>>,
+    pub units: BTreeMap<FileName, Arc<LiveUnit>>,
+    pub folder: Arc<Folder>,
+}
+
+/// The difference between two snapshots. What is `None` or missing is as it
+/// was.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Update {
+    /// The [`Snapshot::rev`] this has to be added to.
+    pub since: u64,
+    /// The one that results.
+    pub rev: u64,
+    pub link: Option<LinkState>,
+    pub facts: Option<Arc<Facts>>,
+    /// New ones and changed ones.
+    pub units: Vec<Arc<LiveUnit>>,
+    pub removed: Vec<FileName>,
+    pub folder: Option<Arc<Folder>>,
+}
+
+impl Update {
+    pub fn is_empty(&self) -> bool {
+        self.link.is_none()
+            && self.facts.is_none()
+            && self.units.is_empty()
+            && self.removed.is_empty()
+            && self.folder.is_none()
+    }
+}
+
+impl Snapshot {
+    pub(crate) fn new() -> Self {
+        Self {
+            rev: 0,
+            link: LinkState::Connecting,
+            facts: None,
+            units: BTreeMap::new(),
+            folder: Arc::default(),
+        }
+    }
+
+    pub fn changes_since(&self, old: &Self) -> Update {
+        // Most of it is shared with the old one, which makes this quick.
+        fn same<T: PartialEq>(a: &Arc<T>, b: &Arc<T>) -> bool {
+            Arc::ptr_eq(a, b) || a == b
+        }
+        let changed = |(name, unit): &(&FileName, &Arc<LiveUnit>)| {
+            old.units
+                .get(*name)
+                .is_none_or(|before| !same(before, unit))
+        };
+        let new_facts = match (&old.facts, &self.facts) {
+            (Some(a), Some(b)) => !same(a, b),
+            (a, b) => a.is_some() != b.is_some(),
+        };
+        Update {
+            since: old.rev,
+            rev: self.rev,
+            link: (self.link != old.link).then(|| self.link.clone()),
+            facts: self.facts.clone().filter(|_| new_facts),
+            units: self
+                .units
+                .iter()
+                .filter(changed)
+                .map(|(_, unit)| unit.clone())
+                .collect(),
+            removed: old
+                .units
+                .keys()
+                .filter(|name| !self.units.contains_key(*name))
+                .cloned()
+                .collect(),
+            folder: (!same(&self.folder, &old.folder)).then(|| self.folder.clone()),
+        }
+    }
+
+    /// The services of all quadlets, each once.
+    pub(crate) fn services(&self) -> Vec<ServiceName> {
+        let all: BTreeSet<_> = self.units.values().map(|u| &u.service).collect();
+        all.into_iter().cloned().collect()
+    }
+
+    /// Takes over what was read from the disk. States stay with their service
+    /// until [`set_states`](Self::set_states) brings the new ones.
+    pub(crate) fn set_tree(&mut self, tree: Tree) {
+        let states: BTreeMap<ServiceName, UnitState> = self
+            .units
+            .values()
+            .filter_map(|u| Some((u.service.clone(), u.state.clone()?)))
+            .collect();
+        self.units.clear();
+        let mut ignored = Vec::new();
+        for unit in tree.units {
+            // They come in the order podman reads them, and the first counts.
+            if self.units.contains_key(&unit.name) {
+                ignored.push(FilePath::of(&unit));
+                continue;
+            }
+            let service = unit.service();
+            let live = LiveUnit {
+                state: states.get(&service).cloned(),
+                service,
+                unit: Arc::new(unit),
+            };
+            self.units.insert(live.unit.name.clone(), Arc::new(live));
+        }
+        self.folder = Arc::new(Folder {
+            folders: tree.folders,
+            drop_ins: tree.drop_ins,
+            not_text: tree.not_text,
+            ignored,
+        });
+    }
+
+    /// Takes over the states of all services.
+    pub(crate) fn set_states(&mut self, states: &BTreeMap<ServiceName, UnitState>) {
+        for live in self.units.values_mut() {
+            let state = states.get(&live.service);
+            if live.state.as_ref() != state {
+                Arc::make_mut(live).state = state.cloned();
+            }
+        }
+    }
+
+    /// Takes over a change of one service. Most services on a machine have no
+    /// quadlet and change nothing here.
+    pub(crate) fn set_state(&mut self, service: &ServiceName, active: Active, sub: &str) {
+        for live in self.units.values_mut() {
+            if live.service != *service {
+                continue;
+            }
+            Arc::make_mut(live).state = Some(UnitState {
+                // Only a loaded unit can change its state.
+                loaded: true,
+                active,
+                sub: sub.to_string(),
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use crate::files::Stamp;
+    use quadlet::QuadletFile;
+
+    /// A tree with these files, in this order. The stamp is made from them.
+    pub(crate) fn tree(files: &[(&str, &str)]) -> Tree {
+        let units = files.iter().map(|(path, text)| {
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+            Unit {
+                name: FileName::parse(name).unwrap(),
+                folder: FolderPath::parse(folder).unwrap(),
+                file: QuadletFile::parse(text),
+            }
+        });
+        Tree {
+            units: units.collect(),
+            drop_ins: BTreeMap::new(),
+            folders: Vec::new(),
+            not_text: Vec::new(),
+            stamp: Stamp(format!("{files:?}").into_bytes()),
+        }
+    }
+
+    pub(crate) fn service(name: &str) -> ServiceName {
+        ServiceName::parse(name).unwrap()
+    }
+
+    pub(crate) fn state(active: Active, sub: &str) -> UnitState {
+        UnitState {
+            loaded: true,
+            active,
+            sub: sub.to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{service, state, tree};
+    use super::*;
+
+    fn names(update: &Update) -> Vec<&str> {
+        update.units.iter().map(|u| u.unit.name.as_str()).collect()
+    }
+
+    #[test]
+    fn an_update_has_only_what_changed() {
+        let mut old = Snapshot::new();
+        old.set_tree(tree(&[
+            ("a.container", "x"),
+            ("b.pod", ""),
+            ("c.volume", ""),
+        ]));
+        assert!(old.changes_since(&old.clone()).is_empty());
+
+        let mut new = old.clone();
+        // Read again from the disk: equal, though not the same in memory.
+        new.set_tree(tree(&[
+            ("a.container", "x"),
+            ("b.pod", ""),
+            ("c.volume", ""),
+        ]));
+        assert!(new.changes_since(&old).is_empty());
+
+        new.set_tree(tree(&[
+            ("a.container", "y"),
+            ("b.pod", ""),
+            ("d.volume", ""),
+        ]));
+        let update = new.changes_since(&old);
+        assert_eq!(names(&update), ["a.container", "d.volume"]);
+        assert_eq!(update.removed, [FileName::parse("c.volume").unwrap()]);
+        assert!(update.link.is_none() && update.folder.is_none());
+
+        new.link = LinkState::Online;
+        assert_eq!(new.changes_since(&old).link, Some(LinkState::Online));
+    }
+
+    #[test]
+    fn states_belong_to_services() {
+        let mut s = Snapshot::new();
+        s.set_tree(tree(&[
+            ("a.container", "[Container]\nServiceName=own\n"),
+            ("b.pod", ""),
+        ]));
+        assert_eq!(
+            s.services(),
+            [service("b-pod.service"), service("own.service")]
+        );
+        let running = state(Active::Active, "running");
+        s.set_states(&BTreeMap::from([(service("own.service"), running.clone())]));
+        let of = |s: &Snapshot, n: &str| s.units[&FileName::parse(n).unwrap()].state.clone();
+        assert_eq!(of(&s, "a.container"), Some(running.clone()));
+        assert_eq!(of(&s, "b.pod"), None);
+
+        let before = s.clone();
+        s.set_state(&service("dbus.service"), Active::Failed, "failed");
+        assert!(s.changes_since(&before).is_empty());
+        s.set_state(&service("own.service"), Active::Failed, "failed");
+        assert_eq!(names(&s.changes_since(&before)), ["a.container"]);
+        assert_eq!(of(&before, "a.container"), Some(running));
+
+        // Another text, the same service.
+        s.set_tree(tree(&[(
+            "moved/c.container",
+            "[Container]\nServiceName=own\n",
+        )]));
+        assert_eq!(of(&s, "c.container"), Some(state(Active::Failed, "failed")));
+    }
+
+    #[test]
+    fn the_first_of_two_with_one_name_counts() {
+        let mut s = Snapshot::new();
+        s.set_tree(tree(&[("a/x.container", "1"), ("b/x.container", "2")]));
+        assert_eq!(s.units.len(), 1);
+        assert_eq!(s.units.values().next().unwrap().unit.folder.as_str(), "a");
+        assert_eq!(
+            s.folder.ignored,
+            [FilePath::parse("b/x.container").unwrap()]
+        );
+    }
+}
