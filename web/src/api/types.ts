@@ -127,3 +127,42 @@ loaded: boolean, active: ActiveState,
 sub: string, };
 
 export type ActiveState = "active" | "reloading" | "inactive" | "failed" | "activating" | "deactivating" | "other";
+
+/**
+ * More about a quadlet, for whoever is looking at it.
+ */
+export type UnitDetails = { 
+/**
+ * The whole file.
+ */
+text: string, problems: Array<Problem>, };
+
+/**
+ * A line podman can't read. One of them makes podman ignore every quadlet in
+ * the same folder.
+ */
+export type Problem = { 
+/**
+ * Counted from 1.
+ */
+line: number, message: string, };
+
+/**
+ * One message of a unit's log. The first ones hold the end of what is there,
+ * also after connecting again.
+ */
+export type LogEvent = { "type": "lines", lines: Array<LogLine>, } | { "type": "failed", message: string, };
+
+export type LogLine = { 
+/**
+ * Milliseconds since 1970.
+ */
+time: number, 
+/**
+ * Which run of the service it is from. A new one begins at every start.
+ */
+run: string | null, 
+/**
+ * The program that said it.
+ */
+program: string, message: string, };

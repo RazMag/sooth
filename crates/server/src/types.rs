@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use host::journal;
 use host::model::{self, LinkState, LiveUnit, Snapshot};
 use host::systemd::Active;
 use host::{Error, SshProblem};
@@ -206,6 +207,52 @@ pub(crate) enum ActiveState {
     Other,
 }
 
+/// More about a quadlet, for whoever is looking at it.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct UnitDetails {
+    /// The whole file.
+    pub text: String,
+    pub problems: Vec<Problem>,
+}
+
+/// A line podman can't read. One of them makes podman ignore every quadlet in
+/// the same folder.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Problem {
+    /// Counted from 1.
+    pub line: usize,
+    pub message: String,
+}
+
+/// One message of a unit's log. The first ones hold the end of what is there,
+/// also after connecting again.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub(crate) enum LogEvent {
+    Lines {
+        lines: Vec<LogLine>,
+    },
+    /// Nothing follows.
+    Failed {
+        message: String,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct LogLine {
+    /// Milliseconds since 1970.
+    pub time: u64,
+    /// Which run of the service it is from. A new one begins at every start.
+    pub run: Option<String>,
+    /// The program that said it.
+    pub program: String,
+    pub message: String,
+}
+
 impl Machine {
     pub(crate) fn new(id: MachineId, snapshot: &Snapshot) -> Self {
         Self {
@@ -318,6 +365,39 @@ impl From<&LiveUnit> for Unit {
     }
 }
 
+impl From<&LiveUnit> for UnitDetails {
+    fn from(live: &LiveUnit) -> Self {
+        let file = &live.unit.file;
+        let problems = file.problems().into_iter().map(|p| Problem {
+            line: p.line,
+            message: p.kind.to_string(),
+        });
+        Self {
+            text: file.to_string(),
+            problems: problems.collect(),
+        }
+    }
+}
+
+impl LogEvent {
+    pub(crate) fn failed(why: &Error) -> Self {
+        Self::Failed {
+            message: why.to_string(),
+        }
+    }
+}
+
+impl From<journal::LogLine> for LogLine {
+    fn from(line: journal::LogLine) -> Self {
+        Self {
+            time: line.time / 1000,
+            run: line.run,
+            program: line.program,
+            message: line.message,
+        }
+    }
+}
+
 impl From<UnitKind> for Kind {
     fn from(kind: UnitKind) -> Self {
         match kind {
@@ -375,7 +455,11 @@ mod tests {
             Unit,
             Kind,
             UnitState,
-            ActiveState
+            ActiveState,
+            UnitDetails,
+            Problem,
+            LogEvent,
+            LogLine
         );
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/api/types.ts");
         if std::env::var_os("UPDATE_TYPES").is_some() {

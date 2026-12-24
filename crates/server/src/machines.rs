@@ -22,6 +22,10 @@ impl Machines {
         ))
     }
 
+    pub(crate) fn get(&self, id: &str) -> Option<&Machine> {
+        self.0.get(id)
+    }
+
     pub(crate) fn follow(&self) -> Vec<(MachineId, Follower)> {
         let follow = |(id, machine): (&MachineId, &Machine)| (id.clone(), machine.follow());
         self.0.iter().map(follow).collect()

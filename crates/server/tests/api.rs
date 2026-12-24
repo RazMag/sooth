@@ -101,7 +101,12 @@ async fn event(body: &mut Body) -> Option<Value> {
 #[tokio::test]
 async fn only_with_the_password() {
     let server = Server::start();
-    for path in ["/api/events", "/api/session"] {
+    for path in [
+        "/api/events",
+        "/api/session",
+        "/api/machines/local/units/web.container",
+        "/api/machines/local/units/web.container/logs",
+    ] {
         for cookie in ["", "sooth=", "sooth=guess", "other=x; sooth"] {
             let refused = error(server.get(path, cookie).await).await;
             assert_eq!(refused, is(401, "notLoggedIn"), "{path} {cookie}");
@@ -155,6 +160,21 @@ async fn errors_have_one_shape() {
         (post(true, json, "{}"), is(422, "badRequest")),
     ] {
         assert_eq!(error(server.ask(request).await).await, expected);
+    }
+}
+
+#[tokio::test]
+async fn units_that_dont_exist() {
+    let server = Server::start();
+    let cookie = server.cookie().await;
+    for path in [
+        "/api/machines/nas/units/web.container",
+        "/api/machines/local/units/web.container",
+        "/api/machines/local/units/..%2Fweb.container",
+        "/api/machines/local/units/web.container/logs",
+    ] {
+        let nothing = error(server.get(path, &cookie).await).await;
+        assert_eq!(nothing, is(404, "notFound"), "{path}");
     }
 }
 

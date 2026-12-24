@@ -1,6 +1,7 @@
 //! `config.toml` and the `SOOTH_` variables. Keys v1 had and v2 doesn't are
 //! ignored, so v2 starts with v1's file and keeps its login.
 
+use std::borrow::Borrow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -25,6 +26,13 @@ impl MachineId {
     }
 
     pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// So that a map of machines can be asked for a name from a request.
+impl Borrow<str> for MachineId {
+    fn borrow(&self) -> &str {
         &self.0
     }
 }

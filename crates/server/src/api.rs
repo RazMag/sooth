@@ -17,6 +17,7 @@ use crate::auth::{Attempts, Sessions, is_password};
 use crate::error::ApiError;
 use crate::events::events;
 use crate::types::{ErrorCode, Login};
+use crate::units::{logs, unit};
 use crate::web::web;
 use crate::{Config, Machines};
 
@@ -65,6 +66,8 @@ pub fn router(app: Arc<App>) -> Router {
     let for_users = Router::new()
         .route("/api/events", get(events))
         .route("/api/session", get(session).delete(logout))
+        .route("/api/machines/{machine}/units/{file}", get(unit))
+        .route("/api/machines/{machine}/units/{file}/logs", get(logs))
         .route_layer(middleware::from_fn_with_state(app.clone(), only_users));
     Router::new()
         .route("/api/session", post(login))
