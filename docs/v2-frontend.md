@@ -317,7 +317,7 @@ the table in the middle; details on the right. All have machine, name and used b
 | Loading | The page frame at once; rows when the first snapshot arrives. No spinner under 300 ms |
 | Nothing yet | One sentence and the button that adds the first one |
 | No match | "Nothing matches" and a button to clear the filter |
-| Machine offline | Rows stay, greyed, with "Last seen 10 min ago". Actions are off and say why |
+| Machine offline | Rows stay, greyed, with "Last seen 10 min ago". Actions are off and say why. **Try again** if sooth can't tell when it's solved |
 | Connection to sooth lost | A bar under the top bar. The page stays and reconnects by itself |
 | Working | The button pressed shows progress; the rest of the page stays usable |
 | Failed action | A notice where it happened, with podman's or systemd's own message |

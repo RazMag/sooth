@@ -179,6 +179,33 @@ async fn units_that_dont_exist() {
 }
 
 #[tokio::test]
+async fn connecting_again() {
+    let server = Server::start();
+    let cookie = server.cookie().await;
+    let retry = |machine: &str, cookie: &str, csrf: bool| {
+        let mut request = Request::post(format!("/api/machines/{machine}/retry"));
+        if csrf {
+            request = request.header("x-sooth-csrf", "1");
+        }
+        let request = request.header(header::COOKIE, cookie);
+        server.ask(request.body(Body::empty()).unwrap())
+    };
+    let refused = error(retry("local", "", true).await).await;
+    assert_eq!(refused, is(401, "notLoggedIn"));
+    let refused = error(retry("local", &cookie, false).await).await;
+    assert_eq!(refused, is(403, "noCsrfHeader"));
+    let nothing = error(retry("nas", &cookie, true).await).await;
+    assert_eq!(nothing, is(404, "notFound"));
+
+    let answer = tokio::time::timeout(Duration::from_secs(30), retry("local", &cookie, true));
+    assert_eq!(answer.await.unwrap().status(), StatusCode::NO_CONTENT);
+    // By now it's known how that went.
+    let mut events = server.get("/api/events", &cookie).await.into_body();
+    let first = event(&mut events).await.unwrap();
+    assert_ne!(first["machines"][0]["link"]["state"], "connecting");
+}
+
+#[tokio::test]
 async fn events_begin_with_everything() {
     let server = Server::start();
     let cookie = server.cookie().await;

@@ -25,16 +25,15 @@ type Address = Path<(String, String)>;
 /// The unit as it was last seen, also when its machine is offline.
 fn find<'a>(app: &'a App, address: &Address) -> Result<(&'a Machine, Arc<LiveUnit>), ApiError> {
     let Path((machine, file)) = address;
-    let not_found = |message| ApiError::new(ErrorCode::NotFound, message);
-    let found = app
-        .machines
-        .get(machine)
-        .ok_or_else(|| not_found(format!("there is no machine called {machine}")))?;
+    let found = app.machines.find(machine)?;
     let snapshot = found.snapshot();
     let mut units = snapshot.units.values();
     let unit = units
         .find(|live| live.unit.name.as_str() == file)
-        .ok_or_else(|| not_found(format!("there is no {file} on {machine}")))?;
+        .ok_or_else(|| {
+            let message = format!("there is no {file} on {machine}");
+            ApiError::new(ErrorCode::NotFound, message)
+        })?;
     Ok((found, unit.clone()))
 }
 

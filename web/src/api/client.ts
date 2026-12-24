@@ -48,5 +48,9 @@ export async function unitDetails(machine: string, file: string): Promise<UnitDe
   return (await call("GET", unitPath(machine, file))).json();
 }
 
+/** Connects to a machine now. How that went is in the event stream by then. */
+export const reconnect = (machine: string) =>
+  call("POST", `/api/machines/${encodeURIComponent(machine)}/retry`);
+
 export const logIn = (password: string) => call("POST", "/api/session", { password });
 export const logOut = () => call("DELETE", "/api/session");

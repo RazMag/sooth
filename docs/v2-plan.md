@@ -148,9 +148,11 @@ A machine doesn't know its own id; the server keeps them by id.
   a slow one gets several changes as one and never misses any. One that reconnects gets
   a new snapshot.
 - **After a lost connection**, read everything again: signals sent meanwhile are gone.
-  Try after 2 s, then less often, up to every 15 s, for ever. After a refused login or
-  an unknown key wait 1 to 5 minutes, so that a server that locks out repeated failures
-  isn't provoked. Opening the page tries an unreachable machine at once.
+  Try after 2 s, then less often, up to every 15 s, for ever. After a refused login
+  wait 1 to 5 minutes, so that a server that locks out repeated failures isn't provoked.
+  Don't try again by itself when only a person can solve it: a program that isn't
+  installed, an unknown or a changed key. These and a refused login get a **Try again**
+  button. Opening the page tries at once, unless it's about a login or a key.
 - **Two files with one name:** podman uses the first in the order of the folders and
   ignores the rest, so the model lists those separately.
 - **Page loads never contact a machine.** They read the model.
@@ -198,6 +200,7 @@ fails if the generated file is out of date.
 | `PUT .../units/{file}` | Write, with the base hash |
 | `POST .../units/{file}/actions` | `start`, `stop`, `restart` |
 | `POST /api/actions` | The same action on several units |
+| `POST /api/machines/{m}/retry` | Connect now. Answers when that has worked or failed |
 | `GET .../units/{file}/logs` | Log stream: the last 500 lines, then new ones. Says in the stream why it failed |
 | `GET /api/updates`, `POST /api/updates/switch` | Update list, change a tag |
 | `.../machines/{m}/{secrets,registries,environment,syncs}` | Host pages |

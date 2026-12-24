@@ -73,8 +73,11 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `Follower::next` compares the last snapshot it returned with the current one,
   so nobody can miss a change. A new field in `Snapshot` needs one in `Update`,
   `is_empty` and `changes_since`, or a change to it is never sent.
-- A refused login or unknown key is retried at most every minute, and following
-  the machine doesn't hurry it: that could lock the user out of their server.
+- `Retry::after` decides when to connect again by itself. Not at all if only a
+  person can solve it (a missing program, an unknown or changed key): that waits
+  for `Machine::retry`. A refused login is retried at most every minute, and
+  following the machine doesn't hurry it, or the user could be locked out of
+  their server. What `HELP` in `web/src/status.ts` promises has to match.
 - `machine/tests.rs` runs the task against a fake machine on a paused clock.
 - `FolderWatch` (inotify, this machine only) is just a hint to look sooner. The
   regular look at `Files::stamp` is what can be relied on.
@@ -89,7 +92,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `cargo run -p server` starts it, with the same `config.toml` and `SOOTH_`
   variables as v1. Use `SOOTH_CONFIG` and another `bind_addr` to try things.
 - Requests read the live models (`Machines`) and never wait for a machine. The
-  exception is a unit's log, which is only on the machine.
+  exceptions are a unit's log, which is only on the machine, and `retry`.
 - `api.rs` has the routes. A new one goes into `for_users`; anything outside it
   is open to everyone. Requests that change something need the header
   `x-sooth-csrf`, which `only_own_pages` checks for all routes.

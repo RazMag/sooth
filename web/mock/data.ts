@@ -23,6 +23,8 @@ export interface MockMachine {
   emptyFolders?: string[];
   /** Goes offline and comes back, over and over. */
   drops?: boolean;
+  /** What is found when it's tried by hand for the second time. */
+  solved?: Facts;
 }
 
 const HOUR = 3_600_000;
@@ -252,7 +254,10 @@ export const SCENARIOS = {
     never("new", "unknownKey", "this machine's key isn't known yet"),
     never("reinstalled", "changedKey", "this machine's key has changed since the last connection"),
     never("locked", "loginRefused", "the machine refused the login: me@locked: Permission denied (publickey)."),
-    never("bare", "missingProgram", "systemd-stdio-bridge is missing on this machine"),
+    {
+      ...never("bare", "missingProgram", "systemd-stdio-bridge is missing on this machine"),
+      solved: facts("bare"),
+    },
     never("odd", "other", "systemd took longer than 30 s"),
     {
       id: "no-podman",

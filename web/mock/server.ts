@@ -96,6 +96,7 @@ class Journal {
 }
 
 interface Live {
+  tries: number;
   mock: MockMachine;
   rev: number;
   journals: Map<string, Journal>;
@@ -110,6 +111,7 @@ class Mock {
   constructor(scenario: Scenario) {
     this.#machines = SCENARIOS[scenario]().map((mock: MockMachine) => ({
       mock,
+      tries: 0,
       rev: 1,
       journals: new Map(mock.units.map((unit) => [unit.file, new Journal(unit)])),
     }));
@@ -149,6 +151,20 @@ class Mock {
     const found = this.#machines.find(({ mock }) => mock.id === machine);
     const journal = found?.journals.get(file);
     return found && journal && { link: found.mock.link, unit: journal.unit, journal };
+  }
+
+  /** False if there is no such machine. Takes as long as a real one might. */
+  async retry(id: string): Promise<boolean> {
+    const machine = this.#machines.find(({ mock }) => mock.id === id);
+    if (!machine) return false;
+    await new Promise((done) => setTimeout(done, 1_000));
+    const { mock } = machine;
+    if (++machine.tries >= 2 && mock.solved && mock.link.state !== "online") {
+      mock.link = ONLINE;
+      mock.facts = mock.solved;
+      this.#update(machine, { link: mock.link, facts: mock.facts });
+    }
+    return true;
   }
 
   #every(ms: number, act: () => void) {
@@ -236,6 +252,9 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
     return response.writeHead(204).end();
   }
   if (route === "GET /api/events") return mock.events.add(response, [mock.snapshot()]);
+
+  const again = /^POST \/api\/machines\/([^/]+)\/retry$/.exec(route)?.[1];
+  if (again && (await mock.retry(decodeURIComponent(again)))) return response.writeHead(204).end();
 
   const unit = /^GET \/api\/machines\/([^/]+)\/units\/([^/]+)(\/logs)?$/.exec(route);
   const [machine, file] = [unit?.[1], unit?.[2]].map((part) => decodeURIComponent(part ?? ""));
