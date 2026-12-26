@@ -2,11 +2,12 @@
 
 /* Class names live in the Maud templates (Rust). */
 @source "../src/web/templates";
-/* Tailwind also scans the rest of the repo. Words in v2's docs and code would
+/* Tailwind also scans the rest of the repo. Words in our notes and in v2 would
    otherwise end up as classes in v1's stylesheet. */
 @source not "../docs";
 @source not "../crates";
 @source not "../web";
+@source not "../AGENTS.md";
 
 /* ------------------------------------------------------------------ *
  *  Design tokens

@@ -179,27 +179,39 @@ async fn units_that_dont_exist() {
 }
 
 #[tokio::test]
-async fn acting_on_a_unit() {
+async fn changing_a_unit() {
     let server = Server::start();
     let cookie = server.cookie().await;
-    let act = |cookie: &str, csrf: bool, body: &str| {
-        let mut request = Request::post("/api/machines/local/units/web.container/actions")
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::COOKIE, cookie);
-        if csrf {
-            request = request.header("x-sooth-csrf", "1");
-        }
-        server.ask(request.body(Body::from(body.to_string())).unwrap())
-    };
-    let start = r#"{"action":"start"}"#;
-    let refused = error(act("", true, start).await).await;
-    assert_eq!(refused, is(401, "notLoggedIn"));
-    let refused = error(act(&cookie, false, start).await).await;
-    assert_eq!(refused, is(403, "noCsrfHeader"));
-    let unknown = error(act(&cookie, true, r#"{"action":"delete"}"#).await).await;
-    assert_eq!(unknown, is(422, "badRequest"));
-    let nothing = error(act(&cookie, true, start).await).await;
-    assert_eq!(nothing, is(404, "notFound"));
+    for (method, path, right, wrong) in [
+        (
+            "POST",
+            "/actions",
+            r#"{"action":"start"}"#,
+            r#"{"action":"delete"}"#,
+        ),
+        ("POST", "/check", r#"{"text":""}"#, "{}"),
+        ("PUT", "", r#"{"text":"","hash":""}"#, r#"{"text":""}"#),
+    ] {
+        let ask = |cookie: &str, csrf: bool, body: &str| {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(format!("/api/machines/local/units/web.container{path}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, cookie);
+            if csrf {
+                request = request.header("x-sooth-csrf", "1");
+            }
+            server.ask(request.body(Body::from(body.to_string())).unwrap())
+        };
+        let refused = error(ask("", true, right).await).await;
+        assert_eq!(refused, is(401, "notLoggedIn"), "{method} {path}");
+        let refused = error(ask(&cookie, false, right).await).await;
+        assert_eq!(refused, is(403, "noCsrfHeader"), "{method} {path}");
+        let unknown = error(ask(&cookie, true, wrong).await).await;
+        assert_eq!(unknown, is(422, "badRequest"), "{method} {path}");
+        let nothing = error(ask(&cookie, true, right).await).await;
+        assert_eq!(nothing, is(404, "notFound"), "{method} {path}");
+    }
 }
 
 #[tokio::test]

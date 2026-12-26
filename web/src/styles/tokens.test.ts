@@ -41,6 +41,7 @@ test.each([
   ["on-accent", "accent-fill", 4.5],
   ["bad", "surface", 4.5],
   ["bad", "bad-soft", 4.5],
+  ["bad", "accent-soft", 4.5],
   ["warn", "warn-soft", 4.5],
   ["added-ink", "added", 4.5],
   ["ok", "surface", 3],

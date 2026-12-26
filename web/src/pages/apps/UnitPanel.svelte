@@ -4,9 +4,14 @@
   import Minimize2 from "@lucide/svelte/icons/minimize-2";
   import X from "@lucide/svelte/icons/x";
   import { router, unitHref, type UnitAddress } from "../../router.svelte.ts";
+  import { edit } from "../../state/edit.svelte.ts";
   import { machines } from "../../state/machines.svelte.ts";
   import { nameOf, statusOf } from "../../status.ts";
+  import { highlight } from "../../highlight.ts";
+  import Button from "../../ui/Button.svelte";
+  import CodeBox from "../../ui/CodeBox.svelte";
   import Facts from "../../ui/Facts.svelte";
+  import Notice from "../../ui/Notice.svelte";
   import Status from "../../ui/Status.svelte";
   import Tabs from "../../ui/Tabs.svelte";
   import MachineNotice from "../MachineNotice.svelte";
@@ -97,10 +102,20 @@
         {#if tab === "logs"}
           <LogsTab machine={address.machine} file={address.file} {online} />
         {:else}
-          <QuadletTab machine={address.machine} {unit} />
+          <QuadletTab {address} {unit} online={!old} />
         {/if}
       </div>
     {/key}
+  {:else if edit.is(address) && edit.changed && !waiting}
+    <!-- Removed while someone was editing it. -->
+    <div class="mt-4 flex min-h-0 flex-1 flex-col gap-4 mid:overflow-y-auto">
+      <Notice tone="warn" title="This file is gone">
+        <p>It was removed from {address.machine}. This is your text. Copy it if you still need it.</p>
+        {#if edit.held}<p role="alert" class="font-bold">Finish or cancel your edit first.</p>{/if}
+        <div class="mt-2"><Button onclick={() => edit.close()}>Discard my text</Button></div>
+      </Notice>
+      <CodeBox name={address.file} lines={highlight(edit.text)} />
+    </div>
   {:else if waiting}
     <p class="mt-2 text-muted">Connecting…</p>
   {:else if !machine}

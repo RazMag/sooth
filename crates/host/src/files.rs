@@ -79,6 +79,16 @@ impl Revision {
         let hash = Sha256::digest(text.as_bytes());
         Self(hash.iter().map(|b| format!("{b:02x}")).collect())
     }
+
+    /// What [`as_str`](Self::as_str) gave.
+    pub fn parse(hash: &str) -> Option<Self> {
+        let valid = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+        valid.then(|| Self(hash.to_ascii_lowercase()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Names, sizes and times of everything in the folder. If two are equal,

@@ -6,8 +6,11 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use host::SaveError;
+use host::files::WriteError;
+use quadlet::QuadletFile;
 
-use crate::types::{ErrorBody, ErrorCode};
+use crate::types::{Conflict, ErrorBody, ErrorCode, UnitDetails};
 
 #[derive(Debug)]
 pub(crate) struct ApiError {
@@ -16,6 +19,8 @@ pub(crate) struct ApiError {
     message: String,
     /// For [`ErrorCode::TooManyAttempts`].
     retry_after: Option<u64>,
+    /// For [`ErrorCode::Conflict`].
+    conflict: Option<Box<Conflict>>,
 }
 
 impl ApiError {
@@ -26,15 +31,28 @@ impl ApiError {
             ErrorCode::BadRequest => StatusCode::BAD_REQUEST,
             ErrorCode::NoCsrfHeader => StatusCode::FORBIDDEN,
             ErrorCode::NotFound => StatusCode::NOT_FOUND,
-            ErrorCode::Offline | ErrorCode::UnitFailed => StatusCode::CONFLICT,
+            ErrorCode::Offline | ErrorCode::UnitFailed | ErrorCode::Conflict => {
+                StatusCode::CONFLICT
+            }
+            ErrorCode::Unreadable => StatusCode::UNPROCESSABLE_ENTITY,
             // Not 502: some proxies put their own page in place of that.
-            ErrorCode::Machine | ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCode::Machine | ErrorCode::NotReloaded | ErrorCode::Internal => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
         };
         Self {
             status,
             code,
             message: message.into(),
             retry_after: None,
+            conflict: None,
+        }
+    }
+
+    pub(crate) fn conflict(message: String, current: Option<UnitDetails>) -> Self {
+        Self {
+            conflict: Some(Box::new(Conflict { current })),
+            ..Self::new(ErrorCode::Conflict, message)
         }
     }
 
@@ -61,6 +79,20 @@ impl From<host::Error> for ApiError {
     }
 }
 
+impl From<SaveError> for ApiError {
+    fn from(error: SaveError) -> Self {
+        let message = error.to_string();
+        match error {
+            SaveError::Write(WriteError::Other(why)) => why.into(),
+            SaveError::Write(WriteError::Conflict { current }) => {
+                let current = current.map(|text| UnitDetails::from(&QuadletFile::parse(&text)));
+                Self::conflict(message, current)
+            }
+            SaveError::NotReloaded(_) => Self::new(ErrorCode::NotReloaded, message),
+        }
+    }
+}
+
 impl From<JsonRejection> for ApiError {
     fn from(rejection: JsonRejection) -> Self {
         Self {
@@ -72,9 +104,11 @@ impl From<JsonRejection> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let details = self
-            .retry_after
-            .map(|s| serde_json::json!({ "retryAfter": s }));
+        let details = match (&self.conflict, self.retry_after) {
+            (Some(conflict), _) => serde_json::to_value(conflict).ok(),
+            (_, Some(secs)) => Some(serde_json::json!({ "retryAfter": secs })),
+            _ => None,
+        };
         let body = ErrorBody {
             code: self.code,
             message: self.message,

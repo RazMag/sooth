@@ -195,9 +195,9 @@ fails if the generated file is out of date.
 |---|---|
 | `GET /api/events` | Snapshot, then changes, for all machines. Ends with the login |
 | `GET`, `POST`, `DELETE /api/session` | Whether one is logged in; log in; log out |
-| `GET /api/machines/{m}/units/{file}` | Text and the lines podman can't read. Later also hash, drop-ins, generated service |
-| `POST .../units/{file}/check` | Validate and return the diff |
-| `PUT .../units/{file}` | Write, with the base hash |
+| `GET /api/machines/{m}/units/{file}` | Text, its hash and the lines podman can't read. Later also drop-ins, generated service |
+| `POST .../units/{file}/check` | What a text would do in place of the file: unreadable lines, podman's errors and warnings, services that would be gone. Writes nothing. The browser works out the diff |
+| `PUT .../units/{file}` | Write, with the base hash, and reload systemd. `conflict` with the current text if the file has another hash, `unreadable` if podman couldn't read it, `notReloaded` if it's written but systemd still has the old one |
 | `POST .../units/{file}/actions` | `start`, `stop`, `restart`. Answers when it's over: 204 if the unit is then well, `unitFailed` if not, 202 if it takes longer than 45 s |
 | `POST /api/actions` | The same action on several units |
 | `POST /api/machines/{m}/retry` | Connect now. Answers when that has worked or failed |
@@ -564,9 +564,9 @@ survives the SSH machine rebooting. **Done.**
 - [ ] Apps list: grouping, filters, selection, bulk actions, CPU and memory.
 - [ ] Unit page with the edit lock, diff, conflicts and editor help.
       **Begun:** a side panel in Apps with its own address, the read-only quadlet with
-      the lines podman can't read, live logs, and start, stop and restart. Next is
-      editing.
-- [ ] The write path from section 4.4, including the staged check.
+      the lines podman can't read, live logs, start, stop and restart, and editing
+      with the lock, check, diff and conflicts. Editor help is still to come.
+- [x] The write path from section 4.4, including the staged check.
 - [ ] Create, delete, move, folders, env files, drop-ins, live logs.
 - [ ] Ctrl+K, keyboard use, phone layout.
 

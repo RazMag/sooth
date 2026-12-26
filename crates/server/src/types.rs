@@ -5,11 +5,12 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use host::files::Revision;
 use host::journal;
 use host::model::{self, LinkState, LiveUnit, Snapshot};
 use host::systemd::{self, Active};
 use host::{Error, SshProblem};
-use quadlet::UnitKind;
+use quadlet::{QuadletFile, UnitKind};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use ts_rs::TS;
@@ -32,6 +33,13 @@ pub(crate) enum ErrorCode {
     Machine,
     /// It was done, but the unit isn't well.
     UnitFailed,
+    /// The file isn't the one that was edited any more. `details` is a
+    /// [`Conflict`].
+    Conflict,
+    /// Podman couldn't read the text, so it wasn't written.
+    Unreadable,
+    /// The file is written, but systemd couldn't read its units again.
+    NotReloaded,
     Internal,
 }
 
@@ -234,6 +242,8 @@ pub(crate) enum ActiveState {
 pub(crate) struct UnitDetails {
     /// The whole file.
     pub text: String,
+    /// Which text it is. To be sent along when saving another.
+    pub hash: String,
     pub problems: Vec<Problem>,
 }
 
@@ -245,6 +255,52 @@ pub(crate) struct Problem {
     /// Counted from 1.
     pub line: usize,
     pub message: String,
+}
+
+/// A text to try out: nothing is written.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct CheckRequest {
+    pub text: String,
+}
+
+/// What a text would do in place of the file. Only what is new: what podman
+/// already complains about now is left out.
+#[derive(Debug, Default, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Check {
+    /// If there are any, podman wasn't asked for the rest.
+    pub problems: Vec<Problem>,
+    /// Why podman wouldn't make a service of a file.
+    pub errors: Vec<Complaint>,
+    pub warnings: Vec<Complaint>,
+    /// Services that would be gone.
+    pub lost: Vec<String>,
+}
+
+/// Something podman says, in its own words.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Complaint {
+    /// Counted from 1. Null if podman doesn't say which one it means.
+    pub line: Option<usize>,
+    pub message: String,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Save {
+    pub text: String,
+    /// The [`hash`](UnitDetails::hash) of the text it's based on.
+    pub hash: String,
+}
+
+/// More about [`ErrorCode::Conflict`].
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Conflict {
+    /// Null if the file is gone.
+    pub current: Option<UnitDetails>,
 }
 
 /// One message of a unit's log. The first ones hold the end of what is there,
@@ -386,17 +442,53 @@ impl From<&LiveUnit> for Unit {
     }
 }
 
-impl From<&LiveUnit> for UnitDetails {
-    fn from(live: &LiveUnit) -> Self {
-        let file = &live.unit.file;
-        let problems = file.problems().into_iter().map(|p| Problem {
-            line: p.line,
-            message: p.kind.to_string(),
-        });
+impl From<&QuadletFile> for UnitDetails {
+    fn from(file: &QuadletFile) -> Self {
+        let text = file.to_string();
         Self {
-            text: file.to_string(),
-            problems: problems.collect(),
+            hash: Revision::of(&text).as_str().to_string(),
+            text,
+            problems: problems(file),
         }
+    }
+}
+
+pub(crate) fn problems(file: &QuadletFile) -> Vec<Problem> {
+    let problems = file.problems().into_iter().map(|p| Problem {
+        line: p.line,
+        message: p.kind.to_string(),
+    });
+    problems.collect()
+}
+
+impl Check {
+    pub(crate) fn new(file: &QuadletFile, check: host::check::Check) -> Self {
+        let complaints = |all: Vec<String>| all.into_iter().map(|m| Complaint::new(file, m));
+        Self {
+            problems: Vec::new(),
+            errors: complaints(check.errors).collect(),
+            warnings: complaints(check.warnings).collect(),
+            lost: strings(&check.lost),
+        }
+    }
+}
+
+impl Complaint {
+    /// Podman only names the key, as in `unsupported key 'Imge' in group
+    /// 'Container' in web.container`.
+    fn new(file: &QuadletFile, message: String) -> Self {
+        let quoted = |after: &str| {
+            let (_, rest) = message.split_once(after)?;
+            Some(rest.split_once('\'')?.0)
+        };
+        let line = quoted("unsupported key '")
+            .zip(quoted("' in group '"))
+            .and_then(|(key, section)| {
+                let mut entries = file.entries();
+                entries.find(|e| e.key == key && e.section == section)
+            })
+            .map(|entry| entry.line);
+        Self { line, message }
     }
 }
 
@@ -462,6 +554,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn complaints_find_their_line() {
+        let file =
+            QuadletFile::parse("[Unit]\nImge=x\n[Container]\nImage=a \\\n  b\n# Imge\nImge=x\n");
+        let line = |message: &str| Complaint::new(&file, message.to_string()).line;
+        let said = "converting \"a.container\": unsupported key 'Imge' in group 'Container' in a.container";
+        assert_eq!(line(said), Some(7));
+        // In a drop-in, say.
+        let elsewhere = "unsupported key 'Other' in group 'Container' in a.container.d/x.conf";
+        assert_eq!(line(elsewhere), None);
+        assert_eq!(line("invalid published port '1:2:3:4:5'"), None);
+    }
+
+    #[test]
     fn typescript_is_up_to_date() {
         let config = ts_rs::Config::new().with_large_int("number");
         let mut text =
@@ -491,6 +596,11 @@ mod tests {
             ActiveState,
             UnitDetails,
             Problem,
+            CheckRequest,
+            Check,
+            Complaint,
+            Save,
+            Conflict,
             LogEvent,
             LogLine
         );
