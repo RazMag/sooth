@@ -6,6 +6,7 @@
   import { STARTS } from "../../templates.ts";
   import Button from "../../ui/Button.svelte";
   import Dialog from "../../ui/Dialog.svelte";
+  import { filters } from "./filters.svelte.ts";
   import ProblemNotice from "./ProblemNotice.svelte";
   import UnitLinks from "./UnitLinks.svelte";
 
@@ -47,7 +48,7 @@
     try {
       await removeUnit(address.machine, unit.file, details.hash);
       close();
-      router.go("/apps");
+      router.go(filters.list);
     } catch (e) {
       problem = e as Error;
       // It may have changed. Pressing again is then about what is there now.

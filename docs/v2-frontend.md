@@ -187,7 +187,7 @@ Everything you can look at has an address, so reload, back and bookmarks work.
 
 ```text
 /                                             Overview
-/apps?by=folder&machine=nas&q=jelly           list, with its filters
+/apps?by=folder&machine=nas&q=jelly           list, with its filters; also show=volumes, trouble=1
 /apps/nas/jellyfin.container?tab=logs         same list, panel open
 /apps/nas/jellyfin.container?tab=logs&full=1  panel as a page
 /resources/secrets/nas/cloud-db-password
@@ -239,12 +239,17 @@ breaks no link.
 
 - Columns: name, image, status, ports, CPU, memory, uptime. With the panel open:
   name, image, status, memory.
-- Filter by text and machine, and by failed, update available or changed. Those last
-  three aren't drawn yet.
+- Filter by text (name, image, folder), machine and kind. Containers are shown first;
+  pods, volumes, networks and images are one choice away. **Problems** leaves only what
+  has failed, keeps restarting or isn't loaded, and shows how many there are. Update
+  available and changed come with updates and git.
+- Text and Problems open all groups while they're on, so nothing found stays hidden.
 - Folders, pods and machines can be collapsed. All start open, and the browser
   remembers what was closed. A closed one still shows its count and anything failed.
 - Rows have a checkbox, a restart button and ⋯. Selecting some shows a bar with
-  start, stop, restart, update and move, with a result for each.
+  start, stop, restart, update and move. Each button says how many it applies to. The
+  bar counts the results, and what failed is said at its row. Update and ⋯ come later.
+- CPU is in percent of one core. Memory is what systemd counts, so with cached files.
 - The panel has facts at the top (machine, ports, memory, uptime, updates, at boot)
   and tabs: **Quadlet**, **Env file**, **Logs**, **Drop-ins**, **Generated**, and
   **History** in git folders.
@@ -363,8 +368,8 @@ only for failures and for actions the user started.
 web/src/
   main.ts  App.svelte  TopBar.svelte  router.svelte.ts  status.ts  highlight.ts  diff.ts  log.ts
   api/         client.ts  events.ts  logs.ts  merge.ts  types.ts (generated from Rust)
-  state/       machines.svelte.ts  session.svelte.ts  selection.svelte.ts  edit.svelte.ts
-               theme.svelte.ts  clock.svelte.ts
+  state/       machines.svelte.ts  session.svelte.ts  actions.svelte.ts  edit.svelte.ts
+               usage.svelte.ts  screen.svelte.ts  clock.svelte.ts
   ui/          Button  Status  Badge  Notice  Table  Facts  Segmented  Tabs  Menu
                Dialog  Panel  CodeBox  Diff  Toast
   editor/      setup.ts  complete.ts                        (loaded on first Edit)
@@ -442,14 +447,12 @@ nearly every block, so it shows early whether they are right.
 Settle these when they are built, or mock them up first if they turn out awkward:
 
 - A git sync that failed, and "Force resync"
-- The bar for several selected rows, and its results
 - Choosing `local` instead of `registry` for automatic updates
 - Offering to pull an image that isn't there yet, to find its ports
 - Ctrl+K open
 - Adding a machine, with its host key to accept
 - Signing in, and setting the first password
 - Resources, Updates, Machines and Settings on a phone
-- Collapsed folders
 - Restoring a volume, and changing the backup folder
 - Empty, loading and offline states
 

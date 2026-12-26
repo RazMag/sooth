@@ -202,7 +202,8 @@ fails if the generated file is out of date.
 | `POST .../units/{file}/move` | Put it into another folder. What runs isn't touched |
 | `DELETE .../units/{file}` | With the hash: stop the service, remove the file, reload. `inUse` if another quadlet refers to it. 202 if it takes longer than 45 s |
 | `POST .../units/{file}/actions` | `start`, `stop`, `restart`. Answers when it's over: 204 if the unit is then well, `unitFailed` if not, 202 if it takes longer than 45 s |
-| `POST /api/actions` | The same action on several units |
+| `POST /api/actions` | The same action on several units. Answers with a stream: the result of each as soon as it's over |
+| `GET /api/machines/{m}/usage?file=…` | CPU time, memory and since when, for up to 200 units that are up. The browser works out the percentage from two answers |
 | `POST /api/machines/{m}/retry` | Connect now. Answers when that has worked or failed |
 | `GET .../units/{file}/logs` | Log stream: the last 500 lines, then new ones. Says in the stream why it failed |
 | `GET /api/updates`, `POST /api/updates/switch` | Update list, change a tag |
@@ -564,7 +565,7 @@ survives the SSH machine rebooting. **Done.**
 
 ### Phase 2: daily use
 
-- [ ] Apps list: grouping, filters, selection, bulk actions, CPU and memory.
+- [x] Apps list: grouping, filters, selection, bulk actions, CPU and memory.
 - [ ] Unit page with the edit lock, diff, conflicts and editor help.
       **Begun:** a side panel in Apps with its own address, the read-only quadlet with
       the lines podman can't read, live logs, start, stop and restart, and editing
