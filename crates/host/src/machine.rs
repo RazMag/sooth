@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
-use quadlet::{ServiceName, Unit};
+use quadlet::{FolderPath, ServiceName, Unit};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -116,8 +116,9 @@ impl Machine {
         Ok(&self.files)
     }
 
-    /// Writes a file, as [`Files::write`] does, and has systemd read its units
-    /// again. Comes back once the snapshot has the new text, if it's a quadlet.
+    /// Writes a file, as [`Files::write`] does. If it's a quadlet or a drop-in,
+    /// systemd reads its units again, and this comes back once the snapshot has
+    /// the new text.
     pub async fn save(
         &self,
         path: &FilePath,
@@ -127,32 +128,90 @@ impl Machine {
         let systemd = self.systemd().map_err(WriteError::from)?;
         let follower = self.follow();
         self.files.write(path, text, based_on).await?;
+        if path.is_drop_in() {
+            let is_shown = |s: &Snapshot| s.folder.drop_ins.get(path).is_some_and(|t| t == text);
+            return reload(&systemd, follower, is_shown).await;
+        }
+        if !path.is_quadlet() {
+            return Ok(());
+        }
         reload(&systemd, follower, |snapshot| {
             unit_at(snapshot, path).is_some_and(|unit| unit.file.to_string() == text)
         })
         .await
     }
 
-    /// Puts a quadlet into another folder. Its service stays the same, and goes
-    /// on if it runs.
+    /// Removes a file that isn't a quadlet: a drop-in or an env file.
+    pub async fn remove_beside(
+        &self,
+        path: &FilePath,
+        based_on: &Revision,
+    ) -> Result<(), ChangeError> {
+        let systemd = self.systemd().map_err(WriteError::from)?;
+        let follower = self.follow();
+        self.files.remove(path, based_on, &[]).await?;
+        if !path.is_drop_in() {
+            return Ok(());
+        }
+        reload(&systemd, follower, |s| {
+            !s.folder.drop_ins.contains_key(path)
+        })
+        .await
+    }
+
+    /// Renames a folder and everything in it. Services stay the same.
+    pub async fn rename_folder(
+        &self,
+        folder: &FolderPath,
+        to: &FolderPath,
+    ) -> Result<(), ChangeError> {
+        let systemd = self.systemd().map_err(WriteError::from)?;
+        let follower = self.follow();
+        let renamed = self.files.rename_folder(folder, to).await;
+        renamed.map_err(WriteError::from)?;
+        reload(&systemd, follower, |s| {
+            s.folder.folders.contains(to) && !s.folder.folders.contains(folder)
+        })
+        .await
+    }
+
+    /// Removes a folder if nothing is in it. systemd has no use for hearing of
+    /// it, but its answer is what makes us look at the files again.
+    pub async fn remove_folder(&self, folder: &FolderPath) -> Result<(), ChangeError> {
+        let systemd = self.systemd().map_err(WriteError::from)?;
+        let follower = self.follow();
+        let removed = self.files.remove_folder(folder).await;
+        removed.map_err(WriteError::from)?;
+        reload(&systemd, follower, |s| !s.folder.folders.contains(folder)).await
+    }
+
+    /// Puts a quadlet into another folder, with what goes `along`. Its service
+    /// stays the same, and goes on if it runs.
     pub async fn move_to(
         &self,
         path: &FilePath,
         to: &FilePath,
         based_on: &Revision,
+        along: &[(FilePath, FilePath)],
     ) -> Result<(), ChangeError> {
         let systemd = self.systemd().map_err(WriteError::from)?;
         let follower = self.follow();
-        self.files.rename(path, to, based_on).await?;
+        self.files.rename(path, to, based_on, along).await?;
         reload(&systemd, follower, |snapshot| {
             unit_at(snapshot, to).is_some()
         })
         .await
     }
 
-    /// Stops a quadlet's service and removes the file. In this order, because
-    /// without the file systemd doesn't know how to stop it properly.
-    pub async fn remove(&self, live: &LiveUnit, based_on: &Revision) -> Result<(), ChangeError> {
+    /// Stops a quadlet's service and removes the file, and what goes `along`.
+    /// In this order, because without the file systemd doesn't know how to stop
+    /// it properly.
+    pub async fn remove(
+        &self,
+        live: &LiveUnit,
+        based_on: &Revision,
+        along: &[FilePath],
+    ) -> Result<(), ChangeError> {
         let path = FilePath::of(&live.unit);
         let systemd = self.systemd().map_err(WriteError::from)?;
         // Nothing should stop for a file that stays.
@@ -165,7 +224,7 @@ impl Machine {
             stop(&systemd, &live.service).await?;
         }
         let follower = self.follow();
-        self.files.remove(&path, based_on).await?;
+        self.files.remove(&path, based_on, along).await?;
         reload(&systemd, follower, |snapshot| {
             unit_at(snapshot, &path).is_none()
         })

@@ -40,6 +40,16 @@ impl Files {
     /// Tries a change on a copy: each path with its new text, or `None` to
     /// remove it. Nothing on the machine changes.
     pub async fn check(&self, changes: &[(FilePath, Option<String>)]) -> Result<Check> {
+        self.check_moved(changes, &[]).await
+    }
+
+    /// The same if these files or folders get another path, each with the new
+    /// one. That a service then uses the new path isn't a change.
+    pub async fn check_moved(
+        &self,
+        changes: &[(FilePath, Option<String>)],
+        moved: &[(String, String)],
+    ) -> Result<Check> {
         let script = r#"
 [ -n "$g" ] || exit 5
 w=$(mktemp -d -- "$XDG_RUNTIME_DIR/sooth-check-XXXXXX") || exit 1
@@ -61,7 +71,7 @@ done
 for v in old new; do
   QUADLET_UNIT_DIRS=$w/$v "$g" -dryrun -user > "$w/$v.out" 2> "$w/$v.err"
 done
-printf '%s\0%s\0' "$w" "$q"
+printf '%s\0%s\0%s\0' "$w" "$q" "$HOME"
 for p in old.out old.err new.out new.err; do cat "$w/$p"; printf '\0'; done
 "#;
         let what = "checking the change";
@@ -75,7 +85,7 @@ for p in old.out old.err new.out new.err; do cat "$w/$p"; printf '\0'; done
         }
         let out = self.transport().output(cmd).await?;
         match out.code {
-            0 => read(&out.text()).ok_or_else(|| Error::Unexpected {
+            0 => read(&out.text(), moved).ok_or_else(|| Error::Unexpected {
                 what: "podman's generator".to_string(),
                 detail: "its answer is cut off".to_string(),
             }),
@@ -89,10 +99,10 @@ for p in old.out old.err new.out new.err; do cat "$w/$p"; printf '\0'; done
     }
 }
 
-fn read(output: &str) -> Option<Check> {
+fn read(output: &str, moved: &[(String, String)]) -> Option<Check> {
     let mut parts = output.split('\0');
     let mut next = || parts.next();
-    let (work, folder) = (next()?, next()?);
+    let (work, folder, home) = (next()?, next()?, next()?);
     let mut run = |name: &str| -> Option<(BTreeMap<ServiceName, String>, Vec<String>)> {
         let copy = format!("{work}/{name}");
         let units = services(&next()?.replace(&copy, folder));
@@ -106,13 +116,20 @@ fn read(output: &str) -> Option<Check> {
         .filter(|m| !known.contains(m))
         .partition(|m| m.starts_with("Warning: "));
     // Where the file is makes no difference by itself.
-    let what_it_does = |text: &str| -> Vec<String> {
+    let what_it_does = |text: &str| -> String {
         let lines = text.lines().filter(|l| !l.starts_with("SourcePath="));
-        lines.map(str::to_string).collect()
+        let text = lines.collect::<Vec<_>>().join("\n");
+        text.replace("%h/", &format!("{home}/"))
+    };
+    let elsewhere = |text: String| {
+        moved.iter().fold(text, |text, (from, to)| {
+            let (from, to) = (format!("{folder}/{from}"), format!("{folder}/{to}"));
+            with_path(&text, &from, &to)
+        })
     };
     let changed = before.iter().filter(|(service, text)| {
         let after = generated.get(service);
-        after.is_some_and(|after| what_it_does(after) != what_it_does(text))
+        after.is_some_and(|after| what_it_does(after) != elsewhere(what_it_does(text)))
     });
     Some(Check {
         changed: changed.map(|(service, _)| service.clone()).collect(),
@@ -124,6 +141,20 @@ fn read(output: &str) -> Option<Check> {
             .collect(),
         generated,
     })
+}
+
+/// `text` with one path in place of another, also at the beginning of longer
+/// ones: `/q/a/x` begins with `/q/a`, but `/q/ab` doesn't.
+fn with_path(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::new();
+    let mut parts = text.split(from);
+    out.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        let more = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '@' | '\\');
+        out.push_str(if part.starts_with(more) { from } else { to });
+        out.push_str(part);
+    }
+    out
 }
 
 /// `---web.service---`, then its text, and so on.
@@ -157,7 +188,7 @@ fn messages(stderr: &str) -> Vec<String> {
         .map(str::trim)
         .filter(|m| {
             !m.is_empty()
-                && !m.starts_with("Loading source unit file")
+                && !m.starts_with("Loading source ")
                 && !m.starts_with("No files parsed from")
                 && *m != "processing encountered some errors"
         })
@@ -175,11 +206,11 @@ mod tests {
             "---a.service---\n[Unit]\nSourcePath=/w/old/a.container\n---b.service---\nx\n";
         let old_err = "quadlet-generator[1]: Loading source unit file /w/old/a.container\nquadlet-generator[1]: converting \"c.container\": bad in /w/old/c.container\n";
         let new_out = "---a.service---\n[Unit]\nSourcePath=/w/new/a.container\n";
-        let new_err = "quadlet-generator[2]: Warning: a.container specifies x\nquadlet-generator[2]: converting \"c.container\": bad in /w/new/c.container\nerror loading \"/w/new/b.container\", line 1\nquadlet-generator[2]: processing encountered some errors\n";
-        let text = format!("/w\0/q\0{old_out}\0{old_err}\0{new_out}\0{new_err}\0");
+        let new_err = "quadlet-generator[2]: Loading source drop-in file /w/new/a.container.d/x.conf\nquadlet-generator[2]: Warning: a.container specifies x\nquadlet-generator[2]: converting \"c.container\": bad in /w/new/c.container\nerror loading \"/w/new/b.container\", line 1\nquadlet-generator[2]: processing encountered some errors\n";
+        let text = format!("/w\0/q\0/h\0{old_out}\0{old_err}\0{new_out}\0{new_err}\0");
         let service = |n: &str| ServiceName::parse(n).unwrap();
         assert_eq!(
-            read(&text),
+            read(&text, &[]),
             Some(Check {
                 errors: vec!["error loading \"b.container\", line 1".into()],
                 warnings: vec!["Warning: a.container specifies x".into()],
@@ -192,6 +223,26 @@ mod tests {
                 )]),
             })
         );
-        assert_eq!(read("/w\0/q\0cut"), None);
+        assert_eq!(read("/w\0/q\0/h\0cut", &[]), None);
+    }
+
+    #[test]
+    fn a_path_that_moves_along_is_no_change() {
+        let run = |folder: &str, copy: &str| {
+            format!(
+                "---a.service---\nExecStart=podman --env-file {copy}/{folder}/a.env -v {copy}/ab:/x\n\0\0"
+            )
+        };
+        let text = format!("/w\0/h/q\0/h\0{}{}", run("a", "/w/old"), run("b", "/w/new"));
+        let changed = |moved: &[(String, String)]| read(&text, moved).unwrap().changed.len();
+        assert_eq!(changed(&[]), 1);
+        assert_eq!(changed(&[("a".into(), "b".into())]), 0);
+        assert_eq!(changed(&[("a/a.env".into(), "b/a.env".into())]), 0);
+        // Something else that leads there isn't changed with it.
+        let same = "---a.service---\nExecStart=podman --env-file %h/q/a/a.env\n\0\0";
+        let text = format!("/w\0/h/q\0/h\0{same}{same}");
+        let changed = read(&text, &[("a".into(), "b".into())]).unwrap().changed;
+        assert_eq!(changed.len(), 1);
+        assert_eq!(with_path("/q/ab /q/a", "/q/a", "/q/c"), "/q/ab /q/c");
     }
 }

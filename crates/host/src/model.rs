@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use quadlet::ports::{self, Mapping};
-use quadlet::{FileName, FolderPath, ServiceName, Unit};
+use quadlet::{FileName, FolderPath, QuadletFile, ServiceName, Unit, dropins};
 
 use crate::Error;
 use crate::facts::Facts;
@@ -48,7 +48,13 @@ impl PartialEq for LinkState {
 /// A quadlet and what systemd says about its service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveUnit {
+    /// The file, as it is.
     pub unit: Arc<Unit>,
+    /// The same with its drop-ins, which can change anything about it. This is
+    /// what podman goes by.
+    pub whole: Arc<Unit>,
+    /// In the order they are added.
+    pub drop_ins: Vec<FilePath>,
     pub service: ServiceName,
     /// `None` if systemd can't say: a template, or a name it doesn't allow.
     pub state: Option<UnitState>,
@@ -61,6 +67,8 @@ pub struct LiveUnit {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Folder {
     pub folders: Vec<FolderPath>,
+    /// Those with nothing in them at all.
+    pub empty: Vec<FolderPath>,
     pub drop_ins: BTreeMap<FilePath, String>,
     /// Quadlets and drop-ins that aren't text.
     pub not_text: Vec<FilePath>,
@@ -172,24 +180,37 @@ impl Snapshot {
             .units
             .into_iter()
             .partition(|unit| names.insert(unit.name.clone()));
+        let applying: Vec<_> = units
+            .iter()
+            .map(|unit| applying(unit, &tree.drop_ins))
+            .collect();
+        let whole: Vec<_> = units
+            .iter()
+            .zip(&applying)
+            .map(|(unit, drop_ins)| with_drop_ins(unit, drop_ins, &tree.drop_ins))
+            .collect();
         let ports: Vec<_> = {
-            let mut found = ports::by_unit(&units);
-            let ports = units.iter().map(|u| found.remove(&u.name));
+            let mut found = ports::by_unit(&whole);
+            let ports = whole.iter().map(|u| found.remove(&u.name));
             ports.map(Option::unwrap_or_default).collect()
         };
         self.units.clear();
-        for (unit, ports) in units.into_iter().zip(ports) {
-            let service = unit.service();
+        let all = units.into_iter().zip(whole).zip(applying).zip(ports);
+        for (((unit, whole), drop_ins), ports) in all {
+            let service = whole.service();
             let live = LiveUnit {
                 state: states.get(&service).cloned(),
                 service,
                 unit: Arc::new(unit),
+                whole: Arc::new(whole),
+                drop_ins,
                 ports,
             };
             self.units.insert(live.unit.name.clone(), Arc::new(live));
         }
         self.folder = Arc::new(Folder {
             folders: tree.folders,
+            empty: tree.empty,
             drop_ins: tree.drop_ins,
             not_text: tree.not_text,
             ignored: ignored.iter().map(FilePath::of).collect(),
@@ -223,6 +244,20 @@ impl Snapshot {
     }
 }
 
+fn applying(unit: &Unit, all: &BTreeMap<FilePath, String>) -> Vec<FilePath> {
+    let paths = dropins::applying(&unit.name, all.keys().map(FilePath::as_str));
+    paths.into_iter().filter_map(FilePath::parse).collect()
+}
+
+fn with_drop_ins(unit: &Unit, paths: &[FilePath], texts: &BTreeMap<FilePath, String>) -> Unit {
+    let texts = paths.iter().filter_map(|path| texts.get(path));
+    let files: Vec<_> = texts.map(|text| QuadletFile::parse(text)).collect();
+    Unit {
+        file: unit.file.with_drop_ins(&files),
+        ..unit.clone()
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
@@ -243,6 +278,7 @@ pub(crate) mod testing {
             units: units.collect(),
             drop_ins: BTreeMap::new(),
             folders: Vec::new(),
+            empty: Vec::new(),
             not_text: Vec::new(),
             stamp: Stamp(format!("{files:?}").into_bytes()),
         }
@@ -311,6 +347,26 @@ mod tests {
         let mut new = old.clone();
         new.set_tree(tree(&[member, ("p.pod", "[Pod]\nPublishPort=8080:80\n")]));
         assert_eq!(names(&new.changes_since(&old)), ["a.container", "p.pod"]);
+    }
+
+    #[test]
+    fn drop_ins_change_what_a_unit_is() {
+        let files = [("m/a.container", "[Container]\nImage=x\n"), ("b.pod", "")];
+        let mut old = Snapshot::new();
+        old.set_tree(tree(&files));
+        let mut new = old.clone();
+        let mut with = tree(&files);
+        let path = FilePath::parse("m/a.container.d/x.conf").unwrap();
+        let text = "[Container]\nServiceName=own\nPublishPort=80:80\n";
+        with.drop_ins.insert(path.clone(), text.to_string());
+        new.set_tree(with);
+        // Who shows it has to hear of it.
+        assert_eq!(names(&new.changes_since(&old)), ["a.container"]);
+        let live = new.units.values().next().unwrap();
+        assert_eq!(live.service, service("own.service"));
+        assert_eq!(live.ports.len(), 1);
+        assert_eq!(live.drop_ins, [path]);
+        assert_eq!(live.unit.file.to_string(), files[0].1);
     }
 
     #[test]
