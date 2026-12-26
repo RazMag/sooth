@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import Lock from "@lucide/svelte/icons/lock";
   import type { Part, PartKind } from "../highlight.ts";
 
@@ -8,8 +9,10 @@
     lines: Part[][];
     /** Lines with something wrong, counted from 1. */
     wrong?: number[];
+    /** The button that unlocks it. */
+    action?: Snippet;
   }
-  let { name, lines, wrong = [] }: Props = $props();
+  let { name, lines, wrong = [], action }: Props = $props();
 
   const LOOKS: Record<PartKind, string> = {
     section: "font-bold text-accent",
@@ -22,9 +25,12 @@
 <div class="overflow-hidden rounded-box border border-line-strong bg-surface">
   <div class="flex items-center justify-between gap-4 border-b border-line-strong bg-raised px-4 py-2 text-label">
     <span class="font-mono wrap-anywhere">{name}</span>
-    <span class="flex shrink-0 items-center gap-1.5 text-muted">
-      <Lock size={14} aria-hidden="true" /> Read-only
-    </span>
+    <div class="flex shrink-0 items-center gap-4">
+      <span class="flex items-center gap-1.5 text-muted">
+        <Lock size={14} aria-hidden="true" /> Read-only
+      </span>
+      {#if action}<div class="text-body">{@render action()}</div>{/if}
+    </div>
   </div>
   <div class="py-2 font-mono text-label leading-6">
     {#each lines as parts, i}

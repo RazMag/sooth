@@ -8,16 +8,20 @@ use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use futures_util::{Stream, StreamExt, stream};
+use host::files::{FilePath, Revision};
 use host::journal::{self, Logs};
 use host::model::LiveUnit;
 use host::{Machine, Result};
+use quadlet::QuadletFile;
 
 use crate::App;
 use crate::api::Json;
 use crate::auth::Session;
 use crate::error::ApiError;
 use crate::events::respond;
-use crate::types::{ActionRequest, ErrorCode, LogEvent, UnitDetails};
+use crate::types::{
+    ActionRequest, Check, CheckRequest, ErrorCode, LogEvent, Problem, Save, UnitDetails, problems,
+};
 
 /// How much of the past a log begins with.
 const LINES: u32 = 500;
@@ -47,10 +51,88 @@ pub(crate) async fn unit(
     State(app): State<Arc<App>>,
     address: Address,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (_, unit) = find(&app, &address)?;
+    let (_, live) = find(&app, &address)?;
     // It can hold passwords, so no browser should keep it.
     let headers = [(header::CACHE_CONTROL, "no-store")];
-    Ok((headers, axum::Json(UnitDetails::from(unit.as_ref()))))
+    Ok((headers, axum::Json(UnitDetails::from(&live.unit.file))))
+}
+
+/// Tries a text in place of the file, without writing it.
+pub(crate) async fn check(
+    State(app): State<Arc<App>>,
+    address: Address,
+    Json(CheckRequest { text }): Json<CheckRequest>,
+) -> Result<axum::Json<Check>, ApiError> {
+    let (machine, live) = find(&app, &address)?;
+    let file = match readable(&text) {
+        Ok(file) => file,
+        // It can't be saved anyway, and this is known at once.
+        Err(problems) => {
+            let check = Check {
+                problems,
+                ..Check::default()
+            };
+            return Ok(axum::Json(check));
+        }
+    };
+    let change = (FilePath::of(&live.unit), Some(text));
+    let check = machine.files()?.check(&[change]).await?;
+    Ok(axum::Json(Check::new(&file, check)))
+}
+
+/// Writes the file, unless it isn't the one that was edited any more, and has
+/// systemd read it. Restarts nothing. What podman rejects is written all the
+/// same, except if that would take the folder's other quadlets with it.
+pub(crate) async fn save(
+    State(app): State<Arc<App>>,
+    address: Address,
+    Json(Save { text, hash }): Json<Save>,
+) -> Result<StatusCode, ApiError> {
+    let (_, live) = find(&app, &address)?;
+    if let Err(problems) = readable(&text) {
+        let first = problems
+            .first()
+            .map(|p| format!("line {}: {}", p.line, p.message));
+        let message = first.unwrap_or_default();
+        return Err(ApiError::new(ErrorCode::Unreadable, message));
+    }
+    let based_on = Revision::parse(&hash)
+        .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, "that isn't a hash"))?;
+    let path = FilePath::of(&live.unit);
+    // By itself, so that it's also finished if the browser goes away.
+    let saving = tokio::spawn(async move {
+        let (machine, _) = find(&app, &address)?;
+        let Path((name, _)) = &address;
+        match machine.save(&path, &text, Some(&based_on)).await {
+            Ok(()) => {
+                tracing::info!(machine = %name, file = %path, "saved");
+                Ok(StatusCode::NO_CONTENT)
+            }
+            Err(why) => {
+                tracing::warn!(machine = %name, file = %path, %why, "couldn't save");
+                Err(why.into())
+            }
+        }
+    });
+    saving
+        .await
+        .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?
+}
+
+/// Or else what keeps podman from reading it.
+fn readable(text: &str) -> Result<QuadletFile, Vec<Problem>> {
+    if let Some(at) = text.find('\0') {
+        let line = text[..at].matches('\n').count() + 1;
+        let message = "a file can't have a zero byte".to_string();
+        return Err(vec![Problem { line, message }]);
+    }
+    let file = QuadletFile::parse(text);
+    let problems = problems(&file);
+    if problems.is_empty() {
+        Ok(file)
+    } else {
+        Err(problems)
+    }
 }
 
 /// Answers when it's over: 204 if the unit is then as asked. If it takes too
@@ -134,6 +216,18 @@ fn batches(lines: impl Stream<Item = Result<journal::LogLine>>) -> impl Stream<I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_podman_cant_read_is_refused() {
+        let lines = |text| {
+            let problems = readable(text).unwrap_err();
+            problems.iter().map(|p| p.line).collect::<Vec<_>>()
+        };
+        assert!(readable("[Container]\nNoSuchKey=1\n").is_ok());
+        assert_eq!(lines("[Container]\nImage=a\nnonsense\n[Unit\n"), [3, 4]);
+        // It would be left out on the way to the machine.
+        assert_eq!(lines("[Container]\nImage=a\0b\n"), [2]);
+    }
 
     #[tokio::test]
     async fn lines_come_together_and_then_the_reason_it_ended() {

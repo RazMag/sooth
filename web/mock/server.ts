@@ -3,10 +3,11 @@
 //
 // Any password logs in, except "wrong".
 
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type {
-  Action, ActionRequest, ErrorCode, Event, Link, LogEvent, LogLine, Machine, Unit, UnitDetails, UnitState, Update,
+  Action, ActionRequest, Check, CheckRequest, Conflict, ErrorCode, Event, Problem, Save, Link, LogEvent, LogLine, Machine, Unit, UnitDetails, UnitState, Update,
 } from "../src/api/types.ts";
 import { type MockMachine, type MockUnit, type Scenario, SCENARIOS } from "./data.ts";
 
@@ -19,6 +20,8 @@ const FLAKY = "zigbee2mqtt.container";
 const HOPELESS = "mosquitto.container";
 /** Takes long to start, so that it can be stopped meanwhile. */
 const SLOW = "sonarr.container";
+/** On `vps`, someone else changes it a few seconds after it's edited. */
+const MEDDLED = "caddy.container";
 
 class Streams<T> {
   readonly #open = new Set<ServerResponse>();
@@ -173,6 +176,32 @@ class Mock {
     return true;
   }
 
+  /** Writes the file, and says what is in it if it isn't the one that was edited. */
+  async save(machineId: string, file: string, { text, hash }: Save): Promise<UnitDetails | null> {
+    await new Promise((done) => setTimeout(done, 600));
+    const { unit } = this.find(machineId, file)!;
+    if (detailsOf(unit).hash !== hash) return detailsOf(unit);
+    this.#write(machineId, unit, text);
+    return null;
+  }
+
+  #meddled = false;
+  meddle(machineId: string, unit: MockUnit) {
+    if (this.#meddled || machineId !== "vps" || unit.file !== MEDDLED) return;
+    this.#meddled = true;
+    const more = "# Added by someone else.\nPublishPort=8443:443\n";
+    setTimeout(() => this.#write(machineId, unit, unit.text.replace("\n\n[Install]", `\n${more}\n[Install]`)), 6_000);
+  }
+
+  #write(machineId: string, unit: MockUnit, text: string) {
+    const { errors, problems } = check(unit, text);
+    unit.text = text;
+    unit.problems = problems;
+    unit.image = /^Image=(.*)$/m.exec(text)?.[1] ?? null;
+    if (unit.state) unit.state = { ...unit.state, loaded: errors.length + problems.length === 0 };
+    this.#update(this.#machines.find(({ mock }) => mock.id === machineId)!, { units: [sent(unit)] });
+  }
+
   /** Null if it worked, or else what was wrong. */
   async act(machineId: string, file: string, action: Action): Promise<string | null> {
     const machine = this.#machines.find(({ mock }) => mock.id === machineId)!;
@@ -253,6 +282,44 @@ class Mock {
   }
 }
 
+const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
+const detailsOf = ({ text, problems }: MockUnit): UnitDetails => ({ text, problems, hash: hashOf(text) });
+
+const KEYS =
+  "Image ContainerName Pod PublishPort Volume Network Environment EnvironmentFile Secret Label AutoUpdate Exec HealthCmd Notify User UserNS Pull Yaml Driver ServiceName".split(" ");
+
+/** Roughly what podman would say. */
+function check({ file, service }: MockUnit, text: string): Check {
+  const problems: Problem[] = [];
+  const errors: Check["errors"] = [];
+  const warnings: Check["warnings"] = [];
+  let section = "";
+  let continues = false;
+  text.split("\n").forEach((line, i) => {
+    const bare = line.trim();
+    if (bare === "" || bare.startsWith("#") || bare.startsWith(";")) return;
+    const isValue = continues;
+    continues = bare.endsWith("\\");
+    if (isValue) return;
+    if (bare.startsWith("[")) {
+      section = bare.slice(1, -1);
+      if (!bare.endsWith("]")) problems.push({ line: i + 1, message: "this is not a valid section name" });
+      return;
+    }
+    const [, key, value] = /^([\w-]+)\s*=\s*(.*)$/.exec(bare) ?? [];
+    if (!key) problems.push({ line: i + 1, message: "expected Key=Value, [Section] or a comment" });
+    else if (!["Unit", "Service", "Install"].includes(section) && !KEYS.includes(key)) {
+      const message = `converting "${file}": unsupported key '${key}' in group '${section}' in ${file}`;
+      errors.push({ line: i + 1, message });
+    } else if (key === "Image" && !value!.includes("/")) {
+      const message = `Warning: ${file} specifies the image "${value}" which not a fully qualified image name.`;
+      warnings.push({ line: null, message });
+    }
+  });
+  if (problems.length > 0) return { problems, errors: [], warnings: [], lost: [] };
+  return { problems, errors, warnings, lost: errors.length > 0 ? [service] : [] };
+}
+
 /** Without what the event stream doesn't have. */
 function sent({ text: _, problems: __, log: ___, ...unit }: MockUnit): Unit {
   return unit;
@@ -306,13 +373,30 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
     return response.writeHead(204).end();
   }
 
+  const change = /^(PUT|POST) \/api\/machines\/([^/]+)\/units\/([^/]+?)(\/check)?$/.exec(route);
+  if (change && (change[1] === "POST") === (change[4] !== undefined)) {
+    const [id, name] = [change[2]!, change[3]!].map(decodeURIComponent) as [string, string];
+    const body = JSON.parse(await read(request)) as CheckRequest | Save;
+    const there = mock.find(id, name);
+    if (!there) return refuse(response, 404, "notFound", `there is no ${name} on ${id}`);
+    if (there.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    if (!("hash" in body)) {
+      mock.meddle(id, there.unit);
+      await new Promise((done) => setTimeout(done, 300));
+      return json(response, 200, check(there.unit, body.text));
+    }
+    const current = await mock.save(id, name, body);
+    if (!current) return response.writeHead(204).end();
+    const message = "the file has changed in the meantime";
+    return json(response, 409, { code: "conflict", message, details: { current } satisfies Conflict });
+  }
+
   const unit = /^GET \/api\/machines\/([^/]+)\/units\/([^/]+)(\/logs)?$/.exec(route);
   const [machine, file] = [unit?.[1], unit?.[2]].map((part) => decodeURIComponent(part ?? ""));
   const found = unit && mock.find(machine!, file!);
   if (!found) return refuse(response, 404, "notFound", `the mock has nothing at ${route}`);
   if (!unit[3]) {
-    const { text, problems } = found.unit;
-    return json(response, 200, { text, problems } satisfies UnitDetails);
+    return json(response, 200, detailsOf(found.unit));
   }
   const failed = (message: string): LogEvent[] => [{ type: "failed", message }];
   const { link, journal } = found;

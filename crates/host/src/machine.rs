@@ -18,7 +18,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::facts::Facts;
-use crate::files::{Files, Stamp, Tree};
+use crate::files::{FilePath, Files, Revision, Stamp, Tree, WriteError};
 use crate::model::{LinkState, Snapshot, Update};
 use crate::systemd::{Change, Changes, Systemd, UnitState};
 use crate::watch::FolderWatch;
@@ -39,6 +39,19 @@ const RETRY_REFUSED: (Duration, Duration) = (Duration::from_secs(60), Duration::
 
 /// How long to wait for the reason when a connection breaks.
 const LAST_WORDS: Duration = Duration::from_secs(5);
+
+/// How long a change of our own may take to get into the snapshot.
+const SHOWN: Duration = Duration::from_secs(5);
+
+#[derive(Debug, thiserror::Error)]
+pub enum SaveError {
+    /// The file is as it was.
+    #[error(transparent)]
+    Write(#[from] WriteError),
+    /// The file is written, but systemd goes on with the old one.
+    #[error(transparent)]
+    NotReloaded(Error),
+}
 
 /// A machine, and all that is known about it. Followed until this is dropped.
 #[derive(Debug)]
@@ -96,6 +109,29 @@ impl Machine {
     pub fn files(&self) -> Result<&Files> {
         self.online()?;
         Ok(&self.files)
+    }
+
+    /// Writes a file, as [`Files::write`] does, and has systemd read its units
+    /// again. Comes back once the snapshot has the new text, if it's a quadlet.
+    pub async fn save(
+        &self,
+        path: &FilePath,
+        text: &str,
+        based_on: Option<&Revision>,
+    ) -> Result<(), SaveError> {
+        let systemd = self.systemd().map_err(WriteError::from)?;
+        let mut follower = self.follow();
+        self.files.write(path, text, based_on).await?;
+        systemd.reload().await.map_err(SaveError::NotReloaded)?;
+        let is_there = |snapshot: &Snapshot| {
+            let mut units = snapshot.units.values();
+            units.any(|u| FilePath::of(&u.unit) == *path && u.unit.file.to_string() == text)
+        };
+        // Someone else may have changed it once more, so it can't be for ever.
+        let shown =
+            async { while !is_there(follower.snapshot()) && follower.next().await.is_some() {} };
+        let _ = tokio::time::timeout(SHOWN, shown).await;
+        Ok(())
     }
 
     /// To run something else. [`Error::Offline`] if there is no connection.

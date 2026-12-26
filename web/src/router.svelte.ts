@@ -63,13 +63,21 @@ class Router {
   readonly #unit = $derived(JSON.stringify(unitOf(this.#path)));
   readonly unit = $derived(JSON.parse(this.#unit) as UnitAddress | null);
 
+  /** Whether one may leave for this address. Says no while there is something to lose. */
+  guard: (to: URL) => boolean = () => true;
+
   constructor() {
-    addEventListener("popstate", () => this.#read());
+    addEventListener("popstate", () => {
+      if (this.guard(new URL(location.href))) this.#read();
+      // The browser has gone there already.
+      else history.pushState(null, "", this.#path + this.#search);
+    });
     document.addEventListener("click", (event) => this.#follow(event));
   }
 
   /** `replace` is for steps nobody wants to take back one by one. */
   go(address: string, { replace = false } = {}) {
+    if (!this.guard(new URL(address, location.href))) return;
     if (replace) history.replaceState(null, "", address);
     else history.pushState(null, "", address);
     this.#read();

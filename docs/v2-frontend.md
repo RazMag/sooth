@@ -260,14 +260,22 @@ The write path is section 4.4 of the architecture plan. On screen:
 
 1. The file opens read-only. **Edit** unlocks it, or **Edit and commit** in a git
    folder.
-2. The editor checks while you type and says how many lines changed, or shows the
-   error on its line.
-3. **Review changes** opens the diff, with an editable commit message in a git
+2. The editor checks while you type. Its header, which stays in view, says how many
+   lines changed and what podman rejects, and the line is marked.
+3. **Review changes** shows the diff in place of the editor, with an editable commit message in a git
    folder. The final button names the result: **Save**, **Save and restart** or
    **Commit and restart**.
 4. Selecting another row, a tab or a section with unsaved changes is held back with
    "Finish or cancel your edit first."
 5. Saving locks the file again.
+
+What podman rejects can be saved with **Save anyway**, which never restarts. What
+podman can't read can't be saved: it would take the folder's other quadlets down.
+
+If the file changes meanwhile, a notice above the editor shows what changed there, as a
+diff. **Go on with my text** compares with the new file from then on, so the review
+shows what of it would be replaced. **Discard my text** drops the edit. Nothing can be
+saved until one of them is chosen.
 
 A menu item that changes the file, such as start at boot, goes straight to step 3.
 
@@ -348,13 +356,13 @@ only for failures and for actions the user started.
 
 ```text
 web/src/
-  main.ts  App.svelte  TopBar.svelte  router.svelte.ts  status.ts  highlight.ts  log.ts
+  main.ts  App.svelte  TopBar.svelte  router.svelte.ts  status.ts  highlight.ts  diff.ts  log.ts
   api/         client.ts  events.ts  logs.ts  merge.ts  types.ts (generated from Rust)
   state/       machines.svelte.ts  session.svelte.ts  selection.svelte.ts  edit.svelte.ts
                theme.svelte.ts  clock.svelte.ts
   ui/          Button  Status  Badge  Notice  Table  Facts  Segmented  Tabs  Menu
-               Dialog  Panel  CodeBox  Toast
-  editor/      setup.ts  quadlet-lang.ts  complete.ts      (loaded on first Edit)
+               Dialog  Panel  CodeBox  Diff  Toast
+  editor/      setup.ts  complete.ts                        (loaded on first Edit)
   pages/       overview/  apps/  resources/  new/  updates/  machines/  settings/
   styles/      tokens.css  base.css
 ```
@@ -371,7 +379,7 @@ web/src/
 - **One Resources page** driven by a description of each kind: columns, facts,
   actions. Not seven copies.
 - **Read-only code is not CodeMirror.** A small highlighter shared with the diff
-  draws it, so the editor (about 123 KB) loads only when someone presses Edit.
+  draws it, so the editor (about 90 KB) loads only when someone presses Edit.
 
 ### State
 
@@ -429,7 +437,6 @@ nearly every block, so it shows early whether they are right.
 Settle these when they are built, or mock them up first if they turn out awkward:
 
 - A git sync that failed, and "Force resync"
-- A conflict: the file changed while it was being edited
 - The bar for several selected rows, and its results
 - Choosing `local` instead of `registry` for automatic updates
 - Offering to pull an image that isn't there yet, to find its ports

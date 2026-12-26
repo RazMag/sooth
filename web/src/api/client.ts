@@ -1,6 +1,8 @@
 // Requests to the server. No Svelte here.
 
-import type { Action, ActionRequest, ApiError, ErrorCode, UnitDetails } from "./types.ts";
+import type {
+  Action, ActionRequest, ApiError, Check, CheckRequest, ErrorCode, Save, UnitDetails,
+} from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
 export class Problem extends Error {
@@ -8,6 +10,8 @@ export class Problem extends Error {
     /** `noAnswer` if the server couldn't be reached. */
     readonly code: ErrorCode | "noAnswer",
     message: string,
+    /** What it holds depends on the code. */
+    readonly details?: unknown,
   ) {
     super(message);
   }
@@ -27,7 +31,7 @@ async function call(method: string, path: string, body?: unknown): Promise<Respo
   // A proxy in between answers in its own way.
   const error = (await response.json().catch(() => null)) as ApiError | null;
   if (!error?.code) throw new Problem("noAnswer", `Sooth didn't answer (${response.status}).`);
-  throw new Problem(error.code, error.message);
+  throw new Problem(error.code, error.message, error.details);
 }
 
 export async function isLoggedIn(): Promise<boolean> {
@@ -47,6 +51,17 @@ export const unitPath = (machine: string, file: string) =>
 export async function unitDetails(machine: string, file: string): Promise<UnitDetails> {
   return (await call("GET", unitPath(machine, file))).json();
 }
+
+/** What a text would do in place of the file. Writes nothing. */
+export async function checkUnit(machine: string, file: string, text: string): Promise<Check> {
+  const body = { text } satisfies CheckRequest;
+  return (await call("POST", `${unitPath(machine, file)}/check`, body)).json();
+}
+
+/** `hash` is that of the text it's based on. Fails with `conflict` if the file
+ *  has another one by now. */
+export const saveUnit = (machine: string, file: string, text: string, hash: string) =>
+  call("PUT", unitPath(machine, file), { text, hash } satisfies Save);
 
 /** Comes back when it's over, or after a while if that takes long. Fails if the
  *  unit isn't well afterwards. */

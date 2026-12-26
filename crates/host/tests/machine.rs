@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use host::files::{FilePath, Files, Revision, WriteError};
 use host::model::LinkState;
 use host::systemd::{Action, Active, Change, Systemd};
-use host::{Cmd, Error, Follower, Machine, SshHost, SshProblem, Transport};
+use host::{Cmd, Error, Follower, Machine, SaveError, SshHost, SshProblem, Transport};
 use quadlet::ServiceName;
 
 fn machine() -> Transport {
@@ -450,6 +450,21 @@ async fn following_a_machine() {
     })
     .await;
     println!("a new file was noticed after {:?}", began.elapsed());
+    // One of ours is known as soon as it's saved.
+    let new = path("new.volume");
+    let old = Revision::of("[Volume]\n");
+    let text = "[Volume]\nLabel=a=b\n";
+    machine.save(&new, text, Some(&old)).await.unwrap();
+    let snapshot = machine.snapshot();
+    let mut units = snapshot.units.values();
+    assert!(units.any(|u| u.unit.file.to_string() == text));
+    let refused = machine.save(&new, "x", Some(&old)).await.unwrap_err();
+    let current = Some(text.to_string());
+    assert!(
+        matches!(&refused, SaveError::Write(WriteError::Conflict { current: c }) if *c == current),
+        "{refused:?}"
+    );
+
     let began = Instant::now();
     t.sh("mkdir ../linked; ln -s ../linked linked; echo > linked/l.pod")
         .await;
