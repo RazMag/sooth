@@ -125,13 +125,14 @@ async fn only_with_the_password() {
 #[tokio::test]
 async fn guessing_is_slowed_down() {
     let server = Server::start();
-    // More at once than are allowed.
-    let tries = (0..8).map(|_| server.log_in("wrong"));
-    let answers = futures_util::future::join_all(tries).await;
+    // More at once than are allowed. The last has the right password, and isn't let in
+    // either, or guessing on would pay off. It can't ask after the others: checking
+    // them may take longer than it would have to wait.
+    let tries = (0..9).map(|i| server.log_in(if i < 8 { "wrong" } else { "right" }));
+    let mut answers = futures_util::future::join_all(tries).await;
+    let answer = answers.pop().unwrap();
     let refused = |r: &&Response<Body>| r.status() == StatusCode::TOO_MANY_REQUESTS;
     assert_eq!(answers.iter().filter(refused).count(), 3);
-    // Not even the right one, or guessing on would pay off.
-    let answer = server.log_in("right").await;
     assert!(answer.headers().contains_key(header::RETRY_AFTER));
     assert_eq!(error(answer).await, is(429, "tooManyAttempts"));
 }
