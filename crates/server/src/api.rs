@@ -16,9 +16,9 @@ use tower_http::trace::TraceLayer;
 use crate::auth::{Attempts, Sessions, is_password};
 use crate::error::ApiError;
 use crate::events::events;
-use crate::machines::retry;
+use crate::machines::{retry, usage};
 use crate::types::{ErrorCode, Login};
-use crate::units::{act, check, create, logs, relocate, remove, save, unit};
+use crate::units::{act, act_on_all, check, create, logs, relocate, remove, save, unit};
 use crate::web::web;
 use crate::{Config, Machines};
 
@@ -67,7 +67,9 @@ pub fn router(app: Arc<App>) -> Router {
     let for_users = Router::new()
         .route("/api/events", get(events))
         .route("/api/session", get(session).delete(logout))
+        .route("/api/actions", post(act_on_all))
         .route("/api/machines/{machine}/retry", post(retry))
+        .route("/api/machines/{machine}/usage", get(usage))
         .route(
             "/api/machines/{machine}/units/{file}",
             get(unit).put(save).delete(remove),

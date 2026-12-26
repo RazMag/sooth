@@ -1,15 +1,16 @@
 //! All machines, by name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use futures_util::future::join_all;
 use host::{Follower, Machine};
 
 use crate::error::ApiError;
-use crate::types::ErrorCode;
+use crate::types::{ErrorCode, UnitUsage, Usage};
 use crate::{App, Config, MachineId};
 
 #[derive(Debug)]
@@ -58,4 +59,41 @@ pub(crate) async fn retry(
         () = app.shutdown.cancelled() => {}
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// More than fit on a screen.
+const MOST: usize = 200;
+
+/// `GET /api/machines/{machine}/usage?file=a.container&file=b.container`: what
+/// these take up now. For what is on screen: each costs the machine some work,
+/// so the rest beyond [`MOST`] is refused.
+pub(crate) async fn usage(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(query): Query<Vec<(String, String)>>,
+) -> Result<axum::Json<Usage>, ApiError> {
+    let machine = app.machines.find(&id)?;
+    let files = query.into_iter().filter(|(key, _)| key == "file");
+    let files: BTreeSet<String> = files.map(|(_, file)| file).collect();
+    if files.len() > MOST {
+        let message = format!("no more than {MOST} at once");
+        return Err(ApiError::new(ErrorCode::BadRequest, message));
+    }
+    let systemd = machine.systemd()?;
+    let snapshot = machine.snapshot();
+    let units = snapshot.units.iter();
+    let asked: Vec<_> = units
+        .filter(|(name, _)| files.contains(name.as_str()))
+        .collect();
+    let services: Vec<_> = asked.iter().map(|(_, live)| live.service.clone()).collect();
+    let found = systemd.usage(&services).await?;
+    let at = SystemTime::now().duration_since(UNIX_EPOCH);
+    let units = asked.iter().filter_map(|(name, live)| {
+        let usage = found.get(&live.service)?;
+        Some(UnitUsage::new(name, usage))
+    });
+    Ok(axum::Json(Usage {
+        at: u64::try_from(at.unwrap_or_default().as_millis()).unwrap_or(u64::MAX),
+        units: units.collect(),
+    }))
 }

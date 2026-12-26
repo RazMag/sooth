@@ -222,6 +222,52 @@ async fn changing_a_unit() {
 }
 
 #[tokio::test]
+async fn several_at_once() {
+    let server = Server::start();
+    let cookie = server.cookie().await;
+    let ask = |cookie: &str, csrf: bool, body: &str| {
+        let mut request = Request::post("/api/actions")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, cookie);
+        if csrf {
+            request = request.header("x-sooth-csrf", "1");
+        }
+        server.ask(request.body(Body::from(body.to_string())).unwrap())
+    };
+    let two = r#"{"action":"stop","units":[{"machine":"local","file":"a.container"},
+        {"machine":"nas","file":"b.container"},{"machine":"nas","file":"b.container"}]}"#;
+    let refused = error(ask("", true, two).await).await;
+    assert_eq!(refused, is(401, "notLoggedIn"));
+    let refused = error(ask(&cookie, false, two).await).await;
+    assert_eq!(refused, is(403, "noCsrfHeader"));
+
+    // Each has a result of its own, and only one. Then it ends.
+    let mut body = ask(&cookie, true, two).await.into_body();
+    let mut results = Vec::new();
+    while let Some(result) = event(&mut body).await {
+        assert_eq!(result["problem"]["code"], "notFound");
+        results.push(result["unit"]["file"].as_str().unwrap().to_string());
+    }
+    results.sort();
+    assert_eq!(results, ["a.container", "b.container"]);
+}
+
+#[tokio::test]
+async fn usage_is_for_what_is_on_screen() {
+    let server = Server::start();
+    let cookie = server.cookie().await;
+    let path = "/api/machines/local/usage?file=a.container";
+    let refused = error(server.get(path, "").await).await;
+    assert_eq!(refused, is(401, "notLoggedIn"));
+    let nothing = server.get("/api/machines/nas/usage", &cookie).await;
+    assert_eq!(error(nothing).await, is(404, "notFound"));
+    let many: Vec<_> = (0..201).map(|n| format!("file={n}.container")).collect();
+    let many = format!("/api/machines/local/usage?{}", many.join("&"));
+    let refused = error(server.get(&many, &cookie).await).await;
+    assert_eq!(refused, is(400, "badRequest"));
+}
+
+#[tokio::test]
 async fn connecting_again() {
     let server = Server::start();
     let cookie = server.cookie().await;

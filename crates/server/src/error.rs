@@ -112,22 +112,28 @@ impl From<JsonRejection> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let details = match (&self.conflict, self.retry_after) {
-            (Some(conflict), _) => serde_json::to_value(conflict).ok(),
-            (_, Some(secs)) => Some(serde_json::json!({ "retryAfter": secs })),
-            _ => None,
-        };
-        let body = ErrorBody {
-            code: self.code,
-            message: self.message,
-            details,
-        };
-        let mut response = (self.status, Json(body)).into_response();
-        if let Some(secs) = self.retry_after {
+        let (status, retry_after) = (self.status, self.retry_after);
+        let mut response = (status, Json(ErrorBody::from(self))).into_response();
+        if let Some(secs) = retry_after {
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, secs.into());
         }
         response
+    }
+}
+
+impl From<ApiError> for ErrorBody {
+    fn from(error: ApiError) -> Self {
+        let details = match (&error.conflict, error.retry_after) {
+            (Some(conflict), _) => serde_json::to_value(conflict).ok(),
+            (_, Some(secs)) => Some(serde_json::json!({ "retryAfter": secs })),
+            _ => None,
+        };
+        Self {
+            code: error.code,
+            message: error.message,
+            details,
+        }
     }
 }
