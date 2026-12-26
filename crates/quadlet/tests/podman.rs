@@ -167,3 +167,53 @@ fn names_match() {
         }
     }
 }
+
+/// Each drop-in adds a label with its own path.
+#[test]
+#[ignore = "needs podman 5.4 or newer"]
+fn drop_ins_match() {
+    let files = [
+        "container.d/10.conf",
+        "a-b.container.d/21.conf",
+        "a-b@x.container.d/24.conf",
+        "m/a-b@x.container.d/10.conf",
+        "m/a-b@x.container.d/20.conf",
+        "m/a-b@x.container.d/21.conf",
+        "m/a-b@.container.d/22.conf",
+        "m/a-.container.d/20.conf",
+        "m/a-.container.d/22.conf",
+        "m/a-.container.d/23.conf",
+        "m/a-@.container.d/23.conf",
+        "m/s/a-b@x.container.d/20.conf",
+        "m/s/a-b@x.container.d/30.conf",
+        "m/s/a-b@x.container.d/more/40.conf",
+        "m/x.container.d/01.conf",
+        "z/container.d/05.conf",
+    ];
+    let dir = Dir::new("dropins");
+    for path in files {
+        let file = dir.0.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, format!("[Container]\nLabel={path}=1\n")).unwrap();
+    }
+    for name in ["a-b@x.container", "a-b.container"] {
+        let file = dir.0.join("m").join(name);
+        std::fs::write(&file, "[Container]\nImage=docker.io/x\n").unwrap();
+        let out = generate(&dir.0).unwrap();
+        std::fs::remove_file(file).unwrap();
+        let service = out.split("ExecStart=").nth(1).unwrap();
+        let ours = quadlet::dropins::applying(&FileName::parse(name).unwrap(), files);
+        let mut expected = ours.clone();
+        expected.sort_unstable();
+        let podman: Vec<_> = service
+            .lines()
+            .next()
+            .unwrap()
+            .split(" --label ")
+            .skip(1)
+            .map(|label| label.split("=1").next().unwrap())
+            .collect();
+        // Podman sorts the labels.
+        assert_eq!(podman, expected, "{name}");
+    }
+}

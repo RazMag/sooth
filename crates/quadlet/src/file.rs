@@ -66,6 +66,9 @@ pub enum ProblemKind {
     BeforeSection,
     #[error("this is not a valid section name")]
     BadSection,
+    /// Only in an env file.
+    #[error("a variable needs a name before the =")]
+    NoName,
 }
 
 /// Why an edit was refused. The file is unchanged.
@@ -267,6 +270,10 @@ impl QuadletFile {
                 }
             }
         }
+    }
+
+    pub(crate) fn append(&mut self, other: &Self) {
+        self.items.extend(other.items.iter().cloned());
     }
 
     /// Each item with the line it starts on and the section it is in. A
