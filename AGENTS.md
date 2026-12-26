@@ -29,7 +29,7 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, the live model |
 | `crates/sync` | Empty | Git update and applying it |
 | `crates/server` | Config, login, errors, event stream, a unit's text, editing, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, plain Apps list with a side panel with start, stop, restart and editing, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `web/` | Login, top bar, plain Apps list with a side panel with start, stop, restart, edit, new, move and delete, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -72,8 +72,12 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   follows systemd's signals and looks for changed files. Any failure ends the
   session; connecting again reads everything anew. Don't patch the snapshot
   after an action: systemd's signal does that.
-- `Machine::save` writes a file, reloads systemd and waits until the snapshot has the
-  new text, so that whoever reads next doesn't get the old one.
+- `Machine::save`, `move_to` and `remove` change a file, reload systemd and wait until the
+  snapshot shows it, so that whoever reads next doesn't get the old state.
+- `Machine::remove` stops the service while its file is still there: without it systemd
+  doesn't know podman's stop commands. If it doesn't stop, the file stays.
+- If a quadlet is a link, moving and removing are about the link, but writing goes
+  through it.
 - `Follower::next` compares the last snapshot it returned with the current one,
   so nobody can miss a change. A new field in `Snapshot` needs one in `Update`,
   `is_empty` and `changes_since`, or a change to it is never sent.
@@ -111,6 +115,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `units::save` writes what podman rejects, because that costs only this one unit and
   the review says so. It refuses what podman can't read: that would take every quadlet
   in the folder down. It never restarts anything.
+- All changes to files go through `units::change`, which finishes them even if the browser
+  goes away. Names for new files and folders are checked by `new_unit` and `folder_for`.
 - `types.rs` is all JSON that goes in or out. After a change run `just types`;
   a test fails while `web/src/api/types.ts` is out of date. A quadlet's text
   isn't in the event stream, because it can hold passwords.
@@ -141,12 +147,16 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   asked of a unit.
 - `state/edit.svelte.ts` is the one unlocked file. It's the `router.guard`, so all
   navigation has to go through `router`, or unsaved text is lost. It compares hashes to
-  notice that the file has changed; `rebase` is the only way to go on after that.
+  notice that the file has changed; `rebase` is the only way to go on after that. A new
+  file is one too, with `isNew`.
+- `ui/Dialog.svelte` is the browser's own `<dialog>`. Render it only while it's open.
+- `ui/Combobox.svelte` is a text field with a list to choose from, for when something new can
+  be typed too. Its list is a popover, or a dialog would cut it off.
 - `editor/` holds CodeMirror and is loaded with `import()` on the first Edit. Import
   only types from it elsewhere. It lives in a shadow root, because the content policy
   forbids the `<style>` element it would add to the page, so Tailwind's classes don't
   work in there. The mock has no policy: try changes to it with `just dev2`.
-- `api/`, `status.ts`, `highlight.ts`, `diff.ts` and `log.ts` know nothing about Svelte, so
+- `api/`, `status.ts`, `highlight.ts`, `diff.ts`, `templates.ts` and `log.ts` know nothing about Svelte, so
   they can be tested in Node.
 - What is open is in the address, and only there: `router.unit` and `router.query`.
   Build a unit's address with `unitHref`.

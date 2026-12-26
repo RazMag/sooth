@@ -72,7 +72,7 @@ interface More {
 }
 
 /** `path` is the folder and the file. */
-function unit(path: string, image: string | null, more: More = {}): MockUnit {
+export function unit(path: string, image: string | null, more: More = {}): MockUnit {
   const cut = path.lastIndexOf("/");
   const file = path.slice(cut + 1);
   const kind = file.slice(file.lastIndexOf(".") + 1) as Kind;

@@ -247,9 +247,34 @@ sync -- "$d"
         .await
     }
 
-    /// Removes a file, if it's still this version.
+    /// Puts a file into another folder, if it's still this version. Never
+    /// replaces one. A link is moved, and not what it leads to.
+    pub async fn rename(
+        &self,
+        path: &FilePath,
+        to: &FilePath,
+        based_on: &Revision,
+    ) -> Result<(), WriteError> {
+        let script = r#"
+old=$q/$1 new=$q/$3
+if [ -e "$new" ] || [ -L "$new" ]; then echo "there is already a file called $3" >&2; exit 1; fi
+mkdir -p -- "$(dirname -- "$new")" || exit 1
+if [ -L "$old" ]; then
+  ln -sT -- "$f" "$new" && rm -- "$old"
+else
+  mv -nT -- "$old" "$new" && [ ! -e "$old" ]
+fi
+"#;
+        self.change("moving a file", script, path, Some(based_on), |cmd| {
+            cmd.arg(to.as_str())
+        })
+        .await
+    }
+
+    /// Removes a file, if it's still this version. Of a link only the link:
+    /// what it leads to isn't sooth's.
     pub async fn remove(&self, path: &FilePath, based_on: &Revision) -> Result<(), WriteError> {
-        let script = "rm -- \"$f\"";
+        let script = "rm -- \"$q/$1\"";
         self.change("removing a file", script, path, Some(based_on), |c| c)
             .await
     }

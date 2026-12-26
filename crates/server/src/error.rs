@@ -6,11 +6,11 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use host::SaveError;
+use host::ChangeError;
 use host::files::WriteError;
 use quadlet::QuadletFile;
 
-use crate::types::{Conflict, ErrorBody, ErrorCode, UnitDetails};
+use crate::types::{Conflict, ErrorBody, ErrorCode, FileText};
 
 #[derive(Debug)]
 pub(crate) struct ApiError {
@@ -31,9 +31,11 @@ impl ApiError {
             ErrorCode::BadRequest => StatusCode::BAD_REQUEST,
             ErrorCode::NoCsrfHeader => StatusCode::FORBIDDEN,
             ErrorCode::NotFound => StatusCode::NOT_FOUND,
-            ErrorCode::Offline | ErrorCode::UnitFailed | ErrorCode::Conflict => {
-                StatusCode::CONFLICT
-            }
+            ErrorCode::Offline
+            | ErrorCode::UnitFailed
+            | ErrorCode::Conflict
+            | ErrorCode::Exists
+            | ErrorCode::InUse => StatusCode::CONFLICT,
             ErrorCode::Unreadable => StatusCode::UNPROCESSABLE_ENTITY,
             // Not 502: some proxies put their own page in place of that.
             ErrorCode::Machine | ErrorCode::NotReloaded | ErrorCode::Internal => {
@@ -49,7 +51,12 @@ impl ApiError {
         }
     }
 
-    pub(crate) fn conflict(message: String, current: Option<UnitDetails>) -> Self {
+    /// For people.
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
+    pub(crate) fn conflict(message: String, current: Option<FileText>) -> Self {
         Self {
             conflict: Some(Box::new(Conflict { current })),
             ..Self::new(ErrorCode::Conflict, message)
@@ -79,16 +86,17 @@ impl From<host::Error> for ApiError {
     }
 }
 
-impl From<SaveError> for ApiError {
-    fn from(error: SaveError) -> Self {
+impl From<ChangeError> for ApiError {
+    fn from(error: ChangeError) -> Self {
         let message = error.to_string();
         match error {
-            SaveError::Write(WriteError::Other(why)) => why.into(),
-            SaveError::Write(WriteError::Conflict { current }) => {
-                let current = current.map(|text| UnitDetails::from(&QuadletFile::parse(&text)));
+            ChangeError::Write(WriteError::Other(why)) => why.into(),
+            ChangeError::Write(WriteError::Conflict { current }) => {
+                let current = current.map(|text| FileText::from(&QuadletFile::parse(&text)));
                 Self::conflict(message, current)
             }
-            SaveError::NotReloaded(_) => Self::new(ErrorCode::NotReloaded, message),
+            ChangeError::NotStopped(_) => Self::new(ErrorCode::UnitFailed, message),
+            ChangeError::NotReloaded(_) => Self::new(ErrorCode::NotReloaded, message),
         }
     }
 }

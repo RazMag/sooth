@@ -14,11 +14,12 @@
     machine: string;
     /** With its folder. */
     path: string;
-    /** Whether it can be restarted, which is what a change needs. */
-    restartable: boolean;
-    save: (restart: boolean) => void;
+    /** What can be done with the unit right after saving. */
+    then?: "restart" | "start";
+    /** Whether to do that too. */
+    save: (then: boolean) => void;
   }
-  let { machine, path, restartable, save }: Props = $props();
+  let { machine, path, then, save }: Props = $props();
 
   /** How many complaints fit above the text. */
   const SHOWN = 2;
@@ -31,9 +32,10 @@
   /** Asks before throwing something away. */
   let asking = $state(false);
   /** Which button is at work. */
-  let restarting = $state(false);
+  let both = $state(false);
 
-  const lines = $derived(diff(edit.base.text, edit.text));
+  const lines = $derived(diff(edit.before, edit.text));
+  const [verb, doing] = $derived(edit.isNew ? ["Create", "Creating…"] : ["Save", "Saving…"]);
   const result = $derived(edit.checked?.result);
   const reviewing = $derived(edit.step === "review");
   const readable = $derived(result ? result.problems.length === 0 : true);
@@ -83,9 +85,9 @@
     else edit.close();
   }
 
-  function finish(restart: boolean) {
-    restarting = restart;
-    save(restart);
+  function finish(too: boolean) {
+    both = too;
+    save(too);
   }
 
   function key(event: KeyboardEvent) {
@@ -130,7 +132,7 @@
 
   {#if edit.failure}
     <div role="alert">
-      <Notice tone="bad" title="Can't save the file">
+      <Notice tone="bad" title="Can't {verb.toLowerCase()} the file">
         {#if edit.failure instanceof Problem && edit.failure.code === "noAnswer"}
           <p>{edit.failure.message}</p>
         {:else}
@@ -165,7 +167,7 @@
   {:else if reviewing && edit.checked?.problem}
     <Notice tone="warn" title="Can't check this with podman">
       <ErrorText text={edit.checked.problem.message} />
-      <p>You can still save it unchecked.</p>
+      <p>You can still {verb.toLowerCase()} it unchecked.</p>
     </Notice>
   {/if}
 
@@ -175,7 +177,7 @@
       <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div class="min-w-0">
           <h3 bind:this={title} tabindex="-1" class="font-bold outline-none">
-            {reviewing ? "Review changes" : "Editing"}
+            {reviewing ? (edit.isNew ? "Review" : "Review changes") : edit.isNew ? "New file" : "Editing"}
           </h3>
           <p class="font-mono wrap-anywhere">{path}</p>
         </div>
@@ -186,33 +188,35 @@
           {:else if reviewing}
             <Button onclick={() => edit.back()} disabled={edit.saving}>Back</Button>
             <Button
-              look={restartable && !doubtful ? "normal" : "main"}
+              look={then && !doubtful ? "normal" : "main"}
               onclick={() => finish(false)}
-              busy={edit.saving && !restarting}
-              disabled={!ready || (edit.saving && restarting)}
+              busy={edit.saving && !both}
+              disabled={!ready || (edit.saving && both)}
             >
-              {edit.saving && !restarting ? "Saving…" : doubtful ? "Save anyway" : "Save"}
+              {edit.saving && !both ? doing : doubtful ? `${verb} anyway` : verb}
             </Button>
-            {#if restartable && !doubtful}
+            {#if then && !doubtful}
               <Button
                 look="main"
                 onclick={() => finish(true)}
-                busy={edit.saving && restarting}
-                disabled={!ready || (edit.saving && !restarting)}
+                busy={edit.saving && both}
+                disabled={!ready || (edit.saving && !both)}
               >
-                {edit.saving && restarting ? "Saving…" : "Save and restart"}
+                {edit.saving && both ? doing : `${verb} and ${then}`}
               </Button>
             {/if}
           {:else}
             <Button onclick={cancel}>Cancel</Button>
-            <Button look="main" onclick={() => edit.review()} disabled={!edit.changed}>Review changes</Button>
+            <Button look="main" onclick={() => edit.review()} disabled={!edit.reviewable}>
+              {edit.isNew ? "Review" : "Review changes"}
+            </Button>
           {/if}
         </div>
       </div>
       <!-- Here, as the end of a long file is out of sight. -->
       <div role="status" class="mt-1">
         <p>
-          {summary(lines)}{#if !edit.checked && edit.changed}<span class="text-muted">. Checking with podman…</span>{/if}
+          {summary(lines)}{#if !edit.checked && edit.reviewable}<span class="text-muted">. Checking with podman…</span>{/if}
         </p>
         {#if !reviewing && wrong.length > 0}
           <div class="mt-1 text-bad">

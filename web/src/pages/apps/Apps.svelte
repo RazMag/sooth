@@ -1,12 +1,14 @@
 <script lang="ts">
-  import { router, unitHref } from "../../router.svelte.ts";
+  import { NEW, router, unitHref } from "../../router.svelte.ts";
   import { actions } from "../../state/actions.svelte.ts";
   import { machines } from "../../state/machines.svelte.ts";
   import { nameOf, plural, statusOf } from "../../status.ts";
+  import Button from "../../ui/Button.svelte";
   import Status from "../../ui/Status.svelte";
   import MachineNotice from "../MachineNotice.svelte";
   import ActionNotice from "./ActionNotice.svelte";
   import { folders } from "./folders.ts";
+  import NewUnit from "./NewUnit.svelte";
   import RowAction from "./RowAction.svelte";
   import UnitPanel from "./UnitPanel.svelte";
 
@@ -22,6 +24,9 @@
   const full = $derived(open !== null && router.query.get("full") === "1");
   const tab = $derived(router.query.get("tab"));
 
+  /** Something is beside the list, or over it. */
+  const beside = $derived(open !== null || router.creating);
+
   let list: HTMLElement;
   let panel = $state<HTMLElement>();
   const rows = () => [...list.querySelectorAll<HTMLAnchorElement>("a[data-row]")];
@@ -30,18 +35,20 @@
   // the row once it's closed.
   let last: string | undefined;
   $effect(() => {
-    if (open) {
-      last = unitHref(open);
-      if (list.offsetParent === null) panel?.querySelector<HTMLElement>("[data-title]")?.focus();
+    if (beside) {
+      last = open ? unitHref(open) : NEW;
+      const covers = list.offsetParent === null;
+      if (covers || !open) panel?.querySelector<HTMLElement>("[data-title]")?.focus();
     } else if (last) {
-      rows().find((row) => row.dataset.row === last)?.focus();
+      const back = last === NEW ? list.querySelector<HTMLElement>("[data-new]") : undefined;
+      (back ?? rows().find((row) => row.dataset.row === last))?.focus();
       last = undefined;
     }
   });
 
   function key(event: KeyboardEvent) {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.key === "Escape" && open) {
+    if (event.key === "Escape" && beside) {
       router.go("/apps");
       return;
     }
@@ -64,11 +71,16 @@
     bind:this={list}
     class={[
       "min-w-0 flex-1 px-4 pt-6 pb-24 mid:overflow-y-auto mid:px-6 mid:pb-6",
-      full ? "hidden" : open && "hidden wide:block",
+      full ? "hidden" : beside && "hidden wide:block",
     ]}
   >
 
-  <h1>Apps</h1>
+  <div class="flex items-center justify-between gap-4">
+    <h1>Apps</h1>
+    {#if machines.all.some((m) => m.link.state === "online")}
+      <Button look={beside ? "normal" : "main"} onclick={() => router.go(NEW)} data-new>New quadlet</Button>
+    {/if}
+  </div>
   <p class="text-muted">
     {#if total > 0}
       {plural(total, "container")}
@@ -157,7 +169,7 @@
         </table>
       </div>
     {:else if !waiting && machines.link === "open" && machines.all.some((m) => m.facts)}
-      <p>There are no containers yet. Add a quadlet to a machine and it shows up here.</p>
+      <p>There are no containers yet. Create one here, or add a quadlet to a machine.</p>
     {/if}
   </div>
   </div>
@@ -168,6 +180,14 @@
       class={["flex min-w-0 flex-col mid:flex-1", !full && "wide:max-w-[46%] wide:border-l wide:border-line-strong"]}
     >
       <UnitPanel address={open} {full} />
+    </section>
+  {:else if router.creating}
+    <section
+      bind:this={panel}
+      aria-label="New quadlet"
+      class="flex min-w-0 flex-col mid:flex-1 wide:max-w-[46%] wide:border-l wide:border-line-strong"
+    >
+      <NewUnit />
     </section>
   {/if}
 </div>

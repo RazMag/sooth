@@ -12,6 +12,7 @@
   import Notice from "../../ui/Notice.svelte";
   import Complaints from "./Complaints.svelte";
   import QuadletEditor from "./QuadletEditor.svelte";
+  import UnitLinks from "./UnitLinks.svelte";
 
   interface Props {
     address: UnitAddress;
@@ -90,7 +91,7 @@
     {/if}
   </div>
   {#if edit.is(address)}
-    <QuadletEditor machine={address.machine} {path} {restartable} {save} />
+    <QuadletEditor machine={address.machine} {path} then={restartable ? "restart" : undefined} {save} />
   {:else if details}
     {#if details.problems.length > 0}
       <Notice tone="bad" title="Podman can't read this file">
@@ -103,5 +104,13 @@
         <Button onclick={begin} disabled={!online}>Edit</Button>
       {/snippet}
     </CodeBox>
+    {#each [{ title: "Uses", files: details.uses }, { title: "Used by", files: details.usedBy }] as { title, files }}
+      {#if files.length > 0}
+        <section>
+          <h3 class="text-label font-medium text-muted">{title}</h3>
+          <UnitLinks machine={address.machine} {files} />
+        </section>
+      {/if}
+    {/each}
   {/if}
 </div>

@@ -8,11 +8,12 @@ use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use futures_util::{Stream, StreamExt, stream};
-use host::files::{FilePath, Revision};
+use host::files::{FilePath, Revision, WriteError};
 use host::journal::{self, Logs};
-use host::model::LiveUnit;
-use host::{Machine, Result};
-use quadlet::QuadletFile;
+use host::model::{LiveUnit, Snapshot};
+use host::{ChangeError, Machine, Result};
+use quadlet::refs::references;
+use quadlet::{FileName, FolderPath, InvalidName, QuadletFile, Unit};
 
 use crate::App;
 use crate::api::Json;
@@ -20,7 +21,8 @@ use crate::auth::Session;
 use crate::error::ApiError;
 use crate::events::respond;
 use crate::types::{
-    ActionRequest, Check, CheckRequest, ErrorCode, LogEvent, Problem, Save, UnitDetails, problems,
+    ActionRequest, Check, CheckRequest, Create, ErrorCode, FileText, LogEvent, Move, Place,
+    Problem, Remove, Save, UnitDetails, problems,
 };
 
 /// How much of the past a log begins with.
@@ -51,19 +53,98 @@ pub(crate) async fn unit(
     State(app): State<Arc<App>>,
     address: Address,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (_, live) = find(&app, &address)?;
+    let (machine, live) = find(&app, &address)?;
+    let snapshot = machine.snapshot();
+    let used = references(&live.unit);
+    let others = snapshot.units.values().map(|other| &other.unit);
+    let details = UnitDetails {
+        file: FileText::from(&live.unit.file),
+        uses: others
+            .filter(|other| used.iter().any(|r| r.is_to(other)))
+            .map(|other| other.name.to_string())
+            .collect(),
+        used_by: users(&snapshot, &live.unit),
+    };
     // It can hold passwords, so no browser should keep it.
     let headers = [(header::CACHE_CONTROL, "no-store")];
-    Ok((headers, axum::Json(UnitDetails::from(&live.unit.file))))
+    Ok((headers, axum::Json(details)))
 }
 
-/// Tries a text in place of the file, without writing it.
+/// The files of the quadlets that need this one.
+fn users(snapshot: &Snapshot, unit: &Unit) -> Vec<String> {
+    let units = snapshot.units.values().map(|other| &*other.unit);
+    units
+        .filter(|other| other.name != unit.name)
+        .filter(|other| references(other).iter().any(|r| r.is_to(unit)))
+        .map(|other| other.name.to_string())
+        .collect()
+}
+
+/// An empty quadlet, if there can be a new one of that name in that folder.
+fn new_unit(snapshot: &Snapshot, file: &str, folder: &str) -> Result<Unit, ApiError> {
+    let name = FileName::parse(file).map_err(invalid)?;
+    let name = FileName::new(name.stem(), name.kind()).map_err(invalid)?;
+    if let Some(live) = snapshot.units.get(&name) {
+        return Err(already_there(FilePath::of(&live.unit).as_str()));
+    }
+    Ok(Unit {
+        name,
+        folder: folder_for(snapshot, folder)?,
+        file: QuadletFile::default(),
+    })
+}
+
+/// Where the unit's file would be in that folder.
+fn moved(snapshot: &Snapshot, unit: &Unit, folder: &str) -> Result<FilePath, ApiError> {
+    let to = Unit {
+        folder: folder_for(snapshot, folder)?,
+        ..unit.clone()
+    };
+    if to.folder == unit.folder {
+        return Err(already_there(FilePath::of(unit).as_str()));
+    }
+    Ok(FilePath::of(&to))
+}
+
+/// One that is there can have any name. A new one has to be easy to type.
+fn folder_for(snapshot: &Snapshot, folder: &str) -> Result<FolderPath, ApiError> {
+    let mut there = snapshot.folder.folders.iter();
+    match there.find(|f| f.as_str() == folder) {
+        Some(folder) => Ok(folder.clone()),
+        None => FolderPath::new(folder).map_err(invalid),
+    }
+}
+
+fn invalid(name: InvalidName) -> ApiError {
+    ApiError::new(ErrorCode::BadRequest, name.to_string())
+}
+
+fn already_there(path: &str) -> ApiError {
+    ApiError::new(ErrorCode::Exists, format!("{path} exists already"))
+}
+
+fn revision(hash: &str) -> Result<Revision, ApiError> {
+    let invalid = || ApiError::new(ErrorCode::BadRequest, "that isn't a hash");
+    Revision::parse(hash).ok_or_else(invalid)
+}
+
+/// Tries a text without writing it.
 pub(crate) async fn check(
     State(app): State<Arc<App>>,
     address: Address,
-    Json(CheckRequest { text }): Json<CheckRequest>,
+    Json(CheckRequest { text, place }): Json<CheckRequest>,
 ) -> Result<axum::Json<Check>, ApiError> {
-    let (machine, live) = find(&app, &address)?;
+    let Path((machine, name)) = &address;
+    let snapshot = app.machines.find(machine)?.snapshot();
+    let existing = || find(&app, &address).map(|(_, live)| FilePath::of(&live.unit));
+    let (old, new) = match &place {
+        Place::Here => (None, existing()?),
+        Place::MovedTo(folder) => {
+            let (_, live) = find(&app, &address)?;
+            (Some(existing()?), moved(&snapshot, &live.unit, folder)?)
+        }
+        Place::NewIn(folder) => (None, FilePath::of(&new_unit(&snapshot, name, folder)?)),
+    };
     let file = match readable(&text) {
         Ok(file) => file,
         // It can't be saved anyway, and this is known at once.
@@ -75,8 +156,13 @@ pub(crate) async fn check(
             return Ok(axum::Json(check));
         }
     };
-    let change = (FilePath::of(&live.unit), Some(text));
-    let check = machine.files()?.check(&[change]).await?;
+    let changes: Vec<_> = old
+        .map(|path| (path, None))
+        .into_iter()
+        .chain([(new, Some(text))])
+        .collect();
+    let machine = app.machines.find(machine)?;
+    let check = machine.files()?.check(&changes).await?;
     Ok(axum::Json(Check::new(&file, check)))
 }
 
@@ -89,34 +175,137 @@ pub(crate) async fn save(
     Json(Save { text, hash }): Json<Save>,
 ) -> Result<StatusCode, ApiError> {
     let (_, live) = find(&app, &address)?;
-    if let Err(problems) = readable(&text) {
-        let first = problems
-            .first()
-            .map(|p| format!("line {}: {}", p.line, p.message));
-        let message = first.unwrap_or_default();
-        return Err(ApiError::new(ErrorCode::Unreadable, message));
-    }
-    let based_on = Revision::parse(&hash)
-        .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, "that isn't a hash"))?;
+    readable(&text).map_err(unreadable)?;
+    let based_on = revision(&hash)?;
     let path = FilePath::of(&live.unit);
-    // By itself, so that it's also finished if the browser goes away.
-    let saving = tokio::spawn(async move {
-        let (machine, _) = find(&app, &address)?;
-        let Path((name, _)) = &address;
-        match machine.save(&path, &text, Some(&based_on)).await {
-            Ok(()) => {
-                tracing::info!(machine = %name, file = %path, "saved");
-                Ok(StatusCode::NO_CONTENT)
+    let Path((machine, _)) = address;
+    change(
+        &app.clone(),
+        machine.clone(),
+        "save",
+        path.to_string(),
+        async move {
+            let machine = app.machines.find(&machine)?;
+            Ok(machine.save(&path, &text, Some(&based_on)).await?)
+        },
+    )
+    .await
+}
+
+/// Writes a new quadlet, under the same rules as [`save`]. Starts nothing.
+pub(crate) async fn create(
+    State(app): State<Arc<App>>,
+    Path(machine): Path<String>,
+    Json(Create { file, folder, text }): Json<Create>,
+) -> Result<StatusCode, ApiError> {
+    let snapshot = app.machines.find(&machine)?.snapshot();
+    let mut unit = new_unit(&snapshot, &file, &folder)?;
+    unit.file = readable(&text).map_err(unreadable)?;
+    // Two files can make the same service, `web.container` and `web.kube` for
+    // instance. Podman then uses only one of them.
+    let service = unit.service();
+    if let Some(other) = snapshot.units.values().find(|o| o.service == service) {
+        let message = format!("{} already makes {service}", other.unit.name);
+        return Err(ApiError::new(ErrorCode::Exists, message));
+    }
+    let path = FilePath::of(&unit);
+    change(
+        &app.clone(),
+        machine.clone(),
+        "create",
+        path.to_string(),
+        async move {
+            let machine = app.machines.find(&machine)?;
+            match machine.save(&path, &text, None).await {
+                // It wasn't in the snapshot: too new, or not text.
+                Err(ChangeError::Write(WriteError::Conflict { .. })) => {
+                    Err(already_there(&path.to_string()))
+                }
+                done => Ok(done?),
             }
-            Err(why) => {
-                tracing::warn!(machine = %name, file = %path, %why, "couldn't save");
-                Err(why.into())
-            }
+        },
+    )
+    .await
+}
+
+/// Puts the file into another folder. What it runs isn't touched.
+pub(crate) async fn relocate(
+    State(app): State<Arc<App>>,
+    address: Address,
+    Json(Move { folder, hash }): Json<Move>,
+) -> Result<StatusCode, ApiError> {
+    let (machine, live) = find(&app, &address)?;
+    let to = moved(&machine.snapshot(), &live.unit, &folder)?;
+    let based_on = revision(&hash)?;
+    let path = FilePath::of(&live.unit);
+    let Path((machine, _)) = address;
+    change(
+        &app.clone(),
+        machine.clone(),
+        "move",
+        format!("{path} to {to}"),
+        async move {
+            let machine = app.machines.find(&machine)?;
+            Ok(machine.move_to(&path, &to, &based_on).await?)
+        },
+    )
+    .await
+}
+
+/// Stops the service and removes the file, unless another quadlet needs it.
+pub(crate) async fn remove(
+    State(app): State<Arc<App>>,
+    address: Address,
+    Json(Remove { hash }): Json<Remove>,
+) -> Result<StatusCode, ApiError> {
+    let (machine, live) = find(&app, &address)?;
+    let users = users(&machine.snapshot(), &live.unit);
+    if !users.is_empty() {
+        let message = format!("{} is used by {}", live.unit.name, users.join(", "));
+        return Err(ApiError::new(ErrorCode::InUse, message));
+    }
+    let based_on = revision(&hash)?;
+    let path = FilePath::of(&live.unit);
+    let Path((machine, _)) = address;
+    change(
+        &app.clone(),
+        machine.clone(),
+        "remove",
+        path.to_string(),
+        async move {
+            let machine = app.machines.find(&machine)?;
+            Ok(machine.remove(&live, &based_on).await?)
+        },
+    )
+    .await
+}
+
+/// Does the work in a task of its own, so that it's also finished if the browser
+/// goes away. If it takes too long the answer is 202, and the event stream shows
+/// how it goes on.
+async fn change(
+    app: &App,
+    machine: String,
+    what: &'static str,
+    file: String,
+    work: impl Future<Output = Result<(), ApiError>> + Send + 'static,
+) -> Result<StatusCode, ApiError> {
+    let working = tokio::spawn(async move {
+        let done = work.await;
+        match &done {
+            Ok(()) => tracing::info!(%machine, %file, "{what}: done"),
+            Err(why) => tracing::warn!(%machine, %file, why = why.message(), "{what}: didn't work"),
         }
+        done
     });
-    saving
-        .await
-        .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?
+    tokio::select! {
+        done = working => {
+            done.map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))??;
+            Ok(StatusCode::NO_CONTENT)
+        }
+        () = tokio::time::sleep(PATIENCE) => Ok(StatusCode::ACCEPTED),
+        () = app.shutdown.cancelled() => Ok(StatusCode::ACCEPTED),
+    }
 }
 
 /// Or else what keeps podman from reading it.
@@ -133,6 +322,12 @@ fn readable(text: &str) -> Result<QuadletFile, Vec<Problem>> {
     } else {
         Err(problems)
     }
+}
+
+fn unreadable(problems: Vec<Problem>) -> ApiError {
+    let first = problems.first();
+    let message = first.map(|p| format!("line {}: {}", p.line, p.message));
+    ApiError::new(ErrorCode::Unreadable, message.unwrap_or_default())
 }
 
 /// Answers when it's over: 204 if the unit is then as asked. If it takes too
@@ -216,6 +411,85 @@ fn batches(lines: impl Stream<Item = Result<journal::LogLine>>) -> impl Stream<I
 #[cfg(test)]
 mod tests {
     use super::*;
+    use host::model::{Folder, LinkState};
+
+    fn snapshot(files: &[(&str, &str, &str)]) -> Snapshot {
+        let live = files.iter().map(|(folder, name, text)| {
+            let unit = Unit {
+                name: FileName::parse(name).unwrap(),
+                folder: FolderPath::parse(folder).unwrap(),
+                file: QuadletFile::parse(text),
+            };
+            let live = LiveUnit {
+                service: unit.service(),
+                unit: Arc::new(unit),
+                state: None,
+            };
+            (live.unit.name.clone(), Arc::new(live))
+        });
+        let folders = files.iter().map(|(f, ..)| FolderPath::parse(f).unwrap());
+        Snapshot {
+            rev: 1,
+            link: LinkState::Online,
+            facts: None,
+            units: live.collect(),
+            folder: Arc::new(Folder {
+                folders: folders.filter(|f| !f.is_root()).collect(),
+                ..Folder::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn who_needs_a_quadlet() {
+        let s = snapshot(&[
+            ("", "data.volume", "[Volume]\n"),
+            ("a", "one.container", "[Container]\nVolume=data.volume:/x\n"),
+            (
+                "b",
+                "two.container",
+                "[Container]\nVolume=systemd-data:/x\n",
+            ),
+            (
+                "b",
+                "three.container",
+                "[Container]\nVolume=/data.volume:/x\n",
+            ),
+        ]);
+        let of = |name: &str| users(&s, &s.units[&FileName::parse(name).unwrap()].unit);
+        assert_eq!(of("data.volume"), ["one.container", "two.container"]);
+        assert!(of("one.container").is_empty());
+    }
+
+    #[test]
+    fn where_a_quadlet_can_go() {
+        let s = snapshot(&[("my media", "web.container", "[Container]\n")]);
+        let new = |file: &str, folder: &str| match new_unit(&s, file, folder) {
+            Ok(unit) => FilePath::of(&unit).to_string(),
+            Err(e) => e.message().to_string(),
+        };
+        assert_eq!(new("db.container", "a/b"), "a/b/db.container");
+        assert_eq!(new("db.container", ""), "db.container");
+        // Not a name sooth would choose, but it's there.
+        assert_eq!(new("db.container", "my media"), "my media/db.container");
+        let there = "my media/web.container exists already";
+        assert_eq!(new("web.container", ""), there);
+        for (file, folder) in [
+            ("db", ""),
+            ("a b.container", ""),
+            ("../db.container", ""),
+            ("db.container", "../x"),
+            ("db.container", "web.container.d"),
+            ("db.container", "your media"),
+        ] {
+            assert!(new_unit(&s, file, folder).is_err(), "{file} {folder}");
+        }
+
+        let web = &s.units[&FileName::parse("web.container").unwrap()].unit;
+        let to = |folder: &str| moved(&s, web, folder).map(|p| p.to_string());
+        assert_eq!(to("").unwrap(), "web.container");
+        assert_eq!(to("my media").unwrap_err().message(), there);
+    }
 
     #[test]
     fn what_podman_cant_read_is_refused() {

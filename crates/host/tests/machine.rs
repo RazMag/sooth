@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use host::files::{FilePath, Files, Revision, WriteError};
 use host::model::LinkState;
 use host::systemd::{Action, Active, Change, Systemd};
-use host::{Cmd, Error, Follower, Machine, SaveError, SshHost, SshProblem, Transport};
+use host::{ChangeError, Cmd, Error, Follower, Machine, SshHost, SshProblem, Transport};
 use quadlet::ServiceName;
 
 fn machine() -> Transport {
@@ -235,6 +235,33 @@ async fn reading_and_writing() {
         t.sh("cat ../real; test -L l.volume && echo link").await,
         "newlink"
     );
+
+    // Moving never replaces a file, nor does it move one that has changed.
+    let text = "[Volume]\n";
+    let rev = Revision::of(text);
+    for file in ["m.volume", "there/m.volume"] {
+        files.write(&path(file), text, None).await.unwrap();
+    }
+    let (from, to) = (path("m.volume"), path("new/er/m.volume"));
+    let refused = files.rename(&from, &path("there/m.volume"), &rev).await;
+    assert!(matches!(refused, Err(WriteError::Other(_))), "{refused:?}");
+    let refused = files.rename(&from, &to, &old).await;
+    assert!(matches!(
+        refused,
+        Err(WriteError::Conflict { current: Some(_) })
+    ));
+    files.rename(&from, &to, &rev).await.unwrap();
+    assert_eq!(files.read(&from).await.unwrap(), None);
+    assert_eq!(files.read(&to).await.unwrap().as_deref(), Some(text));
+
+    // Of a link, only the link is moved or removed.
+    let (from, to) = (path("l.volume"), path("new/l.volume"));
+    let rev = Revision::of("new");
+    files.rename(&from, &to, &rev).await.unwrap();
+    assert_eq!(files.read(&to).await.unwrap().as_deref(), Some("new"));
+    files.remove(&to, &rev).await.unwrap();
+    assert_eq!(files.read(&to).await.unwrap(), None);
+    assert_eq!(t.sh("test -L l.volume || cat ../real").await, "new");
     assert_eq!(t.sh("find .. -name '.sooth-*'").await, "");
     t.remove().await;
 }
@@ -253,7 +280,6 @@ async fn checking_a_change() {
         t.files.write(&path(file), text, None).await.unwrap();
     }
     let service = |n: &str| ServiceName::parse(n).unwrap();
-    let before = t.files.stamp().await.unwrap();
     let check = async |file: &str, text: Option<&str>| {
         let change = (path(file), text.map(str::to_string));
         t.files.check(&[change]).await.unwrap()
@@ -277,6 +303,28 @@ async fn checking_a_change() {
 
     let removed = check("a.container", None).await;
     assert_eq!(removed.lost, [service("a.service")]);
+
+    // Moving matters only to a file with paths that are relative to its folder.
+    let moved = async |text: &str| {
+        let changes = [
+            (path("a.container"), None),
+            (path("new/a.container"), Some(text.to_string())),
+        ];
+        t.files.check(&changes).await.unwrap()
+    };
+    let plain = moved(good).await;
+    assert!(
+        plain.lost.is_empty() && plain.changed.is_empty(),
+        "{plain:?}"
+    );
+    let relative = format!("{good}EnvironmentFile=./a.env\n");
+    let change = path("a.container");
+    let old = Revision::of(good);
+    t.files.write(&change, &relative, Some(&old)).await.unwrap();
+    assert_eq!(moved(&relative).await.changed, [service("a.service")]);
+    let old = Revision::of(&relative);
+    t.files.write(&change, good, Some(&old)).await.unwrap();
+    let before = t.files.stamp().await.unwrap();
 
     // A drop-in counts too.
     let drop_in = check(
@@ -461,9 +509,38 @@ async fn following_a_machine() {
     let refused = machine.save(&new, "x", Some(&old)).await.unwrap_err();
     let current = Some(text.to_string());
     assert!(
-        matches!(&refused, SaveError::Write(WriteError::Conflict { current: c }) if *c == current),
+        matches!(&refused, ChangeError::Write(WriteError::Conflict { current: c }) if *c == current),
         "{refused:?}"
     );
+
+    let there = path("sub/new.volume");
+    let old = Revision::of(text);
+    machine.move_to(&new, &there, &old).await.unwrap();
+    let units = machine.snapshot().units.clone();
+    assert!(units.values().any(|u| FilePath::of(&u.unit) == there));
+
+    // Removing stops the service first, unless the file has changed.
+    systemd.act(&unit.service, Action::Start).await.unwrap();
+    until(&mut follower, "started again", is(true, Active::Active)).await;
+    let live = machine.snapshot().units[&name].clone();
+    let refused = machine.remove(&live, &old).await.unwrap_err();
+    assert!(matches!(
+        refused,
+        ChangeError::Write(WriteError::Conflict { .. })
+    ));
+    let state = async || systemd.state(&unit.service).await.unwrap().active;
+    assert_eq!(state().await, Active::Active);
+    let old = Revision::of("[Container]\nImage=one\n");
+    machine.remove(&live, &old).await.unwrap();
+    assert_eq!(state().await, Active::Inactive);
+    assert!(!machine.snapshot().units.contains_key(&name));
+    assert_eq!(t.files.read(&file).await.unwrap(), None);
+    // So that there are two again.
+    machine
+        .save(&path("b.volume"), "[Volume]\n", None)
+        .await
+        .unwrap();
+    follower = machine.follow();
 
     let began = Instant::now();
     t.sh("mkdir ../linked; ln -s ../linked linked; echo > linked/l.pod")

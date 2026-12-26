@@ -1,7 +1,8 @@
 // Requests to the server. No Svelte here.
 
 import type {
-  Action, ActionRequest, ApiError, Check, CheckRequest, ErrorCode, Save, UnitDetails,
+  Action, ActionRequest, ApiError, Check, CheckRequest, Create, ErrorCode, Move, Place, Remove, Save,
+  UnitDetails,
 } from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
@@ -52,9 +53,9 @@ export async function unitDetails(machine: string, file: string): Promise<UnitDe
   return (await call("GET", unitPath(machine, file))).json();
 }
 
-/** What a text would do in place of the file. Writes nothing. */
-export async function checkUnit(machine: string, file: string, text: string): Promise<Check> {
-  const body = { text } satisfies CheckRequest;
+/** What a text would do. Writes nothing. */
+export async function checkUnit(machine: string, file: string, text: string, place: Place): Promise<Check> {
+  const body = { text, place } satisfies CheckRequest;
   return (await call("POST", `${unitPath(machine, file)}/check`, body)).json();
 }
 
@@ -62,6 +63,17 @@ export async function checkUnit(machine: string, file: string, text: string): Pr
  *  has another one by now. */
 export const saveUnit = (machine: string, file: string, text: string, hash: string) =>
   call("PUT", unitPath(machine, file), { text, hash } satisfies Save);
+
+/** Fails with `exists` if the name is taken. */
+export const createUnit = (machine: string, unit: Create) =>
+  call("POST", `/api/machines/${encodeURIComponent(machine)}/units`, unit);
+
+export const moveUnit = (machine: string, file: string, folder: string, hash: string) =>
+  call("POST", `${unitPath(machine, file)}/move`, { folder, hash } satisfies Move);
+
+/** Stops it first. Fails with `inUse` if other quadlets need it. */
+export const removeUnit = (machine: string, file: string, hash: string) =>
+  call("DELETE", unitPath(machine, file), { hash } satisfies Remove);
 
 /** Comes back when it's over, or after a while if that takes long. Fails if the
  *  unit isn't well afterwards. */

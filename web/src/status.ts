@@ -79,7 +79,7 @@ export function linkStatus(link: Link): Status {
 }
 
 /** What runs something, as opposed to what it runs with. */
-const APPS: Kind[] = ["container", "kube"];
+export const APPS: Kind[] = ["container", "kube"];
 export const apps = (machine: Machine): Unit[] =>
   machine.units.filter((unit) => APPS.includes(unit.kind));
 

@@ -16,6 +16,7 @@
   import Tabs from "../../ui/Tabs.svelte";
   import MachineNotice from "../MachineNotice.svelte";
   import ActionNotice from "./ActionNotice.svelte";
+  import FileActions from "./FileActions.svelte";
   import LogsTab from "./LogsTab.svelte";
   import QuadletTab from "./QuadletTab.svelte";
   import UnitActions from "./UnitActions.svelte";
@@ -81,10 +82,14 @@
     <!-- Otherwise the list beside it says so. -->
     <div class={["mt-3 empty:hidden", !full && "wide:hidden"]}><MachineNotice {machine} /></div>
   {/if}
-  {#if unit}
+  {#if machine && unit}
     <!-- Read out when it changes. -->
     <div class="mt-1" role="status"><Status {...statusOf(unit.state)} {old} /></div>
-    <div class="mt-3"><UnitActions {address} state={unit.state} {away} /></div>
+    <div class="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+      <UnitActions {address} state={unit.state} {away} />
+      <!-- Anew for each, so that no dialog is left from another one. -->
+      {#key unitHref(address)}<FileActions {address} {machine} {unit} {away} />{/key}
+    </div>
     <div class="mt-3 empty:hidden"><ActionNotice {address} logs={tab === "logs" ? undefined : { full }} /></div>
     <div class="mt-4"><Facts {facts} /></div>
     <div class="mt-4">
