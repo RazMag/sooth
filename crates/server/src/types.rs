@@ -11,7 +11,7 @@ use host::model::{self, LinkState, LiveUnit, Snapshot};
 use host::systemd::{self, Active};
 use host::{Error, SshProblem};
 use quadlet::ports::Mapping;
-use quadlet::{FileName, QuadletFile, UnitKind};
+use quadlet::{FileName, QuadletFile, UnitKind, env};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use ts_rs::TS;
@@ -225,6 +225,8 @@ pub(crate) struct Facts {
 #[cfg_attr(test, derive(TS))]
 pub(crate) struct Folder {
     pub folders: Vec<String>,
+    /// Those with nothing in them at all.
+    pub empty: Vec<String>,
     #[serde(rename = "dropIns")]
     pub drop_ins: Vec<String>,
     /// Files that aren't text, so nobody can read them.
@@ -251,6 +253,9 @@ pub(crate) struct Unit {
     pub pod: Option<String>,
     /// Where it can be reached.
     pub ports: Vec<Port>,
+    /// The drop-ins that apply to it, in the order podman adds them.
+    #[serde(rename = "dropIns")]
+    pub drop_ins: Vec<String>,
     /// Null if systemd can't say, as for a template.
     pub state: Option<UnitState>,
 }
@@ -313,6 +318,76 @@ pub(crate) struct UnitDetails {
     /// Files of the quadlets that refer to it.
     #[serde(rename = "usedBy")]
     pub used_by: Vec<String>,
+    /// Those that apply to it, in the order podman adds them.
+    #[serde(rename = "dropIns")]
+    pub drop_ins: Vec<DropIn>,
+    /// Files beside it that are only about it: its own drop-ins, and env files
+    /// nothing else uses. They move with it.
+    pub own: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct DropIn {
+    pub path: String,
+    #[serde(flatten)]
+    pub file: FileText,
+    /// Whether it's in a folder that is also about other quadlets.
+    pub shared: bool,
+}
+
+/// The env files of a container.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct EnvFiles {
+    pub files: Vec<EnvFile>,
+    /// The hash of the quadlet, which names them.
+    pub quadlet: String,
+    /// Where a new one would be. Null if the quadlet can't get or lose a line
+    /// before it's fixed.
+    pub new: Option<String>,
+    /// Whether there is a file at that place already.
+    pub there: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct EnvFile {
+    /// What `EnvironmentFile=` says.
+    pub written: String,
+    /// Null if it's outside the quadlet folder, or only systemd knows.
+    pub path: Option<String>,
+    /// The full path on the machine, as far as that is known.
+    pub place: String,
+    /// Null if it's missing, outside, not text or not readable.
+    pub file: Option<FileText>,
+    pub missing: bool,
+    /// Other containers that use it.
+    #[serde(rename = "usedBy")]
+    pub used_by: Vec<String>,
+    /// Whether the quadlet itself names it, and not a drop-in.
+    #[serde(rename = "inQuadlet")]
+    pub in_quadlet: bool,
+}
+
+/// A first env file for a container.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct AddEnv {
+    pub text: String,
+    /// Of the quadlet, which gets a line for it.
+    pub hash: String,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct RemoveEnv {
+    /// What `EnvironmentFile=` says.
+    pub written: String,
+    /// Of the env file. Null if there is none to remove.
+    pub hash: Option<String>,
+    /// Of the quadlet, which loses the line for it.
+    pub quadlet: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -411,6 +486,49 @@ pub(crate) struct Move {
 #[cfg_attr(test, derive(TS))]
 pub(crate) struct Remove {
     pub hash: String,
+    /// Whether to remove what is only about it too: [`UnitDetails::own`].
+    pub own: bool,
+}
+
+/// A drop-in or an env file to try out. Its path is inside the quadlet folder.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct CheckFile {
+    pub path: String,
+    pub text: String,
+    /// Whether there should be none yet.
+    pub new: bool,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SaveFile {
+    pub path: String,
+    pub text: String,
+    /// The [`hash`](FileText::hash) of the text it's based on, or null for a
+    /// new file.
+    pub hash: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct RemoveFile {
+    pub path: String,
+    pub hash: String,
+}
+
+/// Another name or place for a folder, or for trying that out.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct RenameFolder {
+    pub folder: String,
+    pub to: String,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct RemoveFolder {
+    pub folder: String,
 }
 
 /// More about [`ErrorCode::Conflict`].
@@ -535,6 +653,7 @@ impl From<&model::Folder> for Folder {
     fn from(folder: &model::Folder) -> Self {
         Self {
             folders: strings(&folder.folders),
+            empty: strings(&folder.empty),
             drop_ins: strings(folder.drop_ins.keys()),
             not_text: strings(&folder.not_text),
             ignored: strings(&folder.ignored),
@@ -544,7 +663,7 @@ impl From<&model::Folder> for Folder {
 
 impl From<&LiveUnit> for Unit {
     fn from(live: &LiveUnit) -> Self {
-        let unit = &live.unit;
+        let unit = &live.whole;
         Self {
             file: unit.name.to_string(),
             folder: unit.folder.to_string(),
@@ -556,6 +675,7 @@ impl From<&LiveUnit> for Unit {
                 .filter(|pod| unit.kind() == UnitKind::Container && pod.ends_with(".pod"))
                 .map(str::to_string),
             ports: live.ports.iter().map(Port::from).collect(),
+            drop_ins: strings(&live.drop_ins),
             state: live.state.as_ref().map(|state| UnitState {
                 loaded: state.loaded,
                 active: state.active.into(),
@@ -598,8 +718,23 @@ impl From<&QuadletFile> for FileText {
     }
 }
 
+impl FileText {
+    /// Of an env file, which has other rules.
+    pub(crate) fn env(text: String) -> Self {
+        Self {
+            hash: Revision::of(&text).as_str().to_string(),
+            problems: said(env::problems(&text)),
+            text,
+        }
+    }
+}
+
 pub(crate) fn problems(file: &QuadletFile) -> Vec<Problem> {
-    let problems = file.problems().into_iter().map(|p| Problem {
+    said(file.problems())
+}
+
+pub(crate) fn said(problems: Vec<quadlet::Problem>) -> Vec<Problem> {
+    let problems = problems.into_iter().map(|p| Problem {
         line: p.line,
         message: p.kind.to_string(),
     });
@@ -747,6 +882,11 @@ mod tests {
             UnitState,
             ActiveState,
             UnitDetails,
+            DropIn,
+            EnvFiles,
+            EnvFile,
+            AddEnv,
+            RemoveEnv,
             FileText,
             Problem,
             CheckRequest,
@@ -757,6 +897,11 @@ mod tests {
             Create,
             Move,
             Remove,
+            CheckFile,
+            SaveFile,
+            RemoveFile,
+            RenameFolder,
+            RemoveFolder,
             Conflict,
             LogEvent,
             LogLine

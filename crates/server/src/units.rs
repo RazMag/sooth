@@ -21,6 +21,7 @@ use tokio::sync::mpsc;
 use crate::App;
 use crate::api::Json;
 use crate::auth::Session;
+use crate::beside::{drop_ins, own, own_at};
 use crate::error::ApiError;
 use crate::events::respond;
 use crate::types::{
@@ -40,10 +41,13 @@ const PATIENCE: Duration = Duration::from_secs(45);
 /// flood both the machine and the connection to its systemd.
 const AT_ONCE: usize = 8;
 
-type Address = Path<(String, String)>;
+pub(crate) type Address = Path<(String, String)>;
 
 /// The unit as it was last seen, also when its machine is offline.
-fn find<'a>(app: &'a App, address: &Address) -> Result<(&'a Machine, Arc<LiveUnit>), ApiError> {
+pub(crate) fn find<'a>(
+    app: &'a App,
+    address: &Address,
+) -> Result<(&'a Machine, Arc<LiveUnit>), ApiError> {
     let Path((machine, file)) = address;
     let found = app.machines.find(machine)?;
     let snapshot = found.snapshot();
@@ -63,15 +67,20 @@ pub(crate) async fn unit(
 ) -> Result<impl IntoResponse, ApiError> {
     let (machine, live) = find(&app, &address)?;
     let snapshot = machine.snapshot();
-    let used = references(&live.unit);
-    let others = snapshot.units.values().map(|other| &other.unit);
+    let used = references(&live.whole);
+    let others = snapshot.units.values().map(|other| &other.whole);
     let details = UnitDetails {
         file: FileText::from(&live.unit.file),
         uses: others
             .filter(|other| used.iter().any(|r| r.is_to(other)))
             .map(|other| other.name.to_string())
             .collect(),
-        used_by: users(&snapshot, &live.unit),
+        used_by: users(&snapshot, &live.whole),
+        drop_ins: drop_ins(&snapshot, &live),
+        own: own(&snapshot, &live)
+            .iter()
+            .map(FilePath::to_string)
+            .collect(),
     };
     // It can hold passwords, so no browser should keep it.
     let headers = [(header::CACHE_CONTROL, "no-store")];
@@ -80,7 +89,7 @@ pub(crate) async fn unit(
 
 /// The files of the quadlets that need this one.
 fn users(snapshot: &Snapshot, unit: &Unit) -> Vec<String> {
-    let units = snapshot.units.values().map(|other| &*other.unit);
+    let units = snapshot.units.values().map(|other| &*other.whole);
     units
         .filter(|other| other.name != unit.name)
         .filter(|other| references(other).iter().any(|r| r.is_to(unit)))
@@ -123,15 +132,15 @@ fn folder_for(snapshot: &Snapshot, folder: &str) -> Result<FolderPath, ApiError>
     }
 }
 
-fn invalid(name: InvalidName) -> ApiError {
+pub(crate) fn invalid(name: InvalidName) -> ApiError {
     ApiError::new(ErrorCode::BadRequest, name.to_string())
 }
 
-fn already_there(path: &str) -> ApiError {
+pub(crate) fn already_there(path: &str) -> ApiError {
     ApiError::new(ErrorCode::Exists, format!("{path} exists already"))
 }
 
-fn revision(hash: &str) -> Result<Revision, ApiError> {
+pub(crate) fn revision(hash: &str) -> Result<Revision, ApiError> {
     let invalid = || ApiError::new(ErrorCode::BadRequest, "that isn't a hash");
     Revision::parse(hash).ok_or_else(invalid)
 }
@@ -145,11 +154,14 @@ pub(crate) async fn check(
     let Path((machine, name)) = &address;
     let snapshot = app.machines.find(machine)?.snapshot();
     let existing = || find(&app, &address).map(|(_, live)| FilePath::of(&live.unit));
+    let mut along = Vec::new();
     let (old, new) = match &place {
         Place::Here => (None, existing()?),
         Place::MovedTo(folder) => {
             let (_, live) = find(&app, &address)?;
-            (Some(existing()?), moved(&snapshot, &live.unit, folder)?)
+            let to = moved(&snapshot, &live.unit, folder)?;
+            along = own_at(&snapshot, &live, &to);
+            (Some(existing()?), to)
         }
         Place::NewIn(folder) => (None, FilePath::of(&new_unit(&snapshot, name, folder)?)),
     };
@@ -168,9 +180,19 @@ pub(crate) async fn check(
         .map(|path| (path, None))
         .into_iter()
         .chain([(new, Some(text))])
+        .chain(along.iter().flat_map(|(from, to)| {
+            let text = snapshot.folder.drop_ins.get(from).cloned();
+            text.map(|text| [(from.clone(), None), (to.clone(), Some(text))])
+                .into_iter()
+                .flatten()
+        }))
+        .collect();
+    let along: Vec<_> = along
+        .iter()
+        .map(|(from, to)| (from.to_string(), to.to_string()))
         .collect();
     let machine = app.machines.find(machine)?;
-    let check = machine.files()?.check(&changes).await?;
+    let check = machine.files()?.check_moved(&changes, &along).await?;
     Ok(axum::Json(Check::new(&file, check)))
 }
 
@@ -236,14 +258,17 @@ pub(crate) async fn create(
     .await
 }
 
-/// Puts the file into another folder. What it runs isn't touched.
+/// Puts the file into another folder, with those that are only about it. What it
+/// runs isn't touched.
 pub(crate) async fn relocate(
     State(app): State<Arc<App>>,
     address: Address,
     Json(Move { folder, hash }): Json<Move>,
 ) -> Result<StatusCode, ApiError> {
     let (machine, live) = find(&app, &address)?;
-    let to = moved(&machine.snapshot(), &live.unit, &folder)?;
+    let snapshot = machine.snapshot();
+    let to = moved(&snapshot, &live.unit, &folder)?;
+    let along = own_at(&snapshot, &live, &to);
     let based_on = revision(&hash)?;
     let path = FilePath::of(&live.unit);
     let Path((machine, _)) = address;
@@ -254,7 +279,7 @@ pub(crate) async fn relocate(
         format!("{path} to {to}"),
         async move {
             let machine = app.machines.find(&machine)?;
-            Ok(machine.move_to(&path, &to, &based_on).await?)
+            Ok(machine.move_to(&path, &to, &based_on, &along).await?)
         },
     )
     .await
@@ -264,16 +289,21 @@ pub(crate) async fn relocate(
 pub(crate) async fn remove(
     State(app): State<Arc<App>>,
     address: Address,
-    Json(Remove { hash }): Json<Remove>,
+    Json(Remove { hash, own: with }): Json<Remove>,
 ) -> Result<StatusCode, ApiError> {
     let (machine, live) = find(&app, &address)?;
-    let users = users(&machine.snapshot(), &live.unit);
+    let snapshot = machine.snapshot();
+    let users = users(&snapshot, &live.whole);
     if !users.is_empty() {
         let message = format!("{} is used by {}", live.unit.name, users.join(", "));
         return Err(ApiError::new(ErrorCode::InUse, message));
     }
     let based_on = revision(&hash)?;
     let path = FilePath::of(&live.unit);
+    let along = match with {
+        true => own(&snapshot, &live),
+        false => Vec::new(),
+    };
     let Path((machine, _)) = address;
     change(
         &app.clone(),
@@ -282,7 +312,7 @@ pub(crate) async fn remove(
         path.to_string(),
         async move {
             let machine = app.machines.find(&machine)?;
-            Ok(machine.remove(&live, &based_on).await?)
+            Ok(machine.remove(&live, &based_on, &along).await?)
         },
     )
     .await
@@ -291,7 +321,7 @@ pub(crate) async fn remove(
 /// Does the work in a task of its own, so that it's also finished if the browser
 /// goes away. If it takes too long the answer is 202, and the event stream shows
 /// how it goes on.
-async fn change(
+pub(crate) async fn change(
     app: &App,
     machine: String,
     what: &'static str,
@@ -317,12 +347,8 @@ async fn change(
 }
 
 /// Or else what keeps podman from reading it.
-fn readable(text: &str) -> Result<QuadletFile, Vec<Problem>> {
-    if let Some(at) = text.find('\0') {
-        let line = text[..at].matches('\n').count() + 1;
-        let message = "a file can't have a zero byte".to_string();
-        return Err(vec![Problem { line, message }]);
-    }
+pub(crate) fn readable(text: &str) -> Result<QuadletFile, Vec<Problem>> {
+    no_zero_byte(text)?;
     let file = QuadletFile::parse(text);
     let problems = problems(&file);
     if problems.is_empty() {
@@ -332,7 +358,17 @@ fn readable(text: &str) -> Result<QuadletFile, Vec<Problem>> {
     }
 }
 
-fn unreadable(problems: Vec<Problem>) -> ApiError {
+/// It would be left out on the way to the machine.
+pub(crate) fn no_zero_byte(text: &str) -> Result<(), Vec<Problem>> {
+    let Some(at) = text.find('\0') else {
+        return Ok(());
+    };
+    let line = text[..at].matches('\n').count() + 1;
+    let message = "a file can't have a zero byte".to_string();
+    Err(vec![Problem { line, message }])
+}
+
+pub(crate) fn unreadable(problems: Vec<Problem>) -> ApiError {
     let first = problems.first();
     let message = first.map(|p| format!("line {}: {}", p.line, p.message));
     ApiError::new(ErrorCode::Unreadable, message.unwrap_or_default())
@@ -464,35 +500,7 @@ fn batches(lines: impl Stream<Item = Result<journal::LogLine>>) -> impl Stream<I
 #[cfg(test)]
 mod tests {
     use super::*;
-    use host::model::{Folder, LinkState};
-
-    fn snapshot(files: &[(&str, &str, &str)]) -> Snapshot {
-        let live = files.iter().map(|(folder, name, text)| {
-            let unit = Unit {
-                name: FileName::parse(name).unwrap(),
-                folder: FolderPath::parse(folder).unwrap(),
-                file: QuadletFile::parse(text),
-            };
-            let live = LiveUnit {
-                service: unit.service(),
-                unit: Arc::new(unit),
-                state: None,
-                ports: Vec::new(),
-            };
-            (live.unit.name.clone(), Arc::new(live))
-        });
-        let folders = files.iter().map(|(f, ..)| FolderPath::parse(f).unwrap());
-        Snapshot {
-            rev: 1,
-            link: LinkState::Online,
-            facts: None,
-            units: live.collect(),
-            folder: Arc::new(Folder {
-                folders: folders.filter(|f| !f.is_root()).collect(),
-                ..Folder::default()
-            }),
-        }
-    }
+    use crate::testing::snapshot;
 
     #[test]
     fn who_needs_a_quadlet() {
@@ -510,7 +518,7 @@ mod tests {
                 "[Container]\nVolume=/data.volume:/x\n",
             ),
         ]);
-        let of = |name: &str| users(&s, &s.units[&FileName::parse(name).unwrap()].unit);
+        let of = |name: &str| users(&s, &s.units[&FileName::parse(name).unwrap()].whole);
         assert_eq!(of("data.volume"), ["one.container", "two.container"]);
         assert!(of("one.container").is_empty());
     }

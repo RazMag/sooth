@@ -9,13 +9,15 @@ use axum::extract::{ConnectInfo, FromRequest, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post, put};
 use tokio_util::sync::CancellationToken;
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{Attempts, Sessions, is_password};
+use crate::beside;
 use crate::error::ApiError;
 use crate::events::events;
+use crate::folders;
 use crate::machines::{retry, usage};
 use crate::types::{ErrorCode, Login};
 use crate::units::{act, act_on_all, check, create, logs, relocate, remove, save, unit};
@@ -79,6 +81,26 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/machines/{machine}/units/{file}/move", post(relocate))
         .route("/api/machines/{machine}/units/{file}/actions", post(act))
         .route("/api/machines/{machine}/units/{file}/logs", get(logs))
+        .route(
+            "/api/machines/{machine}/units/{file}/env",
+            get(beside::env)
+                .post(beside::add_env)
+                .delete(beside::remove_env),
+        )
+        .route(
+            "/api/machines/{machine}/files",
+            put(beside::save).delete(beside::remove),
+        )
+        .route("/api/machines/{machine}/files/check", post(beside::check))
+        .route("/api/machines/{machine}/folders", delete(folders::remove))
+        .route(
+            "/api/machines/{machine}/folders/check",
+            post(folders::check),
+        )
+        .route(
+            "/api/machines/{machine}/folders/move",
+            post(folders::rename),
+        )
         .route_layer(middleware::from_fn_with_state(app.clone(), only_users));
     Router::new()
         .route("/api/session", post(login))
