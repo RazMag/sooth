@@ -3,14 +3,15 @@
 //! `web/src/api/types.ts` is generated from this file, by the test below.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use host::files::Revision;
 use host::journal;
 use host::model::{self, LinkState, LiveUnit, Snapshot};
 use host::systemd::{self, Active};
 use host::{Error, SshProblem};
-use quadlet::{QuadletFile, UnitKind};
+use quadlet::ports::Mapping;
+use quadlet::{FileName, QuadletFile, UnitKind};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use ts_rs::TS;
@@ -79,6 +80,53 @@ pub(crate) enum Action {
     Start,
     Stop,
     Restart,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct ActionsRequest {
+    pub action: Action,
+    pub units: Vec<UnitName>,
+}
+
+/// Which unit.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct UnitName {
+    pub machine: String,
+    pub file: String,
+}
+
+/// One message of `POST /api/actions`: how it went for one of the units.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct ActionResult {
+    pub unit: UnitName,
+    /// Null if it worked.
+    pub problem: Option<ErrorBody>,
+}
+
+/// What the units that were asked about take up now. Those that aren't up are
+/// left out.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Usage {
+    /// When it was read, in milliseconds. Only good for comparing with another.
+    pub at: u64,
+    pub units: Vec<UnitUsage>,
+}
+
+/// Null is what systemd doesn't count.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct UnitUsage {
+    pub file: String,
+    /// Processor time since it started, in microseconds.
+    pub cpu: Option<u64>,
+    /// In bytes.
+    pub memory: Option<u64>,
+    /// Up since when, in milliseconds since 1970.
+    pub since: Option<u64>,
 }
 
 /// One message of `GET /api/events`. The first is a snapshot, also after
@@ -199,8 +247,22 @@ pub(crate) struct Unit {
     pub service: String,
     /// What `Image=` says, which can be another quadlet's file.
     pub image: Option<String>,
+    /// The file of the pod it's in. It may not exist.
+    pub pod: Option<String>,
+    /// Where it can be reached.
+    pub ports: Vec<Port>,
     /// Null if systemd can't say, as for a template.
     pub state: Option<UnitState>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Port {
+    /// On the machine: a number or a range. Null if podman picks one.
+    pub host: Option<String>,
+    /// Inside the container.
+    pub container: String,
+    pub protocol: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -489,11 +551,38 @@ impl From<&LiveUnit> for Unit {
             kind: unit.kind().into(),
             service: live.service.to_string(),
             image: unit.get("Image").map(str::to_string),
+            pod: unit
+                .get("Pod")
+                .filter(|pod| unit.kind() == UnitKind::Container && pod.ends_with(".pod"))
+                .map(str::to_string),
+            ports: live.ports.iter().map(Port::from).collect(),
             state: live.state.as_ref().map(|state| UnitState {
                 loaded: state.loaded,
                 active: state.active.into(),
                 sub: state.sub.clone(),
             }),
+        }
+    }
+}
+
+impl From<&Mapping> for Port {
+    fn from(mapping: &Mapping) -> Self {
+        Self {
+            host: mapping.host.map(|range| range.to_string()),
+            container: mapping.container.range.to_string(),
+            protocol: mapping.container.protocol.as_str().to_string(),
+        }
+    }
+}
+
+impl UnitUsage {
+    pub(crate) fn new(file: &FileName, usage: &systemd::Usage) -> Self {
+        let micros = |time: Duration| u64::try_from(time.as_micros()).unwrap_or(u64::MAX);
+        Self {
+            file: file.to_string(),
+            cpu: usage.cpu.map(micros),
+            memory: usage.memory,
+            since: usage.since.map(|time| time / 1000),
         }
     }
 }
@@ -640,6 +729,11 @@ mod tests {
             Login,
             ActionRequest,
             Action,
+            ActionsRequest,
+            UnitName,
+            ActionResult,
+            Usage,
+            UnitUsage,
             Event,
             Machine,
             Update,
@@ -648,6 +742,7 @@ mod tests {
             Facts,
             Folder,
             Unit,
+            Port,
             Kind,
             UnitState,
             ActiveState,

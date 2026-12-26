@@ -26,7 +26,7 @@
   <Button onclick={() => (open = "delete")} disabled={!!why} title={why}>Delete</Button>
 </div>
 {#if open === "move"}
-  <MoveDialog {address} {machine} {unit} {close} />
+  <MoveDialog what={[{ machine, unit }]} {close} />
 {:else if open === "delete"}
   <DeleteDialog {address} {machine} {unit} {close} />
 {/if}

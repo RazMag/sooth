@@ -1,8 +1,9 @@
 //! Which ports reach the host, what answers on them, and which collide.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::refs::{Reference, references};
+use crate::refs::{Reference, references, users_of};
 use crate::{FileName, Unit, UnitKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -224,6 +225,30 @@ pub fn answering<'a>(mapping: &Mapping, members: &[Member<'a>]) -> Vec<(&'a File
     }
 }
 
+/// Where each unit can be reached. A pod's port is listed for the pod, and also
+/// for the members that claim it. Units without any are left out.
+pub fn by_unit(all: &[Unit]) -> BTreeMap<&FileName, Vec<Mapping>> {
+    let mut out: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for mapping in mappings(all) {
+        let Some(unit) = all.iter().find(|u| u.name == mapping.unit) else {
+            continue;
+        };
+        if unit.kind() == UnitKind::Pod {
+            let members = users_of(unit, all).into_iter().map(|member| Member {
+                unit: &member.name,
+                declared: declared(member),
+                image: Vec::new(),
+            });
+            let members: Vec<_> = members.collect();
+            for (member, _) in answering(&mapping, &members) {
+                out.entry(member).or_default().push(mapping.clone());
+            }
+        }
+        out.entry(&unit.name).or_default().push(mapping);
+    }
+    out
+}
+
 /// The other units that want the same port on the host. The address in
 /// `PublishPort=` is ignored: a false alarm is better than a missed clash.
 pub fn clashes<'a>(mapping: &Mapping, all: &'a [Mapping]) -> Vec<&'a FileName> {
@@ -378,6 +403,34 @@ mod tests {
         assert_eq!(who("53:53/udp"), [("dns", Why::Declared)]);
         assert!(who("53:53").is_empty());
         assert!(who("9000:9000").is_empty());
+    }
+
+    #[test]
+    fn a_pods_ports_are_also_its_members() {
+        let all = [
+            unit(
+                "p.pod",
+                "[Pod]\nPublishPort=8080:80\nPublishPort=8443:443\n",
+            ),
+            unit(
+                "app.container",
+                "[Container]\nPod=p.pod\nExposeHostPort=80\n",
+            ),
+            unit("db.container", "[Container]\nPod=p.pod\n"),
+            unit(
+                "alone.container",
+                "[Container]\nExposeHostPort=80\nPublishPort=9000:80\n",
+            ),
+        ];
+        let found = by_unit(&all);
+        let of = |i: usize| -> Vec<String> {
+            let ports = found.get(&all[i].name).into_iter().flatten();
+            ports.map(|m| m.host.unwrap().to_string()).collect()
+        };
+        assert_eq!(of(0), ["8080", "8443"]);
+        assert_eq!(of(1), ["8080"]);
+        assert!(of(2).is_empty());
+        assert_eq!(of(3), ["9000"]);
     }
 
     #[test]

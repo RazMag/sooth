@@ -125,13 +125,14 @@ async fn only_with_the_password() {
 #[tokio::test]
 async fn guessing_is_slowed_down() {
     let server = Server::start();
-    // More at once than are allowed.
-    let tries = (0..8).map(|_| server.log_in("wrong"));
-    let answers = futures_util::future::join_all(tries).await;
+    // More at once than are allowed. The last has the right password, and isn't let in
+    // either, or guessing on would pay off. It can't ask after the others: checking
+    // them may take longer than it would have to wait.
+    let tries = (0..9).map(|i| server.log_in(if i < 8 { "wrong" } else { "right" }));
+    let mut answers = futures_util::future::join_all(tries).await;
+    let answer = answers.pop().unwrap();
     let refused = |r: &&Response<Body>| r.status() == StatusCode::TOO_MANY_REQUESTS;
     assert_eq!(answers.iter().filter(refused).count(), 3);
-    // Not even the right one, or guessing on would pay off.
-    let answer = server.log_in("right").await;
     assert!(answer.headers().contains_key(header::RETRY_AFTER));
     assert_eq!(error(answer).await, is(429, "tooManyAttempts"));
 }
@@ -219,6 +220,52 @@ async fn changing_a_unit() {
         let nothing = error(ask(&cookie, true, right).await).await;
         assert_eq!(nothing, is(404, "notFound"), "{method} {path}");
     }
+}
+
+#[tokio::test]
+async fn several_at_once() {
+    let server = Server::start();
+    let cookie = server.cookie().await;
+    let ask = |cookie: &str, csrf: bool, body: &str| {
+        let mut request = Request::post("/api/actions")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, cookie);
+        if csrf {
+            request = request.header("x-sooth-csrf", "1");
+        }
+        server.ask(request.body(Body::from(body.to_string())).unwrap())
+    };
+    let two = r#"{"action":"stop","units":[{"machine":"local","file":"a.container"},
+        {"machine":"nas","file":"b.container"},{"machine":"nas","file":"b.container"}]}"#;
+    let refused = error(ask("", true, two).await).await;
+    assert_eq!(refused, is(401, "notLoggedIn"));
+    let refused = error(ask(&cookie, false, two).await).await;
+    assert_eq!(refused, is(403, "noCsrfHeader"));
+
+    // Each has a result of its own, and only one. Then it ends.
+    let mut body = ask(&cookie, true, two).await.into_body();
+    let mut results = Vec::new();
+    while let Some(result) = event(&mut body).await {
+        assert_eq!(result["problem"]["code"], "notFound");
+        results.push(result["unit"]["file"].as_str().unwrap().to_string());
+    }
+    results.sort();
+    assert_eq!(results, ["a.container", "b.container"]);
+}
+
+#[tokio::test]
+async fn usage_is_for_what_is_on_screen() {
+    let server = Server::start();
+    let cookie = server.cookie().await;
+    let path = "/api/machines/local/usage?file=a.container";
+    let refused = error(server.get(path, "").await).await;
+    assert_eq!(refused, is(401, "notLoggedIn"));
+    let nothing = server.get("/api/machines/nas/usage", &cookie).await;
+    assert_eq!(error(nothing).await, is(404, "notFound"));
+    let many: Vec<_> = (0..201).map(|n| format!("file={n}.container")).collect();
+    let many = format!("/api/machines/local/usage?{}", many.join("&"));
+    let refused = error(server.get(&many, &cookie).await).await;
+    assert_eq!(refused, is(400, "badRequest"));
 }
 
 #[tokio::test]

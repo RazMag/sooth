@@ -29,7 +29,7 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, the live model |
 | `crates/sync` | Empty | Git update and applying it |
 | `crates/server` | Config, login, errors, event stream, a unit's text, editing, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, plain Apps list with a side panel with start, stop, restart, edit, new, move and delete, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, and a side panel with start, stop, restart, edit, new, move and delete, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -63,6 +63,11 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   still has the text the edit was based on (`Revision`). `check` runs podman's
   generator on a copy, before and after a change, and reports only what's new,
   including services that would disappear.
+- `LiveUnit.ports` is worked out from all files of a machine, because a pod's ports are
+  also those of its members.
+- `Systemd::usage` asks for three properties of each unit, so ask only for units someone
+  sees. It isn't in the snapshot: it changes all the time. Without cgroup v2 systemd
+  doesn't count CPU time, unless told to, and `cpu` is `None`.
 - `Systemd::act` waits for the job, and after a start for one more second, before
   it reads the state: a job that is `done` says nothing about the container still
   running. `Outcome::problem` says what's wrong. An action that another one
@@ -100,7 +105,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `cargo run -p server` starts it, with the same `config.toml` and `SOOTH_`
   variables as v1. Use `SOOTH_CONFIG` and another `bind_addr` to try things.
 - Requests read the live models (`Machines`) and never wait for a machine. The
-  exceptions are a unit's log, which is only on the machine, `retry`, and actions.
+  exceptions are a unit's log, which is only on the machine, `usage`, `retry`, and actions.
 - `api.rs` has the routes. A new one goes into `for_users`; anything outside it
   is open to everyone. Requests that change something need the header
   `x-sooth-csrf`, which `only_own_pages` checks for all routes.
@@ -112,6 +117,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `units::act` runs the action in a task of its own, so that it's finished even if
   the browser goes away. It answers after 45 s at the latest, because proxies and
   browsers give up; the event stream shows the rest.
+- `units::act_on_all` answers with a stream, eight at once on each machine. It goes on if
+  the browser leaves, too.
 - `units::save` writes what podman rejects, because that costs only this one unit and
   the review says so. It refuses what podman can't read: that would take every quadlet
   in the folder down. It never restarts anything.
@@ -145,6 +152,12 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `state/actions.svelte.ts` only knows what was asked for and isn't over yet, and
   why the last action on a unit failed. `allowed` in `status.ts` decides what can be
   asked of a unit.
+- `state/usage.svelte.ts` asks for CPU and memory of what is on screen: attach
+  `usage.watch(unit)` to the element that shows them.
+- `pages/apps/filters.svelte.ts` has what the list shows, read from the address. Links
+  within Apps come from it (`filters.unit`, `filters.list`), or the filters are lost.
+  `groups.ts` applies them, without Svelte. Actions on several units apply only to rows
+  that are ticked **and** listed.
 - `state/edit.svelte.ts` is the one unlocked file. It's the `router.guard`, so all
   navigation has to go through `router`, or unsaved text is lost. It compares hashes to
   notice that the file has changed; `rebase` is the only way to go on after that. A new
@@ -156,7 +169,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   only types from it elsewhere. It lives in a shadow root, because the content policy
   forbids the `<style>` element it would add to the page, so Tailwind's classes don't
   work in there. The mock has no policy: try changes to it with `just dev2`.
-- `api/`, `status.ts`, `highlight.ts`, `diff.ts`, `templates.ts` and `log.ts` know nothing about Svelte, so
+- `api/`, `status.ts`, `highlight.ts`, `diff.ts`, `templates.ts`, `usage.ts` and `log.ts` know nothing about Svelte, so
   they can be tested in Node.
 - What is open is in the address, and only there: `router.unit` and `router.query`.
   Build a unit's address with `unitHref`.

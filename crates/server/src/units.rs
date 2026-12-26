@@ -1,19 +1,22 @@
 //! One unit: `/api/machines/{machine}/units/{file}` and what is below it.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Extension;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use futures_util::{Stream, StreamExt, stream};
 use host::files::{FilePath, Revision, WriteError};
 use host::journal::{self, Logs};
 use host::model::{LiveUnit, Snapshot};
+use host::systemd::Outcome;
 use host::{ChangeError, Machine, Result};
 use quadlet::refs::references;
 use quadlet::{FileName, FolderPath, InvalidName, QuadletFile, Unit};
+use tokio::sync::mpsc;
 
 use crate::App;
 use crate::api::Json;
@@ -21,8 +24,9 @@ use crate::auth::Session;
 use crate::error::ApiError;
 use crate::events::respond;
 use crate::types::{
-    ActionRequest, Check, CheckRequest, Create, ErrorCode, FileText, LogEvent, Move, Place,
-    Problem, Remove, Save, UnitDetails, problems,
+    Action, ActionRequest, ActionResult, ActionsRequest, Check, CheckRequest, Create, ErrorBody,
+    ErrorCode, FileText, LogEvent, Move, Place, Problem, Remove, Save, UnitDetails, UnitName,
+    problems,
 };
 
 /// How much of the past a log begins with.
@@ -31,6 +35,10 @@ const LINES: u32 = 500;
 /// How long an answer may take. Proxies and browsers give up on longer ones,
 /// and a start can take many minutes if podman downloads the image.
 const PATIENCE: Duration = Duration::from_secs(45);
+
+/// How many units of a machine to start or stop at the same time. More would
+/// flood both the machine and the connection to its systemd.
+const AT_ONCE: usize = 8;
 
 type Address = Path<(String, String)>;
 
@@ -334,35 +342,80 @@ fn unreadable(problems: Vec<Problem>) -> ApiError {
 /// long the answer is 202, and the event stream shows how it goes on.
 pub(crate) async fn act(
     State(app): State<Arc<App>>,
-    address: Address,
+    Path((machine, file)): Address,
     Json(ActionRequest { action }): Json<ActionRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let (machine, unit) = find(&app, &address)?;
-    let systemd = machine.systemd()?;
+    let shutdown = app.shutdown.clone();
+    // By itself, so that it's also finished if the browser goes away.
+    let acting = tokio::spawn(act_on(app, UnitName { machine, file }, action));
+    tokio::select! {
+        done = acting => {
+            done.map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))??;
+            Ok(StatusCode::NO_CONTENT)
+        }
+        () = tokio::time::sleep(PATIENCE) => Ok(StatusCode::ACCEPTED),
+        () = shutdown.cancelled() => Ok(StatusCode::ACCEPTED),
+    }
+}
+
+/// The same action on several units. An event stream says for each of them how
+/// it went as soon as that is known, and ends after the last one. All of it is
+/// also finished if the browser goes away.
+pub(crate) async fn act_on_all(
+    State(app): State<Arc<App>>,
+    Extension(session): Extension<Arc<Session>>,
+    Json(ActionsRequest { action, units }): Json<ActionsRequest>,
+) -> Response {
+    let mut by_machine: BTreeMap<String, BTreeSet<UnitName>> = BTreeMap::new();
+    for unit in units {
+        let machine = by_machine.entry(unit.machine.clone()).or_default();
+        machine.insert(unit);
+    }
+    let (send, receive) = mpsc::unbounded_channel();
+    for units in by_machine.into_values() {
+        let (app, send) = (app.clone(), send.clone());
+        tokio::spawn(async move {
+            let results = stream::iter(units)
+                .map(async |unit| {
+                    let done = act_on(app.clone(), unit.clone(), action).await;
+                    let problem = done.err().map(ErrorBody::from);
+                    ActionResult { unit, problem }
+                })
+                .buffer_unordered(AT_ONCE);
+            let mut results = std::pin::pin!(results);
+            while let Some(result) = results.next().await {
+                // Nobody may be listening any more.
+                let _ = send.send(result);
+            }
+        });
+    }
+    drop(send);
+    let results = stream::unfold(receive, async |mut receive| {
+        Some((receive.recv().await?, receive))
+    });
+    respond(&app, session, results)
+}
+
+/// Comes back when it's over. Fails if the unit isn't well then.
+async fn act_on(app: Arc<App>, unit: UnitName, action: Action) -> Result<(), ApiError> {
+    let UnitName { machine, file } = unit;
+    let address = Path((machine, file));
+    let (found, live) = find(&app, &address)?;
+    let systemd = found.systemd()?;
     let Path((machine, file)) = address;
     tracing::info!(%machine, %file, ?action, "asked for");
-    // By itself, so that it's also finished if the browser goes away.
-    let acting = tokio::spawn(async move {
-        let outcome = systemd.act(&unit.service, action.into()).await;
-        let problem = match &outcome {
-            Ok(outcome) => outcome.problem.clone(),
-            Err(why) => Some(why.to_string()),
-        };
-        if let Some(problem) = problem {
-            tracing::warn!(%machine, %file, ?action, %problem, "didn't work");
-        }
-        outcome
-    });
-    let outcome = tokio::select! {
-        outcome = acting => outcome,
-        () = tokio::time::sleep(PATIENCE) => return Ok(StatusCode::ACCEPTED),
-        () = app.shutdown.cancelled() => return Ok(StatusCode::ACCEPTED),
+    let done = match systemd.act(&live.service, action.into()).await {
+        Ok(Outcome { problem: None, .. }) => Ok(()),
+        Ok(Outcome {
+            problem: Some(problem),
+            ..
+        }) => Err(ApiError::new(ErrorCode::UnitFailed, problem)),
+        Err(why) => Err(why.into()),
     };
-    let outcome = outcome.map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))??;
-    match outcome.problem {
-        Some(problem) => Err(ApiError::new(ErrorCode::UnitFailed, problem)),
-        None => Ok(StatusCode::NO_CONTENT),
+    if let Err(why) = &done {
+        tracing::warn!(%machine, %file, ?action, problem = why.message(), "didn't work");
     }
+    done
 }
 
 /// The end of the log, then every new line. A browser can't read the answer
@@ -424,6 +477,7 @@ mod tests {
                 service: unit.service(),
                 unit: Arc::new(unit),
                 state: None,
+                ports: Vec::new(),
             };
             (live.unit.name.clone(), Arc::new(live))
         });

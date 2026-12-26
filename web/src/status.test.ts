@@ -1,7 +1,6 @@
 import { expect, test } from "vitest";
 import type { ActiveState, Machine, Unit } from "./api/types.ts";
-import { folders } from "./pages/apps/folders.ts";
-import { ago, allowed, counts, statusOf } from "./status.ts";
+import { ago, allowed, counts, isTrouble, statusOf } from "./status.ts";
 
 const state = (active: ActiveState, sub: string, loaded = true) => ({ loaded, active, sub });
 
@@ -17,6 +16,12 @@ test("states in words", () => {
     [null, "Unknown"],
   ] as const;
   for (const [given, word] of cases) expect(statusOf(given).word).toBe(word);
+});
+
+test("a volume doesn't run", () => {
+  expect(statusOf(state("active", "exited"), "volume").word).toBe("Ready");
+  expect(statusOf(state("inactive", "dead"), "network").word).toBe("Not started");
+  expect(statusOf(state("inactive", "dead"), "pod").word).toBe("Stopped");
 });
 
 test("what can be done with a unit", () => {
@@ -40,6 +45,8 @@ const unit = (file: string, folder: string, kind: Unit["kind"] = "container"): U
   kind,
   service: "",
   image: null,
+  pod: null,
+  ports: [],
   state: state("active", "running"),
 });
 
@@ -55,25 +62,12 @@ const machine = (id: string, units: Unit[], link: Machine["link"]): Machine => (
 const online = { state: "online" } as const;
 const offline = { state: "offline", since: 0, problem: "other", message: "" } as const;
 
-test("folders by name, then machine, and those in none last", () => {
-  const all = folders([
-    machine("nas", [unit("x.container", ""), unit("b10.container", "media")], online),
-    machine("local", [unit("a.container", "media"), unit("a.volume", "data", "volume")], online),
-  ]);
-  expect(all.map((f) => f.key)).toEqual(["local/media", "nas/media", "nas/"]);
-});
-
-test("a name comes before longer ones that begin with it", () => {
-  const files = ["app-db.container", "app.container", "app2.container", "app.kube"];
-  const units = files.map((file) => unit(file, "", file.endsWith("kube") ? "kube" : "container"));
-  const [folder] = folders([machine("nas", units, online)]);
-  const names = folder!.units.map((u) => u.file.split(".")[0]);
-  expect(names).toEqual(["app", "app", "app-db", "app2"]);
-});
-
 test("what an offline machine last said isn't counted", () => {
   const units = [unit("a.container", "")];
   expect(counts([machine("a", units, online), machine("b", units, offline)]).running).toBe(1);
+  const failed = { ...units[0]!, state: state("failed", "failed") };
+  expect(isTrouble(machine("a", [], online), failed)).toBe(true);
+  expect(isTrouble(machine("b", [], offline), failed)).toBe(false);
 });
 
 test("how long ago", () => {

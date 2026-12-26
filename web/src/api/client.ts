@@ -1,8 +1,8 @@
 // Requests to the server. No Svelte here.
 
 import type {
-  Action, ActionRequest, ApiError, Check, CheckRequest, Create, ErrorCode, Move, Place, Remove, Save,
-  UnitDetails,
+  Action, ActionRequest, ActionResult, ActionsRequest, ApiError, Check, CheckRequest, Create, ErrorCode,
+  Move, Place, Remove, Save, UnitDetails, UnitName, Usage,
 } from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
@@ -79,6 +79,26 @@ export const removeUnit = (machine: string, file: string, hash: string) =>
  *  unit isn't well afterwards. */
 export const act = (machine: string, file: string, action: Action) =>
   call("POST", `${unitPath(machine, file)}/actions`, { action } satisfies ActionRequest);
+
+/** The same for several units, each of which is reported as soon as it's over. */
+export async function* actOnAll(units: UnitName[], action: Action): AsyncGenerator<ActionResult> {
+  const { body } = await call("POST", "/api/actions", { action, units } satisfies ActionsRequest);
+  const reader = body!.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = "";
+  for (;;) {
+    const { done, value } = await reader.read().catch(() => ({ done: true, value: undefined }));
+    if (done) return;
+    const lines = (rest + value).split("\n");
+    rest = lines.pop()!;
+    for (const line of lines) if (line.startsWith("data:")) yield JSON.parse(line.slice(5)) as ActionResult;
+  }
+}
+
+/** What these units take up now. */
+export async function unitUsage(machine: string, files: string[]): Promise<Usage> {
+  const query = new URLSearchParams(files.map((file) => ["file", file]));
+  return (await call("GET", `/api/machines/${encodeURIComponent(machine)}/usage?${query}`)).json();
+}
 
 /** Connects to a machine now. How that went is in the event stream by then. */
 export const reconnect = (machine: string) =>

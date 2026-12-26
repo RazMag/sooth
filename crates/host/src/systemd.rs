@@ -168,6 +168,20 @@ fn problem(action: Action, job: &str, state: &UnitState, run: &Run) -> Option<St
     }
 }
 
+/// What a unit takes up now, as far as systemd counts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Usage {
+    /// Processor time since it started.
+    pub cpu: Option<Duration>,
+    /// In bytes, including the files the kernel keeps in memory for it.
+    pub memory: Option<u64>,
+    /// Up since when, in microseconds since 1970.
+    pub since: Option<u64>,
+}
+
+/// How many units to ask about at the same time.
+const AT_ONCE: usize = 32;
+
 /// Something that happened on the machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
@@ -210,13 +224,7 @@ impl Systemd {
         &self,
         services: &[ServiceName],
     ) -> Result<BTreeMap<ServiceName, UnitState>> {
-        // A single template would make systemd refuse the whole call.
-        let names: Vec<&str> = services
-            .iter()
-            .filter(|s| !s.base().ends_with('@'))
-            .map(ServiceName::as_str)
-            .collect();
-        let units = self.manager.list_units_by_names(&names).await?;
+        let units = self.list(services).await?;
         Ok(units
             .into_iter()
             .filter_map(|(name, _, load, active, sub, ..)| {
@@ -230,6 +238,54 @@ impl Systemd {
             .collect())
     }
 
+    async fn list(&self, services: &[ServiceName]) -> Result<Vec<ListedUnit>> {
+        // A single template would make systemd refuse the whole call.
+        let names: Vec<&str> = services
+            .iter()
+            .filter(|s| !s.base().ends_with('@'))
+            .map(ServiceName::as_str)
+            .collect();
+        Ok(self.manager.list_units_by_names(&names).await?)
+    }
+
+    /// What those of the services that are up take up.
+    pub async fn usage(&self, services: &[ServiceName]) -> Result<BTreeMap<ServiceName, Usage>> {
+        let units = self.list(services).await?.into_iter();
+        let up = units.filter(|unit| {
+            matches!(
+                Active::parse(&unit.3),
+                Active::Active | Active::Reloading | Active::Deactivating
+            )
+        });
+        let readings = up.map(async |(name, .., path, _, _, _)| {
+            // One that has just gone is no reason to leave out the others.
+            let usage = self.usage_of(path).await.ok()?;
+            Some((ServiceName::parse(&name)?, usage))
+        });
+        let readings = futures_util::stream::iter(readings).buffer_unordered(AT_ONCE);
+        Ok(readings.filter_map(std::future::ready).collect().await)
+    }
+
+    async fn usage_of(&self, unit: OwnedObjectPath) -> Result<Usage> {
+        let properties = self.properties_at(unit).await?;
+        let get = |interface, name| {
+            let interface = InterfaceName::from_static_str_unchecked(interface);
+            properties.get(interface, name)
+        };
+        let (cpu, memory, since) = tokio::try_join!(
+            get(SERVICE_INTERFACE, "CPUUsageNSec"),
+            get(SERVICE_INTERFACE, "MemoryCurrent"),
+            get(UNIT_INTERFACE, "ActiveEnterTimestamp"),
+        )?;
+        // The highest number is systemd's word for not knowing.
+        let known = |value| u64::try_from(value).ok().filter(|n| *n != u64::MAX);
+        Ok(Usage {
+            cpu: known(cpu).map(Duration::from_nanos),
+            memory: known(memory),
+            since: known(since).filter(|t| *t > 0),
+        })
+    }
+
     pub async fn state(&self, service: &ServiceName) -> Result<UnitState> {
         let mut states = self.states(std::slice::from_ref(service)).await?;
         states.remove(service).ok_or_else(|| Error::Unexpected {
@@ -240,6 +296,10 @@ impl Systemd {
 
     async fn properties(&self, service: &ServiceName) -> Result<PropertiesProxy<'_>> {
         let path = self.manager.load_unit(service.as_str()).await?;
+        self.properties_at(path).await
+    }
+
+    async fn properties_at(&self, path: OwnedObjectPath) -> Result<PropertiesProxy<'_>> {
         Ok(PropertiesProxy::builder(&self.bus.connection)
             .destination("org.freedesktop.systemd1")?
             .path(path)?

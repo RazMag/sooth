@@ -1,6 +1,7 @@
 // What to call a unit's state, and how to talk about machines.
 
 import type { Action, Kind, Link, LinkProblem, Machine, Unit, UnitState } from "./api/types.ts";
+import { STARTS } from "./templates.ts";
 
 export type Tone = "ok" | "bad" | "warn" | "quiet";
 
@@ -9,16 +10,15 @@ export interface Status {
   tone: Tone;
 }
 
-export function statusOf(state: UnitState | null): Status {
+export function statusOf(state: UnitState | null, kind: Kind = "container"): Status {
   if (!state) return { word: "Unknown", tone: "quiet" };
   if (state.active === "failed") return { word: "Failed", tone: "bad" };
   if (!state.loaded) return { word: "Not loaded", tone: "warn" };
   switch (state.active) {
     case "active":
       // Without a running process: something that has done its work.
-      return state.sub === "running"
-        ? { word: "Running", tone: "ok" }
-        : { word: "Finished", tone: "quiet" };
+      if (state.sub === "running") return { word: "Running", tone: "ok" };
+      return { word: STARTS.includes(kind) ? "Finished" : "Ready", tone: "quiet" };
     case "reloading":
       return { word: "Reloading", tone: "ok" };
     case "activating":
@@ -29,10 +29,16 @@ export function statusOf(state: UnitState | null): Status {
     case "deactivating":
       return { word: "Stopping", tone: "quiet" };
     case "inactive":
-      return { word: "Stopped", tone: "quiet" };
+      // A volume may well be there from before.
+      return { word: STARTS.includes(kind) ? "Stopped" : "Not started", tone: "quiet" };
     case "other":
       return { word: "Unknown", tone: "quiet" };
   }
+}
+
+/** Whether someone should look at it. Nobody knows that of a machine that is away. */
+export function isTrouble({ link }: Machine, { state, kind }: Unit): boolean {
+  return link.state === "online" && ["bad", "warn"].includes(statusOf(state, kind).tone);
 }
 
 /** What can be asked of a unit in this state. Never both start and restart. */
@@ -59,6 +65,13 @@ export function whyNot(state: UnitState | null): string | undefined {
   if (!state.loaded) return "Systemd doesn't know this service. Podman may not be able to read its file.";
   return undefined;
 }
+
+/** Once it has worked. */
+export const DONE: Record<Action, string> = {
+  start: "Started",
+  stop: "Stopped",
+  restart: "Restarted",
+};
 
 /** While it's being done. */
 export const DOING: Record<Action, string> = {

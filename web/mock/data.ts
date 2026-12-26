@@ -71,6 +71,21 @@ interface More {
   log?: Log;
 }
 
+/** What sooth reads from the text. A pod's ports are only its own here. */
+export function about(text: string): Pick<MockUnit, "pod" | "ports"> {
+  const all = (key: string) => [...text.matchAll(new RegExp(`^${key}=(.*)$`, "gm"))].map((found) => found[1]!);
+  const ports = all("PublishPort").map((value) => {
+    const [rest, protocol = "tcp"] = value.split("/") as [string, string?];
+    const [container, host = null] = rest.split(":").reverse() as [string, string?];
+    return { host, container, protocol };
+  });
+  return { pod: all("Pod")[0] ?? null, ports };
+}
+
+/** A container with a line or two of its own. */
+const having = (image: string, lines: string) =>
+  `[Container]\nImage=${image}\n${lines}\n\n[Install]\nWantedBy=default.target\n`;
+
 /** `path` is the folder and the file. */
 export function unit(path: string, image: string | null, more: More = {}): MockUnit {
   const cut = path.lastIndexOf("/");
@@ -92,7 +107,8 @@ WantedBy=default.target
     kind,
     service: `${stem}${ending}.service`,
     image,
-    state: more.state === undefined ? RUNNING : more.state,
+    ...about(more.text ?? plain),
+    state: more.state !== undefined ? more.state : ["container", "kube", "pod"].includes(kind) ? RUNNING : state("active", "exited"),
     text: more.text ?? plain,
     problems: more.problems ?? [],
     log: more.log ?? "quiet",
@@ -175,9 +191,16 @@ function nas(): MockMachine {
         state: state("deactivating", "stop-sigterm"),
       }),
       unit("home/worker@.container", "docker.io/example/worker:1", { state: null, log: "silent" }),
-      unit("cloud/nextcloud.container", "docker.io/library/nextcloud:31-apache", { log: "chatty" }),
-      unit("cloud/nextcloud-db.container", "docker.io/library/postgres:16"),
-      unit("cloud/nextcloud-redis.container", "docker.io/library/redis:7-alpine"),
+      unit("cloud/nextcloud.pod", null, {
+        text: "[Pod]\nPublishPort=8443:443\nNetwork=cloud.network\n\n[Install]\nWantedBy=default.target\n",
+      }),
+      ...[
+        ["nextcloud", "docker.io/library/nextcloud:31-apache"],
+        ["nextcloud-db", "docker.io/library/postgres:16"],
+        ["nextcloud-redis", "docker.io/library/redis:7-alpine"],
+      ].map(([name, image]) =>
+        unit(`cloud/${name}.container`, image!, { text: having(image!, "Pod=nextcloud.pod"), log: "chatty" }),
+      ),
       unit("cloud/cloud.network", null),
       unit("cloud/office.kube", null, {
         text: "[Kube]\nYaml=office.yaml\nPublishPort=9980:9980\n",
@@ -188,6 +211,9 @@ function nas(): MockMachine {
         { state: STOPPED },
       ),
       unit("caddy.container", "docker.io/library/caddy:2", { log: "chatty" }),
+      unit("dns.container", "docker.io/pihole/pihole:latest", {
+        text: having("docker.io/pihole/pihole:latest", "PublishPort=53:53\nPublishPort=53:53/udp\nPublishPort=8053:80"),
+      }),
       unit("backup.container", "docker.io/restic/restic:0.18", { state: STOPPED, log: "unreadable" }),
     ],
   };

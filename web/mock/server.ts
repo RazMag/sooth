@@ -7,12 +7,13 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type {
-  Action, ActionRequest, Check, CheckRequest, Conflict, Create, ErrorCode, Event, FileText, Link, LogEvent, LogLine,
-  Machine, Move, Problem, Remove, Save, Unit, UnitDetails, UnitState, Update,
+  Action, ActionRequest, ActionsRequest, Check, CheckRequest, Conflict, Create, ErrorCode, Event, FileText, Link, LogEvent, LogLine,
+  Machine, Move, Problem, Remove, Save, Unit, UnitDetails, UnitState, Update, Usage,
 } from "../src/api/types.ts";
-import { type MockMachine, type MockUnit, type Scenario, SCENARIOS, unit as newUnit } from "./data.ts";
+import { about, type MockMachine, type MockUnit, type Scenario, SCENARIOS, unit as newUnit } from "./data.ts";
 
 const HOUR = 3_600_000;
+const BEGAN = Date.now();
 const ONLINE: Link = { state: "online" };
 const RUNNING: UnitState = { active: "active", sub: "running", loaded: true };
 /** The one in data.ts that never stays up. */
@@ -180,6 +181,26 @@ class Mock {
     return null;
   }
 
+  readonly #started = new Map<MockUnit, number>();
+  /** Made up, but each unit has its own, and it moves a little. */
+  usage(id: string, files: string[]): Usage {
+    const at = Date.now();
+    const units = files.flatMap((file) => {
+      const unit = this.find(id, file)?.unit;
+      if (unit?.state?.active !== "active") return [];
+      const seed = [...file].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) % 9_973, 7);
+      const since = this.#started.get(unit) ?? BEGAN - (seed % 400) * 1_800_000;
+      const busy = (seed % 17) ** 2 / 200;
+      return {
+        file,
+        cpu: Math.round((at - since) * 1_000 * busy + Math.random() * 20_000),
+        memory: 4e6 + seed * 120_000 + Math.round(Math.random() * 2e6),
+        since,
+      };
+    });
+    return { at, units };
+  }
+
   machine(id: string): MockMachine | undefined {
     return this.#machines.find(({ mock }) => mock.id === id)?.mock;
   }
@@ -226,6 +247,7 @@ class Mock {
     const { errors, problems } = check(unit, text);
     unit.text = text;
     unit.problems = problems;
+    Object.assign(unit, about(text));
     unit.image = /^Image=(.*)$/m.exec(text)?.[1] ?? null;
     if (unit.state) unit.state = { ...unit.state, loaded: errors.length + problems.length === 0 };
     this.#update(this.#machines.find(({ mock }) => mock.id === machineId)!, { units: [sent(unit)] });
@@ -256,6 +278,7 @@ class Mock {
     }
     if (!(await become("activating", "start", file === SLOW ? 20_000 : 1_500))) return null;
     journal.begin();
+    this.#started.set(unit, Date.now());
     if (!(await become("active", "running", 1_000)) || file !== HOPELESS) return null;
     journal.end(undefined, true);
     await become("failed", "failed");
@@ -410,6 +433,25 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
     const problem = await mock.act(id, name, action);
     if (problem) return refuse(response, 409, "unitFailed", problem);
     return response.writeHead(204).end();
+  }
+
+  const used = /^GET \/api\/machines\/([^/]+)\/usage$/.exec(route);
+  if (used) {
+    const id = decodeURIComponent(used[1]!);
+    if (mock.machine(id)?.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    const asked = new URL(request.url!, "http://mock").searchParams.getAll("file");
+    return json(response, 200, mock.usage(id, asked));
+  }
+  if (route === "POST /api/actions") {
+    const { action, units } = JSON.parse(await read(request)) as ActionsRequest;
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    const each = units.map(async (unit) => {
+      const message = await mock.act(unit.machine, unit.file, action);
+      const problem = message && { code: "unitFailed", message, details: null };
+      response.write(`data: ${JSON.stringify({ unit, problem })}\n\n`);
+    });
+    await Promise.all(each);
+    return response.end();
   }
 
   const made = /^POST \/api\/machines\/([^/]+)\/units(?:\/([^/]+)\/check)?$/.exec(route);

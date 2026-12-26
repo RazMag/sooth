@@ -4,9 +4,13 @@
   import Minimize2 from "@lucide/svelte/icons/minimize-2";
   import X from "@lucide/svelte/icons/x";
   import { router, unitHref, type UnitAddress } from "../../router.svelte.ts";
+  import { clock } from "../../state/clock.svelte.ts";
   import { edit } from "../../state/edit.svelte.ts";
   import { machines } from "../../state/machines.svelte.ts";
+  import { usage } from "../../state/usage.svelte.ts";
   import { nameOf, statusOf } from "../../status.ts";
+  import { STARTS } from "../../templates.ts";
+  import { bytes, percent, shortPorts, uptime } from "../../usage.ts";
   import { highlight } from "../../highlight.ts";
   import Button from "../../ui/Button.svelte";
   import CodeBox from "../../ui/CodeBox.svelte";
@@ -17,6 +21,7 @@
   import MachineNotice from "../MachineNotice.svelte";
   import ActionNotice from "./ActionNotice.svelte";
   import FileActions from "./FileActions.svelte";
+  import { filters } from "./filters.svelte.ts";
   import LogsTab from "./LogsTab.svelte";
   import QuadletTab from "./QuadletTab.svelte";
   import UnitActions from "./UnitActions.svelte";
@@ -44,10 +49,20 @@
     machines.link === "connecting" || (machine && !machine.facts && machine.link.state === "connecting"),
   );
   const tab = $derived(router.query.get("tab") === "logs" ? "logs" : null);
+  const up = $derived(!old && !!unit && STARTS.includes(unit.kind) && unit.state?.sub === "running");
+  const now = $derived(usage.get(address));
   const facts = $derived([
     { label: "Machine", value: address.machine },
     { label: "Folder", value: unit?.folder || "None" },
+    ...(unit?.pod ? [{ label: "Pod", value: nameOf(unit.pod) }] : []),
     ...(unit?.image ? [{ label: "Image", value: unit.image }] : []),
+    ...(unit?.ports.length ? [{ label: "Ports", value: shortPorts(unit.ports) }] : []),
+    // Always there while it's up, or everything below would jump.
+    ...(up ? [
+      { label: "CPU", value: now?.cpu == null ? "–" : percent(now.cpu) },
+      { label: "Memory", value: now?.memory == null ? "–" : bytes(now.memory) },
+      { label: "Uptime", value: now?.since ? uptime(now.since, clock.now) : "–" },
+    ] : []),
   ]);
 
   const ICON = "flex size-11 items-center justify-center rounded-box text-muted hover:bg-raised hover:text-ink mid:size-9.5";
@@ -55,7 +70,7 @@
 
 <div class="flex min-h-0 flex-1 flex-col px-4 pt-4 pb-24 mid:px-5 mid:pb-5">
   <a
-    href="/apps"
+    href={filters.list}
     class={["mb-2 flex min-h-11 items-center gap-1.5 self-start font-medium text-accent mid:min-h-0", !full && "wide:hidden"]}
   >
     <ArrowLeft size={18} aria-hidden="true" /> Apps
@@ -66,14 +81,14 @@
       {nameOf(address.file)}
     </h2>
     <a
-      href={unitHref(address, { tab, full: !full })}
+      href={filters.unit(address, { tab, full: !full })}
       class={[ICON, "hidden wide:flex"]}
       title={full ? "Show beside the list" : "Show as a page"}
       aria-label={full ? "Show beside the list" : "Show as a page"}
     >
       {#if full}<Minimize2 size={18} aria-hidden="true" />{:else}<Maximize2 size={18} aria-hidden="true" />{/if}
     </a>
-    <a href="/apps" class={[ICON, "hidden wide:flex"]} title="Close" aria-label="Close">
+    <a href={filters.list} class={[ICON, "hidden wide:flex"]} title="Close" aria-label="Close">
       <X size={20} aria-hidden="true" />
     </a>
   </div>
@@ -84,20 +99,20 @@
   {/if}
   {#if machine && unit}
     <!-- Read out when it changes. -->
-    <div class="mt-1" role="status"><Status {...statusOf(unit.state)} {old} /></div>
+    <div class="mt-1" role="status"><Status {...statusOf(unit.state, unit.kind)} {old} /></div>
     <div class="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
       <UnitActions {address} state={unit.state} {away} />
       <!-- Anew for each, so that no dialog is left from another one. -->
       {#key unitHref(address)}<FileActions {address} {machine} {unit} {away} />{/key}
     </div>
     <div class="mt-3 empty:hidden"><ActionNotice {address} logs={tab === "logs" ? undefined : { full }} /></div>
-    <div class="mt-4"><Facts {facts} /></div>
+    {#key unitHref(address)}<div class="mt-4" {@attach usage.watch(address)}><Facts {facts} /></div>{/key}
     <div class="mt-4">
       <Tabs
         label="About {nameOf(address.file)}"
         tabs={[
-          { label: "Quadlet", href: unitHref(address, { full }), current: tab === null },
-          { label: "Logs", href: unitHref(address, { tab: "logs", full }), current: tab === "logs" },
+          { label: "Quadlet", href: filters.unit(address, { full }), current: tab === null },
+          { label: "Logs", href: filters.unit(address, { tab: "logs", full }), current: tab === "logs" },
         ]}
       />
     </div>

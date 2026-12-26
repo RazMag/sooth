@@ -1,35 +1,74 @@
 <script lang="ts">
+  import type { Machine } from "../../api/types.ts";
   import { NEW, router, unitHref } from "../../router.svelte.ts";
-  import { actions } from "../../state/actions.svelte.ts";
   import { machines } from "../../state/machines.svelte.ts";
-  import { nameOf, plural, statusOf } from "../../status.ts";
+  import { screen } from "../../state/screen.svelte.ts";
+  import { nameOf, plural } from "../../status.ts";
   import Button from "../../ui/Button.svelte";
-  import Status from "../../ui/Status.svelte";
+  import Checkbox from "../../ui/Checkbox.svelte";
   import MachineNotice from "../MachineNotice.svelte";
-  import ActionNotice from "./ActionNotice.svelte";
-  import { folders } from "./folders.ts";
+  import { filters } from "./filters.svelte.ts";
+  import GroupRow from "./GroupRow.svelte";
+  import { list, type Listed, SHOW } from "./groups.ts";
   import NewUnit from "./NewUnit.svelte";
-  import RowAction from "./RowAction.svelte";
+  import { closed, selection } from "./rows.svelte.ts";
+  import SelectionBar from "./SelectionBar.svelte";
+  import Toolbar from "./Toolbar.svelte";
   import UnitPanel from "./UnitPanel.svelte";
+  import UnitRow from "./UnitRow.svelte";
 
-  const all = $derived(folders(machines.all));
-  const total = $derived(all.reduce((sum, folder) => sum + folder.units.length, 0));
+  const { groups, total, trouble } = $derived(list(machines.all, filters));
+  const shown = $derived(groups.flatMap(({ machine, units }) => units.map((unit) => ({ machine, unit }))));
+  const count = $derived(plural(total, SHOW[filters.show].one));
+  // Making a thousand rows takes a while. So the first ones come at once, which is
+  // more than fit on a screen, and the rest with the next frames: nobody has to
+  // wait for them while typing.
+  const STEP = 100;
+  let limit = $state(STEP);
+  $effect.pre(() => {
+    void [filters.q, filters.machine, filters.show, filters.trouble, filters.by];
+    limit = STEP;
+  });
+  $effect(() => {
+    if (limit >= shown.length) return;
+    const next = setTimeout(() => (limit += STEP));
+    return () => clearTimeout(next);
+  });
+  const drawn = $derived.by(() => {
+    let room = limit;
+    const some = [];
+    for (const group of groups) {
+      if (room <= 0) break;
+      some.push({ group, units: group.units.slice(0, room) });
+      room -= group.units.length;
+    }
+    return some;
+  });
+
+  /** Nothing that was found should be in a closed group. */
+  const searching = $derived(filters.q.trim() !== "" || filters.trouble);
+
+  const live = ({ machine }: { machine: Machine }) =>
+    machines.link !== "lost" && machine.link.state === "online";
+  const addressOf = ({ machine, unit }: Listed) => ({ machine: machine.id, file: unit.file });
+  const chosen = $derived(shown.filter((one) => live(one) && selection.has(addressOf(one))));
   const waiting = $derived(
     machines.link === "connecting" || machines.all.some((m) => m.link.state === "connecting"),
   );
-  /** Name and image are one cell, so that a phone can show them as two lines. */
-  const COLUMNS = "mid:grid mid:grid-cols-[2fr_3fr] mid:gap-4";
-
   const open = $derived(router.unit);
   const full = $derived(open !== null && router.query.get("full") === "1");
-  const tab = $derived(router.query.get("tab"));
 
   /** Something is beside the list, or over it. */
   const beside = $derived(open !== null || router.creating);
 
-  let list: HTMLElement;
+  const columns = $derived.by(() => {
+    const [some, all] = [screen.mid, screen.wide && !beside];
+    return { some, all, count: 3 + (some ? 2 : 0) + (all ? 3 : 0) };
+  });
+
+  let page: HTMLElement;
   let panel = $state<HTMLElement>();
-  const rows = () => [...list.querySelectorAll<HTMLAnchorElement>("a[data-row]")];
+  const rows = () => [...page.querySelectorAll<HTMLAnchorElement>("a[data-row]")];
 
   // Where the keyboard goes on: at the panel if it hides the list, and back at
   // the row once it's closed.
@@ -37,10 +76,10 @@
   $effect(() => {
     if (beside) {
       last = open ? unitHref(open) : NEW;
-      const covers = list.offsetParent === null;
+      const covers = page.offsetParent === null;
       if (covers || !open) panel?.querySelector<HTMLElement>("[data-title]")?.focus();
     } else if (last) {
-      const back = last === NEW ? list.querySelector<HTMLElement>("[data-new]") : undefined;
+      const back = last === NEW ? page.querySelector<HTMLElement>("[data-new]") : undefined;
       (back ?? rows().find((row) => row.dataset.row === last))?.focus();
       last = undefined;
     }
@@ -49,7 +88,13 @@
   function key(event: KeyboardEvent) {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === "Escape" && beside) {
-      router.go("/apps");
+      router.go(filters.list);
+      return;
+    }
+    const typing = (event.composedPath()[0] as Element).matches?.("input, select, textarea, [contenteditable]");
+    if (event.key === "/" && !typing && page.offsetParent !== null) {
+      event.preventDefault();
+      page.querySelector<HTMLElement>("[data-filter]")?.focus();
       return;
     }
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
@@ -68,7 +113,7 @@
 
 <div class="mid:flex mid:h-full">
   <div
-    bind:this={list}
+    bind:this={page}
     class={[
       "min-w-0 flex-1 px-4 pt-6 pb-24 mid:overflow-y-auto mid:px-6 mid:pb-6",
       full ? "hidden" : beside && "hidden wide:block",
@@ -78,12 +123,12 @@
   <div class="flex items-center justify-between gap-4">
     <h1>Apps</h1>
     {#if machines.all.some((m) => m.link.state === "online")}
-      <Button look={beside ? "normal" : "main"} onclick={() => router.go(NEW)} data-new>New quadlet</Button>
+      <Button look={beside ? "normal" : "main"} onclick={() => router.go(filters.create)} data-new>New quadlet</Button>
     {/if}
   </div>
   <p class="text-muted">
     {#if total > 0}
-      {plural(total, "container")}
+      {shown.length < total ? `${shown.length} of ${count}` : count}
     {:else if waiting}
       Connecting…
     {/if}
@@ -95,82 +140,78 @@
     {/each}
 
     {#if total > 0}
+      <Toolbar {trouble} />
+    {/if}
+    {#if shown.length > 0}
       <div class="overflow-hidden rounded-box border border-line-strong bg-surface">
         <table class="w-full table-fixed border-collapse text-left">
           <!-- Here, because a phone shows no header that could say it. -->
-          <colgroup><col /><col class="w-36 mid:w-44" /></colgroup>
-          <thead class="hidden bg-raised text-label text-muted mid:table-header-group">
-            <tr class="h-10">
-              <th class="px-4 font-medium" scope="col">
-                <div class={COLUMNS}><span>Name</span> <span>Image</span></div>
-              </th>
-              <th class="px-4 font-medium" scope="col">Status</th>
-            </tr>
-          </thead>
-          {#each all as folder (folder.key)}
-            {const old = $derived(machines.link === "lost" || folder.machine.link.state !== "online")}
-            <tbody>
-              <tr class="h-11.25 border-t border-line-strong bg-raised">
-                <th colspan="2" scope="rowgroup" class="truncate px-4 font-normal">
-                  <span class="text-folder font-bold">{folder.name || "No folder"}</span>
-                  <span class="ml-2 text-muted">{folder.machine.id}</span>
+          <colgroup>
+            <col class="w-11" /><col /><col class="w-32 mid:w-36" />
+            {#if columns.all}<col class="w-32" /><col class="w-20" />{/if}
+            {#if columns.some}<col class="w-24" />{/if}
+            {#if columns.all}<col class="w-24" />{/if}
+            {#if columns.some}<col class="w-12" />{/if}
+          </colgroup>
+          {#if columns.some}
+            <thead class="bg-raised text-label text-muted">
+              <tr class="h-10">
+                <td class="p-0">
+                  <Checkbox
+                    label="Select all"
+                    checked={chosen.length > 0 && chosen.length === shown.filter(live).length}
+                    some={chosen.length > 0}
+                    disabled={!shown.some(live)}
+                    change={(on) => selection.set(shown.filter(live).map(addressOf), on)}
+                  />
+                </td>
+                <th class="pr-4 font-medium" scope="col">
+                  <div class="grid grid-cols-[2fr_3fr] gap-4"><span>Name</span> <span>Image</span></div>
                 </th>
-              </tr>
-              {#each folder.units as unit (unit.file)}
-                {const status = $derived(statusOf(unit.state))}
-                {const address = $derived({ machine: folder.machine.id, file: unit.file })}
-                {const selected = $derived(open?.machine === address.machine && open.file === unit.file)}
-                <tr
-                  class={[
-                    "relative h-14 border-t border-line mid:h-11.25",
-                    old && "text-muted",
-                    selected
-                      ? "bg-accent-soft"
-                      : !old && status.tone === "bad"
-                        ? "bg-bad-soft"
-                        : !old && status.tone === "warn"
-                          ? "bg-warn-soft"
-                          : "hover:bg-raised",
-                  ]}
-                >
-                  <td class="px-4">
-                    <div class={COLUMNS}>
-                      <!-- Its `after` covers the row, so all of it can be pressed. -->
-                      <a
-                        href={unitHref(address, { tab })}
-                        data-row={unitHref(address)}
-                        aria-current={selected ? "true" : undefined}
-                        title={unit.image ? `${unit.file}\n${unit.image}` : unit.file}
-                        class="truncate font-bold outline-none after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-accent"
-                      >
-                        {nameOf(unit.file)}
-                      </a>
-                      <div class="truncate text-label text-muted mid:text-body">
-                        {unit.image ?? ""}
-                      </div>
-                    </div>
-                  </td>
-                  <td class="pl-4 pr-4 mid:pr-2">
-                    <div class="flex items-center justify-between">
-                      <Status {...status} {old} />
-                      {#if !old}
-                        <!-- A phone has no room for it. The panel has it too. -->
-                        <div class="hidden mid:block"><RowAction {address} {unit} /></div>
-                      {/if}
-                    </div>
-                  </td>
-                </tr>
-                {#if !selected && actions.failure(address)}
-                  <tr><td colspan="2" class="px-4 pb-3 pt-1"><ActionNotice {address} logs={{ full: false }} /></td></tr>
+                <th class="pr-4 font-medium" scope="col">Status</th>
+                {#if columns.all}
+                  <th class="pr-4 font-medium" scope="col">Ports</th>
+                  <th class="pr-4 text-right font-medium" scope="col" title="100 % is one core">CPU</th>
                 {/if}
+                <th class="pr-4 text-right font-medium" scope="col" title="As systemd counts it: with cached files">
+                  Memory
+                </th>
+                {#if columns.all}<th class="pr-4 text-right font-medium" scope="col">Uptime</th>{/if}
+                <td></td>
+              </tr>
+            </thead>
+          {/if}
+          {#each drawn as { group, units } (group.key)}
+            {const old = $derived(!live(group))}
+            {const isOpen = $derived(searching || !closed.has(group.key))}
+            <tbody>
+              <GroupRow {group} {old} open={searching ? undefined : isOpen} span={columns.count} />
+              {#each units as unit (unit.file)}
+                <UnitRow
+                  machine={group.machine}
+                  {unit}
+                  {old}
+                  {columns}
+                  hidden={!isOpen}
+                  current={open?.machine === group.machine.id && open.file === unit.file}
+                />
               {/each}
             </tbody>
           {/each}
         </table>
       </div>
+    {:else if total > 0}
+      <div class="flex flex-col items-start gap-3">
+        <p>Nothing matches.</p>
+        <Button onclick={() => filters.clear()}>Clear the filter</Button>
+      </div>
+    {:else if filters.show !== "containers" && !waiting}
+      <Toolbar {trouble} />
+      <p>There are no {SHOW[filters.show].one}s yet.</p>
     {:else if !waiting && machines.link === "open" && machines.all.some((m) => m.facts)}
       <p>There are no containers yet. Create one here, or add a quadlet to a machine.</p>
     {/if}
+    <SelectionBar {chosen} />
   </div>
   </div>
   {#if open}

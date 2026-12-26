@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use quadlet::ports::{self, Mapping};
 use quadlet::{FileName, FolderPath, ServiceName, Unit};
 
 use crate::Error;
@@ -51,6 +52,9 @@ pub struct LiveUnit {
     pub service: ServiceName,
     /// `None` if systemd can't say: a template, or a name it doesn't allow.
     pub state: Option<UnitState>,
+    /// Where it can be reached. This can change with another quadlet: a pod
+    /// has the ports of its members.
+    pub ports: Vec<Mapping>,
 }
 
 /// What is in the quadlet folder besides the quadlets.
@@ -162,19 +166,25 @@ impl Snapshot {
             .values()
             .filter_map(|u| Some((u.service.clone(), u.state.clone()?)))
             .collect();
+        // They come in the order podman reads them, and the first counts.
+        let mut names = BTreeSet::new();
+        let (units, ignored): (Vec<_>, Vec<_>) = tree
+            .units
+            .into_iter()
+            .partition(|unit| names.insert(unit.name.clone()));
+        let ports: Vec<_> = {
+            let mut found = ports::by_unit(&units);
+            let ports = units.iter().map(|u| found.remove(&u.name));
+            ports.map(Option::unwrap_or_default).collect()
+        };
         self.units.clear();
-        let mut ignored = Vec::new();
-        for unit in tree.units {
-            // They come in the order podman reads them, and the first counts.
-            if self.units.contains_key(&unit.name) {
-                ignored.push(FilePath::of(&unit));
-                continue;
-            }
+        for (unit, ports) in units.into_iter().zip(ports) {
             let service = unit.service();
             let live = LiveUnit {
                 state: states.get(&service).cloned(),
                 service,
                 unit: Arc::new(unit),
+                ports,
             };
             self.units.insert(live.unit.name.clone(), Arc::new(live));
         }
@@ -182,7 +192,7 @@ impl Snapshot {
             folders: tree.folders,
             drop_ins: tree.drop_ins,
             not_text: tree.not_text,
-            ignored,
+            ignored: ignored.iter().map(FilePath::of).collect(),
         });
     }
 
@@ -291,6 +301,16 @@ mod tests {
 
         new.link = LinkState::Online;
         assert_eq!(new.changes_since(&old).link, Some(LinkState::Online));
+    }
+
+    #[test]
+    fn a_change_of_a_pod_reaches_its_members() {
+        let member = ("a.container", "[Container]\nPod=p.pod\nExposeHostPort=80\n");
+        let mut old = Snapshot::new();
+        old.set_tree(tree(&[member, ("p.pod", "[Pod]\n")]));
+        let mut new = old.clone();
+        new.set_tree(tree(&[member, ("p.pod", "[Pod]\nPublishPort=8080:80\n")]));
+        assert_eq!(names(&new.changes_since(&old)), ["a.container", "p.pod"]);
     }
 
     #[test]

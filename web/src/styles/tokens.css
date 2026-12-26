@@ -24,6 +24,7 @@
   --color-added-ink: light-dark(#0f5c36, #8fe6b6);
 
   --color-scrim: light-dark(#181b21, #000000);
+  --shadow-menu: 0 10px 30px light-dark(#181b2126, #00000080);
   --shadow-dialog: 0 18px 50px light-dark(#181b2133, #00000099);
 
   --font-sans: "Geist Variable", system-ui, sans-serif;

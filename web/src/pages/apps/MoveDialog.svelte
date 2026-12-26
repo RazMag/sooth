@@ -1,81 +1,115 @@
 <script lang="ts">
   import { checkUnit, moveUnit, unitDetails } from "../../api/client.ts";
-  import type { Check, Machine, Unit } from "../../api/types.ts";
-  import type { UnitAddress } from "../../router.svelte.ts";
-  import { nameOf } from "../../status.ts";
+  import type { Check } from "../../api/types.ts";
+  import { nameOf, plural } from "../../status.ts";
   import Button from "../../ui/Button.svelte";
   import Dialog from "../../ui/Dialog.svelte";
   import Notice from "../../ui/Notice.svelte";
   import Complaints from "./Complaints.svelte";
   import FolderField from "./FolderField.svelte";
+  import type { Listed } from "./groups.ts";
   import ProblemNotice from "./ProblemNotice.svelte";
 
-  interface Props {
-    address: UnitAddress;
-    machine: Machine;
-    unit: Unit;
-    close: () => void;
-  }
-  let { address, machine, unit, close }: Props = $props();
+  let { what, close }: { what: Listed[]; close: () => void } = $props();
 
-  // svelte-ignore state_referenced_locally (only where it begins)
-  let folder = $state(unit.folder);
-  let problem = $state.raw<Error>();
-  let busy = $state(false);
+  // Only what was there when it was opened counts. If a file has changed since,
+  // the server says so.
+  // svelte-ignore state_referenced_locally
+  let left = $state.raw(what);
+  // svelte-ignore state_referenced_locally
+  const [first] = what;
+  // svelte-ignore state_referenced_locally
+  let folder = $state(what.every(({ unit }) => unit.folder === first?.unit.folder) ? (first?.unit.folder ?? "") : "");
+  let problems = $state.raw<{ name: string; problem: Error }[]>([]);
+  /** How many are done with, while it's going on. */
+  let done = $state<number>();
   /** What podman says about it, if there is something to say. */
-  let doubts = $state.raw<{ folder: string; check: Check }>();
+  let doubts = $state.raw<{ folder: string; found: { name: string; check: Check }[] }>();
 
-  const name = $derived(nameOf(unit.file));
+  const many = $derived(what.length > 1);
+  const title = $derived(many ? plural(what.length, "quadlet") : nameOf(first?.unit.file ?? ""));
+  const folders = $derived([...new Set(what.flatMap(({ machine }) => machine.folder.folders))].sort());
   const to = $derived(folder.trim().replace(/^\/+|\/+$/g, ""));
-  const doubt = $derived(doubts?.folder === to ? doubts.check : undefined);
+  const affected = $derived(left.filter(({ unit }) => unit.folder !== to));
+  const found = $derived(doubts?.folder === to ? doubts.found : undefined);
+  const elsewhere = $derived(found?.filter(({ check }) => check.changed.length > 0) ?? []);
+  const busy = $derived(done !== undefined);
 
   async function move(event: SubmitEvent) {
     event.preventDefault();
-    if (busy || to === unit.folder) return;
-    busy = true;
-    problem = undefined;
-    try {
-      const { text, hash, problems } = await unitDetails(address.machine, unit.file);
-      // A file podman can't read has nothing to lose there. Any other is tried first.
-      if (!doubt && problems.length === 0) {
-        const check = await checkUnit(address.machine, unit.file, text, { movedTo: to });
-        if (check.errors.length + check.lost.length + check.changed.length > 0) {
-          doubts = { folder: to, check };
-          busy = false;
-          return;
+    if (busy || affected.length === 0) return;
+    const [target, units, sure] = [to, affected, found !== undefined];
+    problems = [];
+    done = 0;
+    // All are tried before any is moved.
+    const [ready, doubtful]: [{ one: Listed; hash: string }[], { name: string; check: Check }[]] = [[], []];
+    for (const one of units) {
+      const { file } = one.unit;
+      try {
+        const { text, hash, problems } = await unitDetails(one.machine.id, file);
+        ready.push({ one, hash });
+        // A file podman can't read has nothing to lose there.
+        if (!sure && problems.length === 0) {
+          const check = await checkUnit(one.machine.id, file, text, { movedTo: target });
+          if (check.errors.length + check.lost.length + check.changed.length > 0) {
+            doubtful.push({ name: nameOf(file), check });
+          }
         }
+      } catch (e) {
+        problems = [...problems, { name: nameOf(file), problem: e as Error }];
       }
-      await moveUnit(address.machine, unit.file, to, hash);
-      close();
-    } catch (e) {
-      problem = e as Error;
     }
-    busy = false;
+    if (doubtful.length > 0) {
+      doubts = { folder: target, found: doubtful };
+      done = undefined;
+      return;
+    }
+    // One after the other: each has systemd read everything anew.
+    for (const { one, hash } of ready) {
+      try {
+        await moveUnit(one.machine.id, one.unit.file, target, hash);
+        left = left.filter((other) => other !== one);
+      } catch (e) {
+        problems = [...problems, { name: nameOf(one.unit.file), problem: e as Error }];
+      }
+      done++;
+    }
+    done = undefined;
+    if (problems.length === 0) close();
   }
   const form = $props.id();
 </script>
 
-<Dialog title="Move {name}" {close} {busy}>
+<Dialog title="Move {title}" {close} {busy}>
   <form id={form} onsubmit={move}>
-    <FolderField {machine} bind:value={folder} />
+    <FolderField {folders} bind:value={folder} />
   </form>
   <p class="text-label text-muted">What is running goes on running.</p>
-  {#if doubt}
+  {#if found}
     <div role="alert">
       <Notice tone="warn" title="It wouldn't be the same there">
-        {#if doubt.changed.length > 0}
-          <p>The file has paths that are relative to its folder. They would lead somewhere else.</p>
+        {#if elsewhere.length > 0}
+          <p>
+            {many ? `These have` : "The file has"} paths that are relative to {many ? "their" : "its"} folder. They would
+            lead somewhere else{many ? `: ${elsewhere.map(({ name }) => name).join(", ")}.` : "."}
+          </p>
         {/if}
-        <Complaints all={doubt.errors} />
+        <Complaints all={found.flatMap(({ check }) => check.errors)} />
       </Notice>
     </div>
   {/if}
-  {#if problem}<ProblemNotice title="Can't move {name}" {problem} />{/if}
+  {#each problems as { name, problem } (name)}
+    <ProblemNotice title="Can't move {name}" {problem} />
+  {/each}
 
   {#snippet buttons()}
-    <Button onclick={close} disabled={busy}>Cancel</Button>
-    <Button type="submit" {form} look="main" {busy} disabled={to === unit.folder}>
-      {busy ? "Moving…" : doubt ? "Move anyway" : "Move"}
+    <Button onclick={close} disabled={busy}>{left.length < what.length && !busy ? "Close" : "Cancel"}</Button>
+    <Button type="submit" {form} look="main" {busy} disabled={!busy && affected.length === 0}>
+      {#if done !== undefined}
+        {many ? `Moving… ${done} of ${affected.length + done}` : "Moving…"}
+      {:else}
+        {found ? "Move anyway" : "Move"}
+      {/if}
     </Button>
   {/snippet}
 </Dialog>

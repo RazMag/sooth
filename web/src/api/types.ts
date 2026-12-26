@@ -21,6 +21,49 @@ export type ActionRequest = { action: Action, };
 
 export type Action = "start" | "stop" | "restart";
 
+export type ActionsRequest = { action: Action, units: Array<UnitName>, };
+
+/**
+ * Which unit.
+ */
+export type UnitName = { machine: string, file: string, };
+
+/**
+ * One message of `POST /api/actions`: how it went for one of the units.
+ */
+export type ActionResult = { unit: UnitName, 
+/**
+ * Null if it worked.
+ */
+problem: ApiError | null, };
+
+/**
+ * What the units that were asked about take up now. Those that aren't up are
+ * left out.
+ */
+export type Usage = { 
+/**
+ * When it was read, in milliseconds. Only good for comparing with another.
+ */
+at: number, units: Array<UnitUsage>, };
+
+/**
+ * Null is what systemd doesn't count.
+ */
+export type UnitUsage = { file: string, 
+/**
+ * Processor time since it started, in microseconds.
+ */
+cpu: number | null, 
+/**
+ * In bytes.
+ */
+memory: number | null, 
+/**
+ * Up since when, in milliseconds since 1970.
+ */
+since: number | null, };
+
 /**
  * One message of `GET /api/events`. The first is a snapshot, also after
  * connecting again.
@@ -113,9 +156,27 @@ folder: string, kind: Kind, service: string,
  */
 image: string | null, 
 /**
+ * The file of the pod it's in. It may not exist.
+ */
+pod: string | null, 
+/**
+ * Where it can be reached.
+ */
+ports: Array<Port>, 
+/**
  * Null if systemd can't say, as for a template.
  */
 state: UnitState | null, };
+
+export type Port = { 
+/**
+ * On the machine: a number or a range. Null if podman picks one.
+ */
+host: string | null, 
+/**
+ * Inside the container.
+ */
+container: string, protocol: string, };
 
 export type Kind = "container" | "volume" | "network" | "pod" | "kube" | "build" | "image";
 

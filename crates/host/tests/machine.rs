@@ -374,6 +374,11 @@ async fn units() {
     assert_eq!(started.state.sub, "running");
     assert_eq!(started.problem, None);
     let details = systemd.details(&unit.service).await.unwrap();
+    // Not of the one that isn't up.
+    let both = [unit.service.clone(), broken.service.clone()];
+    let usage = systemd.usage(&both).await.unwrap();
+    assert_eq!(usage.keys().collect::<Vec<_>>(), [&unit.service]);
+    assert_eq!(usage[&unit.service].since, details.since);
     assert!(details.since.is_some() && !details.starts_at_boot);
 
     // Or it's stopped before the shell gets to ignoring the signal.

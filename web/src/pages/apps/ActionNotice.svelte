@@ -1,11 +1,12 @@
 <script lang="ts">
   import { Problem } from "../../api/client.ts";
-  import { unitHref, type UnitAddress } from "../../router.svelte.ts";
+  import type { UnitAddress } from "../../router.svelte.ts";
   import { actions } from "../../state/actions.svelte.ts";
   import { nameOf } from "../../status.ts";
   import Button from "../../ui/Button.svelte";
   import ErrorText from "../../ui/ErrorText.svelte";
   import Notice from "../../ui/Notice.svelte";
+  import { filters } from "./filters.svelte.ts";
 
   interface Props {
     address: UnitAddress;
@@ -36,7 +37,7 @@
         <Button onclick={() => actions.dismiss(address)}>Dismiss</Button>
         {#if code === "unitFailed" && logs}
           <a
-            href={unitHref(address, { tab: "logs", full: logs.full })}
+            href={filters.unit(address, { tab: "logs", full: logs.full })}
             class="flex min-h-11 items-center font-medium text-accent hover:underline mid:min-h-0"
           >
             See why in the logs
