@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use host::journal;
 use host::model::{self, LinkState, LiveUnit, Snapshot};
-use host::systemd::Active;
+use host::systemd::{self, Active};
 use host::{Error, SshProblem};
 use quadlet::UnitKind;
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,12 @@ pub(crate) enum ErrorCode {
     BadRequest,
     NoCsrfHeader,
     NotFound,
+    /// The machine is, so nothing was tried.
+    Offline,
+    /// The machine couldn't do it, or refused.
+    Machine,
+    /// It was done, but the unit isn't well.
+    UnitFailed,
     Internal,
 }
 
@@ -46,6 +52,21 @@ pub(crate) struct ErrorBody {
 #[cfg_attr(test, derive(TS))]
 pub(crate) struct Login {
     pub password: String,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct ActionRequest {
+    pub action: Action,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Action {
+    Start,
+    Stop,
+    Restart,
 }
 
 /// One message of `GET /api/events`. The first is a snapshot, also after
@@ -398,6 +419,16 @@ impl From<journal::LogLine> for LogLine {
     }
 }
 
+impl From<Action> for systemd::Action {
+    fn from(action: Action) -> Self {
+        match action {
+            Action::Start => Self::Start,
+            Action::Stop => Self::Stop,
+            Action::Restart => Self::Restart,
+        }
+    }
+}
+
 impl From<UnitKind> for Kind {
     fn from(kind: UnitKind) -> Self {
         match kind {
@@ -445,6 +476,8 @@ mod tests {
             ErrorCode,
             ErrorBody,
             Login,
+            ActionRequest,
+            Action,
             Event,
             Machine,
             Update,

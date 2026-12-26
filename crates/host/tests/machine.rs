@@ -299,6 +299,13 @@ async fn units() {
     let stubborn = "[Service]\nTimeoutStopSec=1\nExecStart=/bin/sh -c 'trap \"\" TERM; while :; do sleep 0.2; done'\n";
     let unit = TestUnit::new("stubborn", stubborn).await;
     let broken = TestUnit::new("broken", "[Service]\nExecStart=/bin/false\n").await;
+    // Each seems to have started, as a container does.
+    let ends = TestUnit::new("ends", "[Service]\nType=exec\nExecStart=/bin/true\n").await;
+    let task = TestUnit::new("task", "[Service]\nType=oneshot\nExecStart=/bin/true\n").await;
+    let again = "[Service]\nType=exec\nRestart=always\nRestartSec=200ms\nExecStart=/bin/false\n";
+    let again = TestUnit::new("again", again).await;
+    // Its start takes until it's stopped.
+    let slow = TestUnit::new("slow", "[Service]\nType=oneshot\nExecStart=/bin/sleep 60\n").await;
     let systemd = Systemd::connect(&unit.machine).await.unwrap();
     let mut changes = systemd.changes().await.unwrap();
     systemd.reload().await.unwrap();
@@ -317,6 +324,7 @@ async fn units() {
     let started = systemd.act(&unit.service, Action::Start).await.unwrap();
     assert_eq!(started.state.active, Active::Active);
     assert_eq!(started.state.sub, "running");
+    assert_eq!(started.problem, None);
     let details = systemd.details(&unit.service).await.unwrap();
     assert!(details.since.is_some() && !details.starts_at_boot);
 
@@ -324,12 +332,30 @@ async fn units() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let stopped = systemd.act(&unit.service, Action::Stop).await.unwrap();
     assert_eq!(stopped.state.active, Active::Inactive, "{stopped:?}");
+    assert_eq!(stopped.problem, None);
 
-    // The job is done, the service isn't running.
-    systemd.act(&broken.service, Action::Start).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let state = systemd.state(&broken.service).await.unwrap();
-    assert_eq!(state.active, Active::Failed);
+    // More often than systemd allows in so short a time.
+    for _ in 0..7 {
+        let outcome = systemd.act(&broken.service, Action::Restart).await.unwrap();
+        assert_eq!(outcome.state.active, Active::Failed);
+        let why = outcome.problem.as_deref();
+        assert_eq!(why, Some("the service failed: exit-code"));
+    }
+    let start = |unit: &TestUnit| {
+        let (systemd, service) = (&systemd, unit.service.clone());
+        async move { systemd.act(&service, Action::Start).await.unwrap().problem }
+    };
+    assert_eq!(start(&task).await, None);
+    let why = start(&ends).await;
+    assert_eq!(why.as_deref(), Some("it ended right after the start"));
+    assert!(start(&again).await.is_some());
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        systemd.act(&slow.service, Action::Stop).await.unwrap()
+    };
+    let (started, stopped) = tokio::join!(start(&slow), stop);
+    assert_eq!((started, stopped.problem), (None, None));
+    assert_eq!(stopped.state.active, Active::Inactive);
     let details = systemd.details(&broken.service).await.unwrap();
     assert_eq!(details.result, "exit-code");
     assert!(systemd.act(&missing, Action::Start).await.is_err());
@@ -350,8 +376,9 @@ async fn units() {
     assert!(seen.contains(&Active::Deactivating), "{seen:?}");
     assert_eq!(seen.last(), Some(&Active::Inactive), "{seen:?}");
     assert!(systemd.environment().await.unwrap().contains_key("PATH"));
-    unit.remove().await;
-    broken.remove().await;
+    for unit in [unit, broken, ends, task, again, slow] {
+        unit.remove().await;
+    }
 }
 
 /// Waits until the snapshot is as expected.

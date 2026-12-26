@@ -1,6 +1,6 @@
 // Generated from crates/server/src/types.rs by `just types`.
 
-export type ErrorCode = "notLoggedIn" | "wrongPassword" | "tooManyAttempts" | "badRequest" | "noCsrfHeader" | "notFound" | "internal";
+export type ErrorCode = "notLoggedIn" | "wrongPassword" | "tooManyAttempts" | "badRequest" | "noCsrfHeader" | "notFound" | "offline" | "machine" | "unitFailed" | "internal";
 
 /**
  * The body of every answer that isn't a success.
@@ -16,6 +16,10 @@ message: string,
 details: unknown, };
 
 export type Login = { password: string, };
+
+export type ActionRequest = { action: Action, };
+
+export type Action = "start" | "stop" | "restart";
 
 /**
  * One message of `GET /api/events`. The first is a snapshot, also after
