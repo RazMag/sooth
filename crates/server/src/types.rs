@@ -38,8 +38,12 @@ pub(crate) enum ErrorCode {
     Conflict,
     /// Podman couldn't read the text, so it wasn't written.
     Unreadable,
-    /// The file is written, but systemd couldn't read its units again.
+    /// The file is changed, but systemd couldn't read its units again.
     NotReloaded,
+    /// There is one of that name, or something else makes that service.
+    Exists,
+    /// Other quadlets need it, so it wasn't removed.
+    InUse,
     Internal,
 }
 
@@ -240,6 +244,18 @@ pub(crate) enum ActiveState {
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
 pub(crate) struct UnitDetails {
+    #[serde(flatten)]
+    pub file: FileText,
+    /// Files of the quadlets it refers to, as far as they exist.
+    pub uses: Vec<String>,
+    /// Files of the quadlets that refer to it.
+    #[serde(rename = "usedBy")]
+    pub used_by: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct FileText {
     /// The whole file.
     pub text: String,
     /// Which text it is. To be sent along when saving another.
@@ -262,9 +278,23 @@ pub(crate) struct Problem {
 #[cfg_attr(test, derive(TS))]
 pub(crate) struct CheckRequest {
     pub text: String,
+    pub place: Place,
 }
 
-/// What a text would do in place of the file. Only what is new: what podman
+/// Where a text to try out would be.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Place {
+    /// In place of the file.
+    Here,
+    /// The same, with the file in this folder.
+    MovedTo(String),
+    /// In a new file in this folder.
+    NewIn(String),
+}
+
+/// What a text would do. Only what is new: what podman
 /// already complains about now is left out.
 #[derive(Debug, Default, Serialize)]
 #[cfg_attr(test, derive(TS))]
@@ -276,6 +306,8 @@ pub(crate) struct Check {
     pub warnings: Vec<Complaint>,
     /// Services that would be gone.
     pub lost: Vec<String>,
+    /// Services that would do something else than now.
+    pub changed: Vec<String>,
 }
 
 /// Something podman says, in its own words.
@@ -291,7 +323,31 @@ pub(crate) struct Complaint {
 #[cfg_attr(test, derive(TS))]
 pub(crate) struct Save {
     pub text: String,
-    /// The [`hash`](UnitDetails::hash) of the text it's based on.
+    /// The [`hash`](FileText::hash) of the text it's based on.
+    pub hash: String,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Create {
+    /// With its ending.
+    pub file: String,
+    /// Empty for the quadlet folder itself. Made if there is none.
+    pub folder: String,
+    pub text: String,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Move {
+    /// Empty for the quadlet folder itself. Made if there is none.
+    pub folder: String,
+    pub hash: String,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Remove {
     pub hash: String,
 }
 
@@ -300,7 +356,7 @@ pub(crate) struct Save {
 #[cfg_attr(test, derive(TS))]
 pub(crate) struct Conflict {
     /// Null if the file is gone.
-    pub current: Option<UnitDetails>,
+    pub current: Option<FileText>,
 }
 
 /// One message of a unit's log. The first ones hold the end of what is there,
@@ -442,7 +498,7 @@ impl From<&LiveUnit> for Unit {
     }
 }
 
-impl From<&QuadletFile> for UnitDetails {
+impl From<&QuadletFile> for FileText {
     fn from(file: &QuadletFile) -> Self {
         let text = file.to_string();
         Self {
@@ -469,6 +525,7 @@ impl Check {
             errors: complaints(check.errors).collect(),
             warnings: complaints(check.warnings).collect(),
             lost: strings(&check.lost),
+            changed: strings(&check.changed),
         }
     }
 }
@@ -595,11 +652,16 @@ mod tests {
             UnitState,
             ActiveState,
             UnitDetails,
+            FileText,
             Problem,
             CheckRequest,
+            Place,
             Check,
             Complaint,
             Save,
+            Create,
+            Move,
+            Remove,
             Conflict,
             LogEvent,
             LogLine

@@ -18,7 +18,9 @@
     settings: "Settings",
   };
   const title = $derived(
-    router.unit ? nameOf(router.unit.file) : router.page ? TITLES[router.page] : "Not found",
+    router.creating
+      ? "New quadlet"
+      : router.unit ? nameOf(router.unit.file) : router.page ? TITLES[router.page] : "Not found",
   );
   /** Its list and side panel each scroll by themselves. */
   const panes = $derived(router.page === "apps");

@@ -26,6 +26,6 @@ pub mod systemd;
 
 pub use command::{Cmd, Output};
 pub use error::{Error, Result, SshProblem};
-pub use machine::{Follower, Machine, SaveError};
+pub use machine::{ChangeError, Follower, Machine};
 pub use ssh::SshHost;
 pub use transport::{Bus, Lines, Transport};

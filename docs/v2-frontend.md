@@ -277,6 +277,10 @@ diff. **Go on with my text** compares with the new file from then on, so the rev
 shows what of it would be replaced. **Discard my text** drops the edit. Nothing can be
 saved until one of them is chosen.
 
+**Move** and **Delete** are buttons beside Restart and Stop until there is a ⋯ menu, and
+open a dialog. A quadlet that others use can't be deleted: the dialog links to them.
+Moving warns if the file has paths that are relative to its folder.
+
 A menu item that changes the file, such as start at boot, goes straight to step 3.
 
 ### 4.4 Resources
@@ -306,7 +310,8 @@ the table in the middle; details on the right. All have machine, name and used b
 
 ### 4.5 New, Updates, Machines, Settings
 
-- **New:** kind, machine, folder and name; the editor with a starting template; an
+- **New** (built: the first part, at `/apps/new` in the panel): kind, machine, folder
+  and name; the editor with a starting template; an
   env file; and buttons that insert this machine's secrets, variables, volumes and
   networks. For a pod, which containers join it.
 - **Updates:** decisions on top, each with release notes and **Review switch**,

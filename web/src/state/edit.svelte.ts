@@ -1,6 +1,6 @@
-import { checkUnit, Problem, saveUnit } from "../api/client.ts";
-import type { Check, Conflict, UnitDetails } from "../api/types.ts";
-import { router, unitHref, unitOf, type UnitAddress } from "../router.svelte.ts";
+import { checkUnit, createUnit, Problem, saveUnit } from "../api/client.ts";
+import type { Check, Conflict, FileText } from "../api/types.ts";
+import { NEW, router, unitHref, unitOf, type UnitAddress } from "../router.svelte.ts";
 
 /** How long nothing has to be typed before the text is checked. */
 const PAUSE = 500;
@@ -12,10 +12,11 @@ interface Checked {
   problem?: Error;
 }
 
-/** The one file that is unlocked. It's kept here rather than in the page, so that
+/** The one file that is unlocked, or new. It's kept here rather than in the page, so that
  *  nothing is lost if one has to log in again in between. */
 class Edit {
   #at = $state.raw<UnitAddress>();
+  #folder = $state.raw<string>();
   #checked = $state.raw<Checked>();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #checking = false;
@@ -29,11 +30,19 @@ class Edit {
   saving = $state(false);
   failure = $state.raw<Error>();
   /** What the file says now if someone else has changed it, or null if it's gone. */
-  newer = $state.raw<UnitDetails | null>();
+  newer = $state.raw<FileText | null>();
   /** Someone tried to leave. */
   held = $state(false);
 
   readonly changed = $derived(this.#at !== undefined && this.text !== this.base.text);
+  readonly at = $derived(this.#at);
+  /** Where a new file goes. Undefined for one that is there. */
+  readonly folder = $derived(this.#folder);
+  readonly isNew = $derived(this.#folder !== undefined);
+  /** What the review compares with. */
+  readonly before = $derived(this.isNew ? "" : this.base.text);
+  /** A new file is worth creating as it was suggested. */
+  readonly reviewable = $derived(this.changed || this.isNew);
   /** Only what is about the text as it is now. */
   readonly checked = $derived(this.#checked?.text === this.text ? this.#checked : undefined);
 
@@ -48,9 +57,19 @@ class Edit {
     return this.#at !== undefined && unitHref(this.#at) === unitHref(unit);
   }
 
-  begin(unit: UnitAddress, { text, hash }: UnitDetails) {
+  begin(unit: UnitAddress, file: FileText) {
+    this.#open(unit, file);
+  }
+
+  /** Begins a file that doesn't exist yet. `text` is a suggestion. */
+  create(unit: UnitAddress, folder: string, text: string) {
+    this.#open(unit, { text, hash: "" }, folder);
+  }
+
+  #open(unit: UnitAddress, { text, hash }: Pick<FileText, "text" | "hash">, folder?: string) {
     this.close();
     this.#at = unit;
+    this.#folder = folder;
     this.base = { text, hash };
     this.text = text;
     void this.#check();
@@ -59,7 +78,7 @@ class Edit {
   close() {
     clearTimeout(this.#timer);
     this.#past.clear();
-    this.#at = this.#checked = this.failure = this.newer = undefined;
+    this.#at = this.#folder = this.#checked = this.failure = this.newer = undefined;
     this.base = { text: "", hash: "" };
     this.text = "";
     this.step = "write";
@@ -75,7 +94,7 @@ class Edit {
   }
 
   review() {
-    if (!this.changed) return;
+    if (!this.reviewable) return;
     this.held = false;
     this.step = "review";
     clearTimeout(this.#timer);
@@ -90,13 +109,13 @@ class Edit {
   }
 
   /** What the page has just read. */
-  seen(now: UnitDetails) {
-    if (!this.#at || this.saving || this.#past.has(now.hash)) return;
+  seen(now: FileText) {
+    if (!this.#at || this.isNew || this.saving || this.#past.has(now.hash)) return;
     if (now.hash === this.base.hash) this.newer = undefined;
     else this.#differs(now);
   }
 
-  #differs(now: UnitDetails | null) {
+  #differs(now: FileText | null) {
     this.newer = now;
     // Someone else had the same idea.
     if (now?.text === this.text) this.rebase();
@@ -124,7 +143,9 @@ class Edit {
     this.held = false;
     this.failure = undefined;
     try {
-      await saveUnit(at.machine, at.file, this.text, this.base.hash);
+      const { text } = this;
+      if (this.#folder === undefined) await saveUnit(at.machine, at.file, text, this.base.hash);
+      else await createUnit(at.machine, { file: at.file, folder: this.#folder, text });
       return true;
     } catch (e) {
       const problem = e as Error;
@@ -148,10 +169,11 @@ class Edit {
     const at = this.#at;
     if (this.#checking || !at || this.checked) return;
     const { text } = this;
+    const place = this.#folder === undefined ? "here" : { newIn: this.#folder };
     this.#checking = true;
     let checked: Checked;
     try {
-      checked = { text, result: await checkUnit(at.machine, at.file, text) };
+      checked = { text, result: await checkUnit(at.machine, at.file, text, place) };
     } catch (e) {
       checked = { text, problem: e as Error };
     }
@@ -164,7 +186,9 @@ class Edit {
   #mayLeave(to: URL): boolean {
     if (!this.#at) return true;
     const unit = unitOf(to.pathname);
-    const stays = unit && this.is(unit) && !to.searchParams.get("tab");
+    const stays = this.isNew
+      ? to.pathname === NEW
+      : unit && this.is(unit) && !to.searchParams.get("tab");
     if (stays) return true;
     if (this.changed || this.saving) {
       this.held = true;

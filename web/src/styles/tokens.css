@@ -23,6 +23,9 @@
   --color-added: light-dark(#dcf3e4, #173b29);
   --color-added-ink: light-dark(#0f5c36, #8fe6b6);
 
+  --color-scrim: light-dark(#181b21, #000000);
+  --shadow-dialog: 0 18px 50px light-dark(#181b2133, #00000099);
+
   --font-sans: "Geist Variable", system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, monospace;
 

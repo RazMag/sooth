@@ -12,15 +12,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
-use quadlet::ServiceName;
+use quadlet::{ServiceName, Unit};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::facts::Facts;
 use crate::files::{FilePath, Files, Revision, Stamp, Tree, WriteError};
-use crate::model::{LinkState, Snapshot, Update};
-use crate::systemd::{Change, Changes, Systemd, UnitState};
+use crate::model::{LinkState, LiveUnit, Snapshot, Update};
+use crate::systemd::{Action, Active, Change, Changes, Systemd, UnitState};
 use crate::watch::FolderWatch;
 use crate::{Error, Result, SshProblem, Transport};
 
@@ -43,12 +43,17 @@ const LAST_WORDS: Duration = Duration::from_secs(5);
 /// How long a change of our own may take to get into the snapshot.
 const SHOWN: Duration = Duration::from_secs(5);
 
+/// Why a change to a quadlet didn't work, or not completely.
 #[derive(Debug, thiserror::Error)]
-pub enum SaveError {
+pub enum ChangeError {
     /// The file is as it was.
     #[error(transparent)]
     Write(#[from] WriteError),
-    /// The file is written, but systemd goes on with the old one.
+    /// The service has to stop before its file can go, and didn't. The file is
+    /// as it was.
+    #[error("{0}")]
+    NotStopped(String),
+    /// The file is changed, but systemd goes on with what it knew.
     #[error(transparent)]
     NotReloaded(Error),
 }
@@ -118,20 +123,53 @@ impl Machine {
         path: &FilePath,
         text: &str,
         based_on: Option<&Revision>,
-    ) -> Result<(), SaveError> {
+    ) -> Result<(), ChangeError> {
         let systemd = self.systemd().map_err(WriteError::from)?;
-        let mut follower = self.follow();
+        let follower = self.follow();
         self.files.write(path, text, based_on).await?;
-        systemd.reload().await.map_err(SaveError::NotReloaded)?;
-        let is_there = |snapshot: &Snapshot| {
-            let mut units = snapshot.units.values();
-            units.any(|u| FilePath::of(&u.unit) == *path && u.unit.file.to_string() == text)
-        };
-        // Someone else may have changed it once more, so it can't be for ever.
-        let shown =
-            async { while !is_there(follower.snapshot()) && follower.next().await.is_some() {} };
-        let _ = tokio::time::timeout(SHOWN, shown).await;
-        Ok(())
+        reload(&systemd, follower, |snapshot| {
+            unit_at(snapshot, path).is_some_and(|unit| unit.file.to_string() == text)
+        })
+        .await
+    }
+
+    /// Puts a quadlet into another folder. Its service stays the same, and goes
+    /// on if it runs.
+    pub async fn move_to(
+        &self,
+        path: &FilePath,
+        to: &FilePath,
+        based_on: &Revision,
+    ) -> Result<(), ChangeError> {
+        let systemd = self.systemd().map_err(WriteError::from)?;
+        let follower = self.follow();
+        self.files.rename(path, to, based_on).await?;
+        reload(&systemd, follower, |snapshot| {
+            unit_at(snapshot, to).is_some()
+        })
+        .await
+    }
+
+    /// Stops a quadlet's service and removes the file. In this order, because
+    /// without the file systemd doesn't know how to stop it properly.
+    pub async fn remove(&self, live: &LiveUnit, based_on: &Revision) -> Result<(), ChangeError> {
+        let path = FilePath::of(&live.unit);
+        let systemd = self.systemd().map_err(WriteError::from)?;
+        // Nothing should stop for a file that stays.
+        let current = self.files.read(&path).await.map_err(WriteError::from)?;
+        if current.as_deref().map(Revision::of).as_ref() != Some(based_on) {
+            return Err(WriteError::Conflict { current }.into());
+        }
+        // Without a state there is nothing to stop: it's a template, say.
+        if live.state.is_some() {
+            stop(&systemd, &live.service).await?;
+        }
+        let follower = self.follow();
+        self.files.remove(&path, based_on).await?;
+        reload(&systemd, follower, |snapshot| {
+            unit_at(snapshot, &path).is_none()
+        })
+        .await
     }
 
     /// To run something else. [`Error::Offline`] if there is no connection.
@@ -151,6 +189,45 @@ impl Machine {
         let _ = (&mut self.task).await;
         self.files.transport().close().await;
     }
+}
+
+async fn stop(systemd: &Systemd, service: &ServiceName) -> Result<(), ChangeError> {
+    let not_stopped =
+        |why: String| ChangeError::NotStopped(format!("{service} didn't stop: {why}"));
+    let state = systemd.state(service).await;
+    if state.map_err(WriteError::from)?.active == Active::Inactive {
+        return Ok(());
+    }
+    let outcome = systemd.act(service, Action::Stop).await;
+    let outcome = outcome.map_err(|e| not_stopped(e.to_string()))?;
+    match outcome.problem {
+        Some(problem) => Err(not_stopped(problem)),
+        // Someone may have started it again meanwhile.
+        None if outcome.state.active != Active::Inactive => {
+            Err(not_stopped("it was started again".to_string()))
+        }
+        None => Ok(()),
+    }
+}
+
+/// Makes systemd read its units again, and waits until the change is in the
+/// snapshot too.
+async fn reload(
+    systemd: &Systemd,
+    mut follower: Follower,
+    is_shown: impl Fn(&Snapshot) -> bool,
+) -> Result<(), ChangeError> {
+    systemd.reload().await.map_err(ChangeError::NotReloaded)?;
+    // Someone else may have changed it once more, so it can't be for ever.
+    let shown =
+        async { while !is_shown(follower.snapshot()) && follower.next().await.is_some() {} };
+    let _ = tokio::time::timeout(SHOWN, shown).await;
+    Ok(())
+}
+
+fn unit_at<'a>(snapshot: &'a Snapshot, path: &FilePath) -> Option<&'a Unit> {
+    let mut units = snapshot.units.values().map(|live| &*live.unit);
+    units.find(|unit| FilePath::of(unit) == *path)
 }
 
 impl Drop for Machine {

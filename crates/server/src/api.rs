@@ -18,7 +18,7 @@ use crate::error::ApiError;
 use crate::events::events;
 use crate::machines::retry;
 use crate::types::{ErrorCode, Login};
-use crate::units::{act, check, logs, save, unit};
+use crate::units::{act, check, create, logs, relocate, remove, save, unit};
 use crate::web::web;
 use crate::{Config, Machines};
 
@@ -68,8 +68,13 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/events", get(events))
         .route("/api/session", get(session).delete(logout))
         .route("/api/machines/{machine}/retry", post(retry))
-        .route("/api/machines/{machine}/units/{file}", get(unit).put(save))
+        .route(
+            "/api/machines/{machine}/units/{file}",
+            get(unit).put(save).delete(remove),
+        )
+        .route("/api/machines/{machine}/units", post(create))
         .route("/api/machines/{machine}/units/{file}/check", post(check))
+        .route("/api/machines/{machine}/units/{file}/move", post(relocate))
         .route("/api/machines/{machine}/units/{file}/actions", post(act))
         .route("/api/machines/{machine}/units/{file}/logs", get(logs))
         .route_layer(middleware::from_fn_with_state(app.clone(), only_users));

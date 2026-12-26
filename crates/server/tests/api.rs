@@ -189,7 +189,14 @@ async fn changing_a_unit() {
             r#"{"action":"start"}"#,
             r#"{"action":"delete"}"#,
         ),
-        ("POST", "/check", r#"{"text":""}"#, "{}"),
+        (
+            "POST",
+            "/check",
+            r#"{"text":"","place":"here"}"#,
+            r#"{"text":""}"#,
+        ),
+        ("POST", "/move", r#"{"folder":"a","hash":""}"#, "{}"),
+        ("DELETE", "", r#"{"hash":""}"#, "{}"),
         ("PUT", "", r#"{"text":"","hash":""}"#, r#"{"text":""}"#),
     ] {
         let ask = |cookie: &str, csrf: bool, body: &str| {
@@ -318,4 +325,25 @@ async fn pages_run_nothing_from_elsewhere() {
         let nothing = error(server.get(path, "").await).await;
         assert_eq!(nothing, is(404, "notFound"), "{path}");
     }
+}
+
+#[tokio::test]
+async fn a_new_unit_needs_a_good_name() {
+    let server = Server::start();
+    let cookie = server.cookie().await;
+    let create = |file: &str, folder: &str, text: &str| {
+        let body = serde_json::json!({ "file": file, "folder": folder, "text": text });
+        let request = Request::post("/api/machines/local/units")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &cookie)
+            .header("x-sooth-csrf", "1");
+        server.ask(request.body(Body::from(body.to_string())).unwrap())
+    };
+    let good = "[Volume]\n";
+    for (file, folder) in [("a.txt", ""), ("../a.volume", ""), ("a.volume", "../b")] {
+        let refused = error(create(file, folder, good).await).await;
+        assert_eq!(refused, is(400, "badRequest"), "{file} {folder}");
+    }
+    let refused = error(create("a.volume", "", "nonsense").await).await;
+    assert_eq!(refused, is(422, "unreadable"));
 }

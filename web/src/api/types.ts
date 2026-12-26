@@ -1,6 +1,6 @@
 // Generated from crates/server/src/types.rs by `just types`.
 
-export type ErrorCode = "notLoggedIn" | "wrongPassword" | "tooManyAttempts" | "badRequest" | "noCsrfHeader" | "notFound" | "offline" | "machine" | "unitFailed" | "conflict" | "unreadable" | "notReloaded" | "internal";
+export type ErrorCode = "notLoggedIn" | "wrongPassword" | "tooManyAttempts" | "badRequest" | "noCsrfHeader" | "notFound" | "offline" | "machine" | "unitFailed" | "conflict" | "unreadable" | "notReloaded" | "exists" | "inUse" | "internal";
 
 /**
  * The body of every answer that isn't a success.
@@ -137,6 +137,24 @@ export type ActiveState = "active" | "reloading" | "inactive" | "failed" | "acti
  */
 export type UnitDetails = { 
 /**
+ * Files of the quadlets it refers to, as far as they exist.
+ */
+uses: Array<string>, 
+/**
+ * Files of the quadlets that refer to it.
+ */
+usedBy: Array<string>, 
+/**
+ * The whole file.
+ */
+text: string, 
+/**
+ * Which text it is. To be sent along when saving another.
+ */
+hash: string, problems: Array<Problem>, };
+
+export type FileText = { 
+/**
  * The whole file.
  */
 text: string, 
@@ -158,10 +176,15 @@ line: number, message: string, };
 /**
  * A text to try out: nothing is written.
  */
-export type CheckRequest = { text: string, };
+export type CheckRequest = { text: string, place: Place, };
 
 /**
- * What a text would do in place of the file. Only what is new: what podman
+ * Where a text to try out would be.
+ */
+export type Place = "here" | { "movedTo": string } | { "newIn": string };
+
+/**
+ * What a text would do. Only what is new: what podman
  * already complains about now is left out.
  */
 export type Check = { 
@@ -176,7 +199,11 @@ errors: Array<Complaint>, warnings: Array<Complaint>,
 /**
  * Services that would be gone.
  */
-lost: Array<string>, };
+lost: Array<string>, 
+/**
+ * Services that would do something else than now.
+ */
+changed: Array<string>, };
 
 /**
  * Something podman says, in its own words.
@@ -189,9 +216,27 @@ line: number | null, message: string, };
 
 export type Save = { text: string, 
 /**
- * The [`hash`](UnitDetails::hash) of the text it's based on.
+ * The [`hash`](FileText::hash) of the text it's based on.
  */
 hash: string, };
+
+export type Create = { 
+/**
+ * With its ending.
+ */
+file: string, 
+/**
+ * Empty for the quadlet folder itself. Made if there is none.
+ */
+folder: string, text: string, };
+
+export type Move = { 
+/**
+ * Empty for the quadlet folder itself. Made if there is none.
+ */
+folder: string, hash: string, };
+
+export type Remove = { hash: string, };
 
 /**
  * More about [`ErrorCode::Conflict`].
@@ -200,7 +245,7 @@ export type Conflict = {
 /**
  * Null if the file is gone.
  */
-current: UnitDetails | null, };
+current: FileText | null, };
 
 /**
  * One message of a unit's log. The first ones hold the end of what is there,

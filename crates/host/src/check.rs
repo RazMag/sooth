@@ -29,6 +29,9 @@ pub struct Check {
     /// that are removed or renamed, that's everything in the same folder as a
     /// file podman can't read.
     pub lost: Vec<ServiceName>,
+    /// Services that would do something else than now. A file that only moves
+    /// changes its service if it has paths that are relative to its folder.
+    pub changed: Vec<ServiceName>,
     /// The service podman makes of each quadlet.
     pub generated: BTreeMap<ServiceName, String>,
 }
@@ -102,7 +105,17 @@ fn read(output: &str) -> Option<Check> {
         .into_iter()
         .filter(|m| !known.contains(m))
         .partition(|m| m.starts_with("Warning: "));
+    // Where the file is makes no difference by itself.
+    let what_it_does = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|l| !l.starts_with("SourcePath="));
+        lines.map(str::to_string).collect()
+    };
+    let changed = before.iter().filter(|(service, text)| {
+        let after = generated.get(service);
+        after.is_some_and(|after| what_it_does(after) != what_it_does(text))
+    });
     Some(Check {
+        changed: changed.map(|(service, _)| service.clone()).collect(),
         errors,
         warnings,
         lost: before
@@ -171,6 +184,8 @@ mod tests {
                 errors: vec!["error loading \"b.container\", line 1".into()],
                 warnings: vec!["Warning: a.container specifies x".into()],
                 lost: vec![service("b.service")],
+                // It's only in another place.
+                changed: vec![],
                 generated: BTreeMap::from([(
                     service("a.service"),
                     "[Unit]\nSourcePath=/q/a.container\n".into()

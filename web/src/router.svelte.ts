@@ -54,6 +54,9 @@ export function unitHref({ machine, file }: UnitAddress, { tab, full }: View = {
   return query.size > 0 ? `${path}?${query}` : path;
 }
 
+/** Where a new quadlet is made. Machines aren't in the way: a unit has a file too. */
+export const NEW = "/apps/new";
+
 class Router {
   #path = $state(location.pathname);
   #search = $state(location.search);
@@ -62,6 +65,8 @@ class Router {
   // Compared by its text, so that another tab isn't another unit.
   readonly #unit = $derived(JSON.stringify(unitOf(this.#path)));
   readonly unit = $derived(JSON.parse(this.#unit) as UnitAddress | null);
+
+  readonly creating = $derived(this.#path === NEW);
 
   /** Whether one may leave for this address. Says no while there is something to lose. */
   guard: (to: URL) => boolean = () => true;

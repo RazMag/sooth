@@ -7,9 +7,10 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type {
-  Action, ActionRequest, Check, CheckRequest, Conflict, ErrorCode, Event, Problem, Save, Link, LogEvent, LogLine, Machine, Unit, UnitDetails, UnitState, Update,
+  Action, ActionRequest, Check, CheckRequest, Conflict, Create, ErrorCode, Event, FileText, Link, LogEvent, LogLine,
+  Machine, Move, Problem, Remove, Save, Unit, UnitDetails, UnitState, Update,
 } from "../src/api/types.ts";
-import { type MockMachine, type MockUnit, type Scenario, SCENARIOS } from "./data.ts";
+import { type MockMachine, type MockUnit, type Scenario, SCENARIOS, unit as newUnit } from "./data.ts";
 
 const HOUR = 3_600_000;
 const ONLINE: Link = { state: "online" };
@@ -51,8 +52,8 @@ class Journal {
   /** What was last asked of the unit. */
   asked: object | undefined;
 
-  constructor(readonly unit: MockUnit) {
-    if (unit.log === "silent" || unit.log === "unreadable") return;
+  constructor(readonly unit: MockUnit, isNew = false) {
+    if (isNew || unit.log === "silent" || unit.log === "unreadable") return;
     const now = Date.now();
     for (const age of [26 * HOUR, 3 * HOUR, HOUR / 4]) {
       this.begin(now - age);
@@ -138,19 +139,13 @@ class Mock {
 
   snapshot(): Event {
     const machines = this.#machines.map(({ mock, rev }): Machine => {
-      const folders = mock.units.map((unit) => unit.folder).filter((folder) => folder !== "");
       return {
         id: mock.id,
         rev,
         link: mock.link,
         facts: mock.facts,
         units: mock.units.map(sent),
-        folder: {
-          folders: [...new Set([...folders, ...(mock.emptyFolders ?? [])])].sort(),
-          dropIns: [],
-          notText: [],
-          ignored: [],
-        },
+        folder: folderOf(mock),
       };
     });
     return { type: "snapshot", machines };
@@ -177,12 +172,46 @@ class Mock {
   }
 
   /** Writes the file, and says what is in it if it isn't the one that was edited. */
-  async save(machineId: string, file: string, { text, hash }: Save): Promise<UnitDetails | null> {
+  async save(machineId: string, file: string, { text, hash }: Save): Promise<FileText | null> {
     await new Promise((done) => setTimeout(done, 600));
     const { unit } = this.find(machineId, file)!;
     if (detailsOf(unit).hash !== hash) return detailsOf(unit);
     this.#write(machineId, unit, text);
     return null;
+  }
+
+  machine(id: string): MockMachine | undefined {
+    return this.#machines.find(({ mock }) => mock.id === id)?.mock;
+  }
+
+  async create(id: string, { file, folder, text }: Create) {
+    await new Promise((done) => setTimeout(done, 600));
+    const machine = this.#machines.find(({ mock }) => mock.id === id)!;
+    const unit = newUnit(folder ? `${folder}/${file}` : file, null, {
+      state: { active: "inactive", sub: "dead", loaded: true },
+      log: "chatty",
+    });
+    machine.mock.units.push(unit);
+    machine.journals.set(file, new Journal(unit, true));
+    this.#write(id, unit, text);
+    this.#update(machine, { folder: folderOf(machine.mock) });
+  }
+
+  move(id: string, unit: MockUnit, folder: string) {
+    const machine = this.#machines.find(({ mock }) => mock.id === id)!;
+    // An emptied folder stays.
+    if (unit.folder) (machine.mock.emptyFolders ??= []).push(unit.folder);
+    unit.folder = folder;
+    this.#update(machine, { units: [sent(unit)], folder: folderOf(machine.mock) });
+  }
+
+  async remove(id: string, unit: MockUnit) {
+    const machine = this.#machines.find(({ mock }) => mock.id === id)!;
+    if (unit.state?.active === "active") await this.act(id, unit.file, "stop");
+    machine.mock.units = machine.mock.units.filter((other) => other !== unit);
+    machine.journals.delete(unit.file);
+    if (unit.folder) (machine.mock.emptyFolders ??= []).push(unit.folder);
+    this.#update(machine, { removed: [unit.file], folder: folderOf(machine.mock) });
   }
 
   #meddled = false;
@@ -283,13 +312,23 @@ class Mock {
 }
 
 const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
-const detailsOf = ({ text, problems }: MockUnit): UnitDetails => ({ text, problems, hash: hashOf(text) });
+const detailsOf = ({ text, problems }: MockUnit): FileText => ({ text, problems, hash: hashOf(text) });
+
+function folderOf(mock: MockMachine): Machine["folder"] {
+  const folders = mock.units.map((unit) => unit.folder).filter((folder) => folder !== "");
+  const all = new Set([...folders, ...(mock.emptyFolders ?? [])]);
+  return { folders: [...all].sort(), dropIns: [], notText: [], ignored: [] };
+}
+
+/** Whether the text of one names the file of the other. */
+const uses = (one: MockUnit, other: MockUnit) =>
+  one !== other && one.text.split(/[\n=,:]/).includes(other.file);
 
 const KEYS =
-  "Image ContainerName Pod PublishPort Volume Network Environment EnvironmentFile Secret Label AutoUpdate Exec HealthCmd Notify User UserNS Pull Yaml Driver ServiceName".split(" ");
+  "Image ContainerName Pod PublishPort Volume Network Environment EnvironmentFile Secret Label AutoUpdate Exec HealthCmd Notify User UserNS Pull Yaml Driver ServiceName ImageTag SetWorkingDirectory".split(" ");
 
 /** Roughly what podman would say. */
-function check({ file, service }: MockUnit, text: string): Check {
+function check({ file, service }: Pick<MockUnit, "file" | "service">, text: string): Check {
   const problems: Problem[] = [];
   const errors: Check["errors"] = [];
   const warnings: Check["warnings"] = [];
@@ -316,8 +355,8 @@ function check({ file, service }: MockUnit, text: string): Check {
       warnings.push({ line: null, message });
     }
   });
-  if (problems.length > 0) return { problems, errors: [], warnings: [], lost: [] };
-  return { problems, errors, warnings, lost: errors.length > 0 ? [service] : [] };
+  if (problems.length > 0) return { problems, errors: [], warnings: [], lost: [], changed: [] };
+  return { problems, errors, warnings, lost: errors.length > 0 ? [service] : [], changed: [] };
 }
 
 /** Without what the event stream doesn't have. */
@@ -373,19 +412,63 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
     return response.writeHead(204).end();
   }
 
-  const change = /^(PUT|POST) \/api\/machines\/([^/]+)\/units\/([^/]+?)(\/check)?$/.exec(route);
-  if (change && (change[1] === "POST") === (change[4] !== undefined)) {
-    const [id, name] = [change[2]!, change[3]!].map(decodeURIComponent) as [string, string];
-    const body = JSON.parse(await read(request)) as CheckRequest | Save;
+  const made = /^POST \/api\/machines\/([^/]+)\/units(?:\/([^/]+)\/check)?$/.exec(route);
+  if (made) {
+    const [id, name] = [made[1]!, made[2] ?? ""].map(decodeURIComponent) as [string, string];
+    const body = JSON.parse(await read(request)) as CheckRequest | Create;
+    const place = "place" in body ? body.place : { newIn: body.folder };
+    if (typeof place === "object" && "newIn" in place) {
+      const file = "file" in body ? body.file : name;
+      const there = mock.find(id, file);
+      if (mock.machine(id)?.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+      if (there) return refuse(response, 409, "exists", `${there.unit.folder}/${file} exists already`);
+      if (!/^[\w@-][\w@.-]*$/.test(file)) {
+        const message = `"${file}" can't be used as a name: use letters, digits, '_', '-', '.' and '@'`;
+        return refuse(response, 400, "badRequest", message);
+      }
+      if ("file" in body) {
+        await mock.create(id, body);
+        return response.writeHead(204).end();
+      }
+      await new Promise((done) => setTimeout(done, 300));
+      return json(response, 200, check({ file, service: file.replace(/\.\w+$/, ".service") }, body.text));
+    }
     const there = mock.find(id, name);
     if (!there) return refuse(response, 404, "notFound", `there is no ${name} on ${id}`);
     if (there.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
-    if (!("hash" in body)) {
-      mock.meddle(id, there.unit);
-      await new Promise((done) => setTimeout(done, 300));
-      return json(response, 200, check(there.unit, body.text));
+    const found = check(there.unit, body.text);
+    if (place === "here") mock.meddle(id, there.unit);
+    else if (body.text.includes("=./")) found.changed = [there.unit.service];
+    await new Promise((done) => setTimeout(done, 300));
+    return json(response, 200, found);
+  }
+
+  const filed = /^(DELETE|POST) \/api\/machines\/([^/]+)\/units\/([^/]+?)(\/move)?$/.exec(route);
+  if (filed && (filed[1] === "POST") === (filed[4] !== undefined)) {
+    const [id, name] = [filed[2]!, filed[3]!].map(decodeURIComponent) as [string, string];
+    const body = JSON.parse(await read(request)) as Move | Remove;
+    const there = mock.find(id, name);
+    if (!there) return refuse(response, 404, "notFound", `there is no ${name} on ${id}`);
+    if (there.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    await new Promise((done) => setTimeout(done, 600));
+    if ("folder" in body) mock.move(id, there.unit, body.folder);
+    else {
+      const users = mock.machine(id)!.units.filter((other) => uses(other, there.unit));
+      if (users.length > 0) {
+        return refuse(response, 409, "inUse", `${name} is used by ${users.map((u) => u.file).join(", ")}`);
+      }
+      await mock.remove(id, there.unit);
     }
-    const current = await mock.save(id, name, body);
+    return response.writeHead(204).end();
+  }
+
+  const saved = /^PUT \/api\/machines\/([^/]+)\/units\/([^/]+)$/.exec(route);
+  if (saved) {
+    const [id, name] = [saved[1]!, saved[2]!].map(decodeURIComponent) as [string, string];
+    const there = mock.find(id, name);
+    if (!there) return refuse(response, 404, "notFound", `there is no ${name} on ${id}`);
+    if (there.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    const current = await mock.save(id, name, JSON.parse(await read(request)) as Save);
     if (!current) return response.writeHead(204).end();
     const message = "the file has changed in the meantime";
     return json(response, 409, { code: "conflict", message, details: { current } satisfies Conflict });
@@ -396,7 +479,13 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
   const found = unit && mock.find(machine!, file!);
   if (!found) return refuse(response, 404, "notFound", `the mock has nothing at ${route}`);
   if (!unit[3]) {
-    return json(response, 200, detailsOf(found.unit));
+    const units = mock.machine(machine!)!.units;
+    const files = (which: (other: MockUnit) => boolean) => units.filter(which).map((other) => other.file);
+    return json(response, 200, {
+      ...detailsOf(found.unit),
+      uses: files((other) => uses(found.unit, other)),
+      usedBy: files((other) => uses(other, found.unit)),
+    } satisfies UnitDetails);
   }
   const failed = (message: string): LogEvent[] => [{ type: "failed", message }];
   const { link, journal } = found;
