@@ -1,5 +1,5 @@
 import type { Machine, Unit } from "../../api/types.ts";
-import { apps } from "../../status.ts";
+import { apps, nameOf } from "../../status.ts";
 
 export interface Folder {
   key: string;
@@ -19,7 +19,7 @@ export function folders(machines: Machine[]): Folder[] {
       key: `${machine.id}/${name}`,
       name,
       machine,
-      units: units.toSorted((a, b) => text.compare(a.file, b.file)),
+      units: units.toSorted((a, b) => text.compare(nameOf(a.file), nameOf(b.file))),
     }));
   });
   return all.sort(

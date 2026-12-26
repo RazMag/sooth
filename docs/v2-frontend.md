@@ -317,7 +317,7 @@ the table in the middle; details on the right. All have machine, name and used b
 | Loading | The page frame at once; rows when the first snapshot arrives. No spinner under 300 ms |
 | Nothing yet | One sentence and the button that adds the first one |
 | No match | "Nothing matches" and a button to clear the filter |
-| Machine offline | Rows stay, greyed, with "Last seen 10 min ago". Actions are off and say why |
+| Machine offline | Rows stay, greyed, with "Last seen 10 min ago". Actions are off and say why. **Try again** if sooth can't tell when it's solved |
 | Connection to sooth lost | A bar under the top bar. The page stays and reconnects by itself |
 | Working | The button pressed shows progress; the rest of the page stays usable |
 | Failed action | A notice where it happened, with podman's or systemd's own message |
@@ -348,8 +348,8 @@ only for failures and for actions the user started.
 
 ```text
 web/src/
-  main.ts  App.svelte  TopBar.svelte  router.svelte.ts  status.ts
-  api/         client.ts  events.ts  merge.ts  types.ts (generated from Rust)
+  main.ts  App.svelte  TopBar.svelte  router.svelte.ts  status.ts  highlight.ts  log.ts
+  api/         client.ts  events.ts  logs.ts  merge.ts  types.ts (generated from Rust)
   state/       machines.svelte.ts  session.svelte.ts  selection.svelte.ts  edit.svelte.ts
                theme.svelte.ts  clock.svelte.ts
   ui/          Button  Status  Badge  Notice  Table  Facts  Segmented  Tabs  Menu
@@ -430,7 +430,6 @@ Settle these when they are built, or mock them up first if they turn out awkward
 
 - A git sync that failed, and "Force resync"
 - A conflict: the file changed while it was being edited
-- "Latest run only" in logs
 - The bar for several selected rows, and its results
 - Choosing `local` instead of `registry` for automatic updates
 - Offering to pull an image that isn't there yet, to find its ports

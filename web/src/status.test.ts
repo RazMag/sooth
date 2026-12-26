@@ -48,6 +48,14 @@ test("folders by name, then machine, and those in none last", () => {
   expect(all.map((f) => f.key)).toEqual(["local/media", "nas/media", "nas/"]);
 });
 
+test("a name comes before longer ones that begin with it", () => {
+  const files = ["app-db.container", "app.container", "app2.container", "app.kube"];
+  const units = files.map((file) => unit(file, "", file.endsWith("kube") ? "kube" : "container"));
+  const [folder] = folders([machine("nas", units, online)]);
+  const names = folder!.units.map((u) => u.file.split(".")[0]);
+  expect(names).toEqual(["app", "app", "app-db", "app2"]);
+});
+
 test("what an offline machine last said isn't counted", () => {
   const units = [unit("a.container", "")];
   expect(counts([machine("a", units, online), machine("b", units, offline)]).running).toBe(1);

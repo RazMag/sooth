@@ -37,6 +37,14 @@ fn refused() -> Error {
     Error::Ssh(SshProblem::Refused("publickey".to_string()))
 }
 
+fn unknown_key() -> Error {
+    Error::Ssh(SshProblem::UnknownKey("nas".to_string()))
+}
+
+fn missing() -> Error {
+    Error::Missing("systemd-stdio-bridge".to_string())
+}
+
 impl Fake {
     fn new() -> Self {
         Self(Arc::new(Mutex::new(World {
@@ -366,9 +374,36 @@ async fn a_refused_login_is_not_hammered() {
 
     // The user has solved it.
     fake.world().down = None;
-    shared.retry.notify_one();
-    pass(1).await;
+    shared.retry().await;
     assert!(shared.snapshot.borrow().link.is_online());
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_only_a_person_can_solve_waits_for_one() {
+    for (why, when_opened) in [(missing as fn() -> Error, 1), (unknown_key, 0)] {
+        let fake = Fake::new();
+        fake.world().down = Some(why);
+        let shared = fake.start();
+        pass(24 * 60 * 60).await;
+        assert_eq!(fake.calls(), [("connect", 0)]);
+
+        // Opening the page is one more reason to try, unless it's about a key.
+        let _follower = shared.follow();
+        pass(60 * 60).await;
+        assert_eq!(fake.calls().len(), when_opened);
+
+        // Not solved yet. It says so by returning, as nothing has changed.
+        let rev = shared.snapshot.borrow().rev;
+        shared.retry().await;
+        assert_eq!(fake.calls().len(), 1);
+        assert_eq!(shared.snapshot.borrow().rev, rev);
+
+        fake.world().down = None;
+        shared.retry().await;
+        assert!(shared.snapshot.borrow().link.is_online());
+        // Nothing to do, so nothing to wait for.
+        shared.retry().await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

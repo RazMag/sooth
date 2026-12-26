@@ -28,8 +28,8 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, the live model |
 | `crates/sync` | Empty | Git update and applying it |
-| `crates/server` | Config, login, errors, event stream, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, plain Apps list, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `crates/server` | Config, login, errors, event stream, a unit's text and logs, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
+| `web/` | Login, top bar, plain Apps list with a read-only side panel, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -73,8 +73,11 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `Follower::next` compares the last snapshot it returned with the current one,
   so nobody can miss a change. A new field in `Snapshot` needs one in `Update`,
   `is_empty` and `changes_since`, or a change to it is never sent.
-- A refused login or unknown key is retried at most every minute, and following
-  the machine doesn't hurry it: that could lock the user out of their server.
+- `Retry::after` decides when to connect again by itself. Not at all if only a
+  person can solve it (a missing program, an unknown or changed key): that waits
+  for `Machine::retry`. A refused login is retried at most every minute, and
+  following the machine doesn't hurry it, or the user could be locked out of
+  their server. What `HELP` in `web/src/status.ts` promises has to match.
 - `machine/tests.rs` runs the task against a fake machine on a paused clock.
 - `FolderWatch` (inotify, this machine only) is just a hint to look sooner. The
   regular look at `Files::stamp` is what can be relied on.
@@ -88,12 +91,16 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 
 - `cargo run -p server` starts it, with the same `config.toml` and `SOOTH_`
   variables as v1. Use `SOOTH_CONFIG` and another `bind_addr` to try things.
-- Requests read the live models (`Machines`) and never wait for a machine.
+- Requests read the live models (`Machines`) and never wait for a machine. The
+  exceptions are a unit's log, which is only on the machine, and `retry`.
 - `api.rs` has the routes. A new one goes into `for_users`; anything outside it
   is open to everyone. Requests that change something need the header
   `x-sooth-csrf`, which `only_own_pages` checks for all routes.
 - A stream outlives the check that let it in, so it has to end with
-  `Session::over` and `App::shutdown`, as in `events.rs`.
+  `Session::over` and `App::shutdown`. Send every stream with `events::respond`,
+  which sees to that.
+- A browser can't read why a stream was refused. So `units::logs` says it in the
+  stream, as `LogEvent::Failed`, and nothing may follow that.
 - `types.rs` is all JSON that goes in or out. After a change run `just types`;
   a test fails while `web/src/api/types.ts` is out of date. A quadlet's text
   isn't in the event stream, because it can hold passwords.
@@ -108,18 +115,33 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 
 - `just dev2` builds everything and starts v2, with its settings in `dev.toml`
   (not in git: it can name real hosts).
+- `just mock [scenario]` shows it with made-up machines from `mock/data.ts`:
+  `full`, `trouble`, `empty`, `connecting` or `many`. No server, podman or
+  password. A new route or field needs its answer in `mock/server.ts`, and a new
+  state on screen its example in `mock/data.ts`. It doesn't replace trying things
+  with `just dev2`: nothing in it is real, and it has no content policy.
 - `just web` builds it, `just web-check` runs what CI does. While working on it,
   run `cargo run -p server` and `npm run dev` in `web/`; `SOOTH_URL` says where
   the server is if not on port 8420.
 - `state/machines.svelte.ts` is the copy of the server's model, and only the
   event stream writes to it. After an action, wait for the stream; don't change
   the page yourself. Machines are replaced, never changed in place.
-- `api/` and `status.ts` know nothing about Svelte, so they can be tested in Node.
+- `api/`, `status.ts`, `highlight.ts` and `log.ts` know nothing about Svelte, so
+  they can be tested in Node.
+- What is open is in the address, and only there: `router.unit` and `router.query`.
+  Build a unit's address with `unitHref`.
+- The event stream replaces a unit when its file changes, even if nothing in it
+  looks different. That is how the Quadlet tab knows to read the text again.
+- `highlight.ts` follows the reading rules of `crates/quadlet`. Change both.
+- Apps is as high as the window, and its list and panel scroll by themselves. The
+  other pages, and all pages on a phone, scroll as a whole.
 - Colours and sizes come from `styles/tokens.css`. Tailwind's own are switched
   off, and a test fails on a colour anywhere else.
 - `ui/` knows nothing about sooth and imports nothing from `pages/`.
 - A status is always a dot and a word. What was last known of a machine that is
   offline is shown greyed out, not as if it were true.
+- An error from the server is shown with `ErrorText`, unaltered: no capital, no
+  full stop, nothing put behind it. What to do about it is a sentence of ours below.
 - `size.mjs` fails the build if the first load is over 80 KB of JavaScript.
 
 ## Commands

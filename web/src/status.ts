@@ -51,15 +51,31 @@ const APPS: Kind[] = ["container", "kube"];
 export const apps = (machine: Machine): Unit[] =>
   machine.units.filter((unit) => APPS.includes(unit.kind));
 
-/** What to do about a machine that is offline. */
-export const HELP: Record<LinkProblem, string> = {
-  unknownKey: "Connect to it once with ssh on the machine sooth runs on, and accept its key.",
-  changedKey:
-    "It may have been reinstalled, or something is pretending to be it. Check before you accept the new key.",
-  loginRefused: "Check the user name, and that this machine's SSH key is allowed to log in there.",
-  unreachable: "Sooth keeps trying.",
-  missingProgram: "Install it there. Sooth keeps trying.",
-  other: "Sooth keeps trying.",
+interface Help {
+  /** What to do about it. */
+  text: string;
+  /** Sooth can't tell when it's solved, so there has to be a button. */
+  byHand: boolean;
+}
+
+/** For a machine that is offline. When sooth tries again by itself is decided in
+ *  crates/host/src/machine.rs. */
+export const HELP: Record<LinkProblem, Help> = {
+  unknownKey: {
+    text: "Connect to it once with ssh on the machine sooth runs on, and accept its key.",
+    byHand: true,
+  },
+  changedKey: {
+    text: "It may have been reinstalled, or something is pretending to be it. Check before you accept the new key.",
+    byHand: true,
+  },
+  loginRefused: {
+    text: "Check the user name, and that this machine's SSH key is allowed to log in there. Sooth tries again every few minutes.",
+    byHand: true,
+  },
+  missingProgram: { text: "Install it there, then try again.", byHand: true },
+  unreachable: { text: "Sooth keeps trying.", byHand: false },
+  other: { text: "Sooth keeps trying.", byHand: false },
 };
 
 export function counts(all: Machine[]): { running: number; failed: number } {
@@ -67,6 +83,9 @@ export function counts(all: Machine[]): { running: number; failed: number } {
   const count = (word: string) => online.filter((u) => statusOf(u.state).word === word).length;
   return { running: count("Running"), failed: count("Failed") };
 }
+
+/** What a unit is called on screen: its file without the ending. */
+export const nameOf = (file: string): string => file.slice(0, file.lastIndexOf("."));
 
 export function plural(count: number, one: string): string {
   return `${count} ${one}${count === 1 ? "" : "s"}`;

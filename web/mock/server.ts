@@ -1,0 +1,296 @@
+// Answers `/api` in place of sooth, with the machines from data.ts. Only for
+// `just mock`: nothing of this gets into a build.
+//
+// Any password logs in, except "wrong".
+
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Plugin } from "vite";
+import type {
+  ErrorCode, Event, Link, LogEvent, LogLine, Machine, Unit, UnitDetails, UnitState, Update,
+} from "../src/api/types.ts";
+import { type MockMachine, type MockUnit, type Scenario, SCENARIOS } from "./data.ts";
+
+const HOUR = 3_600_000;
+const ONLINE: Link = { state: "online" };
+const RUNNING: UnitState = { active: "active", sub: "running", loaded: true };
+/** The one in data.ts that never stays up. */
+const FLAKY = "zigbee2mqtt.container";
+
+class Streams<T> {
+  readonly #open = new Set<ServerResponse>();
+
+  add(response: ServerResponse, first: T[]) {
+    response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    response.write(":\n\n");
+    this.#open.add(response);
+    response.on("close", () => this.#open.delete(response));
+    for (const event of first) response.write(`data: ${JSON.stringify(event)}\n\n`);
+  }
+
+  send(event: T) {
+    for (const response of this.#open) response.write(`data: ${JSON.stringify(event)}\n\n`);
+  }
+
+  end() {
+    for (const response of this.#open) response.end();
+  }
+}
+
+/** A unit's log: some of the past, and what is added while the mock runs. */
+class Journal {
+  readonly streams = new Streams<LogEvent>();
+  readonly lines: LogLine[] = [];
+  #run = 0;
+
+  constructor(readonly unit: MockUnit) {
+    if (unit.log === "silent" || unit.log === "unreadable") return;
+    const now = Date.now();
+    for (const age of [26 * HOUR, 3 * HOUR, HOUR / 4]) {
+      this.begin(now - age);
+      for (let i = 1; i <= 40; i++) this.say(this.#words(i), now - age + i * 1_500);
+      if (age > HOUR || unit.state?.active === "failed") this.end(now - age + 70_000, unit.state?.active === "failed");
+    }
+  }
+
+  begin(time = Date.now()) {
+    this.#run++;
+    this.say(`Started ${this.unit.service} - ${this.unit.file}.`, time, "systemd");
+  }
+
+  end(time = Date.now(), failed = false) {
+    if (failed) {
+      this.say("\x1b[1;31mFATAL\x1b[0m can't open /data/config.yaml: permission denied", time);
+      this.say(`${this.unit.service}: Main process exited, code=exited, status=1/FAILURE`, time, "systemd");
+      this.say(`${this.unit.service}: Failed with result 'exit-code'.`, time, "systemd");
+    } else {
+      this.say(`Stopped ${this.unit.service} - ${this.unit.file}.`, time, "systemd");
+    }
+  }
+
+  say(message: string, time = Date.now(), program = this.unit.file.replace(/\..*/, "")) {
+    const line = { time, run: `run-${this.#run}`, program, message };
+    this.lines.push(line);
+    if (this.lines.length > 500) this.lines.shift();
+    this.streams.send({ type: "lines", lines: [line] });
+  }
+
+  #words(i: number): string {
+    switch (i % 8) {
+      case 1:
+        return `\x1b[32mINFO\x1b[0m listening on http://0.0.0.0:${8_000 + this.unit.file.length}`;
+      case 3:
+        return `\x1b[33mWARN\x1b[0m slow request: GET /items/${i * 37}?q=<b>not bold</b> took ${900 + i} ms`;
+      case 5:
+        return `\x1b[32mINFO\x1b[0m {"level":"info","user":"me","path":"/api/library/sections/all/refresh","agent":"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36","status":200,"bytes":${i * 991}}`;
+      case 6:
+        return "Traceback:\n    at refresh (library.js:120)\n    at async main (index.js:12)";
+      default:
+        return `\x1b[32mINFO\x1b[0m GET /items/${i * 37} 200 ${3 + (i % 9)} ms`;
+    }
+  }
+
+  #said = 40;
+  talk() {
+    this.say(this.#words(++this.#said));
+  }
+}
+
+interface Live {
+  tries: number;
+  mock: MockMachine;
+  rev: number;
+  journals: Map<string, Journal>;
+}
+
+class Mock {
+  readonly events = new Streams<Event>();
+  readonly #machines: Live[];
+  readonly #timers: NodeJS.Timeout[] = [];
+  loggedIn = true;
+
+  constructor(scenario: Scenario) {
+    this.#machines = SCENARIOS[scenario]().map((mock: MockMachine) => ({
+      mock,
+      tries: 0,
+      rev: 1,
+      journals: new Map(mock.units.map((unit) => [unit.file, new Journal(unit)])),
+    }));
+    this.#every(1_000, () => this.#talk("chatty"));
+    this.#every(50, () => this.#talk("flood"));
+    this.#every(12_000, () => this.#drop());
+    this.#every(5_000, () => this.#crash());
+  }
+
+  stop() {
+    for (const timer of this.#timers) clearInterval(timer);
+    this.events.end();
+    for (const { journals } of this.#machines) for (const j of journals.values()) j.streams.end();
+  }
+
+  snapshot(): Event {
+    const machines = this.#machines.map(({ mock, rev }): Machine => {
+      const folders = mock.units.map((unit) => unit.folder).filter((folder) => folder !== "");
+      return {
+        id: mock.id,
+        rev,
+        link: mock.link,
+        facts: mock.facts,
+        units: mock.units.map(sent),
+        folder: {
+          folders: [...new Set([...folders, ...(mock.emptyFolders ?? [])])].sort(),
+          dropIns: [],
+          notText: [],
+          ignored: [],
+        },
+      };
+    });
+    return { type: "snapshot", machines };
+  }
+
+  find(machine: string, file: string) {
+    const found = this.#machines.find(({ mock }) => mock.id === machine);
+    const journal = found?.journals.get(file);
+    return found && journal && { link: found.mock.link, unit: journal.unit, journal };
+  }
+
+  /** False if there is no such machine. Takes as long as a real one might. */
+  async retry(id: string): Promise<boolean> {
+    const machine = this.#machines.find(({ mock }) => mock.id === id);
+    if (!machine) return false;
+    await new Promise((done) => setTimeout(done, 1_000));
+    const { mock } = machine;
+    if (++machine.tries >= 2 && mock.solved && mock.link.state !== "online") {
+      mock.link = ONLINE;
+      mock.facts = mock.solved;
+      this.#update(machine, { link: mock.link, facts: mock.facts });
+    }
+    return true;
+  }
+
+  #every(ms: number, act: () => void) {
+    this.#timers.push(setInterval(act, ms));
+  }
+
+  #update(machine: Live, what: Partial<Update>) {
+    const since = machine.rev++;
+    const update = { machine: machine.mock.id, since, rev: machine.rev, units: [], removed: [], ...what };
+    this.events.send({ type: "update", ...update });
+  }
+
+  #talk(log: MockUnit["log"]) {
+    for (const { mock, journals } of this.#machines) {
+      if (mock.link.state !== "online") continue;
+      for (const j of journals.values()) {
+        if (j.unit.log === log && j.unit.state?.sub === "running") j.talk();
+      }
+    }
+  }
+
+  #drop() {
+    for (const machine of this.#machines.filter(({ mock }) => mock.drops)) {
+      const { mock, journals } = machine;
+      const problem = "unreachable" as const;
+      const message = `can't reach the machine: ssh: connect to host ${mock.id} port 22: Connection timed out`;
+      const gone: Link = { state: "offline", since: Date.now(), problem, message };
+      mock.link = mock.link.state === "online" ? gone : ONLINE;
+      this.#update(machine, { link: mock.link });
+      if (mock.link.state !== "online") {
+        for (const j of journals.values()) j.streams.send({ type: "failed", message });
+      }
+    }
+  }
+
+  /** Up for five seconds, then waiting five seconds for the next try. */
+  #crash() {
+    for (const machine of this.#machines) {
+      const journal = machine.journals.get(FLAKY);
+      if (!journal || machine.mock.link.state !== "online") continue;
+      const { unit } = journal;
+      const up = unit.state?.sub === "running";
+      unit.state = up ? { active: "activating", sub: "auto-restart", loaded: true } : RUNNING;
+      if (up) journal.end(undefined, true);
+      else journal.begin();
+      this.#update(machine, { units: [sent(unit)] });
+    }
+  }
+}
+
+/** Without what the event stream doesn't have. */
+function sent({ text: _, problems: __, log: ___, ...unit }: MockUnit): Unit {
+  return unit;
+}
+
+function json(response: ServerResponse, status: number, body: unknown) {
+  response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  response.end(JSON.stringify(body));
+}
+
+function refuse(response: ServerResponse, status: number, code: ErrorCode, message: string) {
+  json(response, status, { code, message, details: null });
+}
+
+async function read(request: IncomingMessage): Promise<string> {
+  let text = "";
+  for await (const chunk of request) text += chunk;
+  return text;
+}
+
+async function answer(mock: Mock, request: IncomingMessage, response: ServerResponse) {
+  const path = new URL(request.url ?? "/", "http://mock").pathname;
+  const route = `${request.method} ${path}`;
+  if (route === "POST /api/session") {
+    const { password } = JSON.parse(await read(request)) as { password: string };
+    if (password === "wrong") return refuse(response, 401, "wrongPassword", "that isn't the password");
+    mock.loggedIn = true;
+    return response.writeHead(204).end();
+  }
+  if (!mock.loggedIn) return refuse(response, 401, "notLoggedIn", "please log in");
+  if (route === "GET /api/session") return response.writeHead(204).end();
+  if (route === "DELETE /api/session") {
+    mock.loggedIn = false;
+    mock.events.end();
+    return response.writeHead(204).end();
+  }
+  if (route === "GET /api/events") return mock.events.add(response, [mock.snapshot()]);
+
+  const again = /^POST \/api\/machines\/([^/]+)\/retry$/.exec(route)?.[1];
+  if (again && (await mock.retry(decodeURIComponent(again)))) return response.writeHead(204).end();
+
+  const unit = /^GET \/api\/machines\/([^/]+)\/units\/([^/]+)(\/logs)?$/.exec(route);
+  const [machine, file] = [unit?.[1], unit?.[2]].map((part) => decodeURIComponent(part ?? ""));
+  const found = unit && mock.find(machine!, file!);
+  if (!found) return refuse(response, 404, "notFound", `the mock has nothing at ${route}`);
+  if (!unit[3]) {
+    const { text, problems } = found.unit;
+    return json(response, 200, { text, problems } satisfies UnitDetails);
+  }
+  const failed = (message: string): LogEvent[] => [{ type: "failed", message }];
+  const { link, journal } = found;
+  const first =
+    link.state !== "online"
+      ? failed("this machine is offline")
+      : found.unit.log === "unreadable"
+        ? failed("journalctl --user failed: No journal files were opened due to insufficient permissions.")
+        : journal.lines.length > 0
+          ? [{ type: "lines" as const, lines: journal.lines }]
+          : [];
+  journal.streams.add(response, first);
+}
+
+export function mockServer(name = "full"): Plugin {
+  if (!Object.hasOwn(SCENARIOS, name)) {
+    throw new Error(`There is no scenario "${name}", only ${Object.keys(SCENARIOS).join(", ")}.`);
+  }
+  return {
+    name: "sooth-mock",
+    apply: "serve",
+    configureServer(server) {
+      const mock = new Mock(name as Scenario);
+      server.httpServer?.once("close", () => mock.stop());
+      server.middlewares.use((request, response, next) => {
+        if (!request.url?.startsWith("/api/")) return next();
+        answer(mock, request, response).catch(next);
+      });
+    },
+  };
+}

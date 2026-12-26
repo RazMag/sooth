@@ -32,10 +32,10 @@ const LOOK_ALONE: Duration = Duration::from_secs(5 * 60);
 /// The first and the longest wait before connecting again. It never gives up:
 /// a reboot can take minutes.
 const RETRY: (Duration, Duration) = (Duration::from_secs(2), Duration::from_secs(15));
-/// The same for problems that somebody has to solve. Slow enough for a server
-/// that locks out whoever fails to log in five times in ten minutes. It's
-/// tried at all because a machine that is starting refuses logins too.
-const RETRY_UNSOLVED: (Duration, Duration) = (Duration::from_secs(60), Duration::from_secs(300));
+/// The same after a refused login. Slow enough for a server that locks out
+/// whoever fails to log in five times in ten minutes. It's tried at all because
+/// a machine that is starting refuses logins too.
+const RETRY_REFUSED: (Duration, Duration) = (Duration::from_secs(60), Duration::from_secs(300));
 
 /// How long to wait for the reason when a connection breaks.
 const LAST_WORDS: Duration = Duration::from_secs(5);
@@ -78,10 +78,11 @@ impl Machine {
         self.shared.follow()
     }
 
-    /// Tries to connect now rather than later, say because the user has just
-    /// accepted the machine's key.
-    pub fn retry(&self) {
-        self.shared.retry.notify_one();
+    /// Tries to connect now, say because the user has just accepted the
+    /// machine's key, and waits until that has worked or failed. The snapshot
+    /// says which.
+    pub async fn retry(&self) {
+        self.shared.retry().await;
     }
 
     /// To do something with the machine's units. [`Error::Offline`] if there
@@ -159,6 +160,8 @@ struct Shared {
     /// Someone has begun to follow.
     followed: Notify,
     retry: Notify,
+    /// Goes up when an attempt to connect has worked or failed.
+    attempts: watch::Sender<u64>,
 }
 
 impl Shared {
@@ -167,7 +170,22 @@ impl Shared {
             snapshot: watch::Sender::new(Arc::new(Snapshot::new())),
             followed: Notify::new(),
             retry: Notify::new(),
+            attempts: watch::Sender::new(0),
         }
+    }
+
+    async fn retry(&self) {
+        let mut attempts = self.attempts.subscribe();
+        if self.snapshot.borrow().link.is_online() {
+            return;
+        }
+        self.retry.notify_one();
+        // Fails only if there is nobody left to try.
+        let _ = attempts.changed().await;
+    }
+
+    fn attempted(&self) {
+        self.attempts.send_modify(|n| *n += 1);
     }
 
     fn follow(&self) -> Follower {
@@ -235,7 +253,7 @@ async fn run<C: Connect>(connect: C, shared: Arc<Shared>) {
         if shared.snapshot.borrow().link.is_online() {
             failures = 0;
         }
-        let unsolved = needs_someone(&why);
+        let retry = Retry::after(&why);
         shared.edit(|s| {
             let since = match s.link {
                 LinkState::Offline { since, .. } => since,
@@ -246,26 +264,47 @@ async fn run<C: Connect>(connect: C, shared: Arc<Shared>) {
                 why: Arc::new(why),
             };
         });
+        shared.attempted();
 
-        let (first, longest) = if unsolved { RETRY_UNSOLVED } else { RETRY };
-        let wait = (first * 2_u32.pow(failures.min(8))).min(longest);
-        failures += 1;
+        let pause = async {
+            let Some((first, longest)) = retry.pauses else {
+                return std::future::pending().await;
+            };
+            tokio::time::sleep((first * 2_u32.pow(failures.min(8))).min(longest)).await;
+        };
         tokio::select! {
-            () = tokio::time::sleep(wait) => {}
+            () = pause => {}
             () = shared.retry.notified() => {}
-            // Someone wants to see it now. Not if that could lock us out.
-            () = shared.followed.notified(), if !unsolved => {}
+            () = shared.followed.notified(), if retry.when_followed => {}
         }
+        failures += 1;
     }
 }
 
-/// Whether trying again soon is pointless, or even harmful.
-fn needs_someone(why: &Error) -> bool {
-    use SshProblem::{ChangedKey, Refused, UnknownKey};
-    matches!(
-        why,
-        Error::Ssh(UnknownKey(_) | ChangedKey(_) | Refused(_)) | Error::Missing(_)
-    )
+/// When to connect again without being asked to.
+struct Retry {
+    /// The first and the longest one. `None` if only a person can solve it, and
+    /// has to say so with [`Machine::retry`].
+    pauses: Option<(Duration, Duration)>,
+    /// Whether to do it at once when someone wants to see the machine. Not
+    /// where many attempts could lock us out.
+    when_followed: bool,
+}
+
+impl Retry {
+    fn after(why: &Error) -> Self {
+        use SshProblem::{ChangedKey, Refused, UnknownKey};
+        let (pauses, when_followed) = match why {
+            Error::Ssh(UnknownKey(_) | ChangedKey(_)) => (None, false),
+            Error::Ssh(Refused(_)) => (Some(RETRY_REFUSED), false),
+            Error::Missing(_) => (None, true),
+            _ => (Some(RETRY), true),
+        };
+        Self {
+            pauses,
+            when_followed,
+        }
+    }
 }
 
 /// Keeps the snapshot up to date until something fails, and says what. Any
@@ -285,6 +324,7 @@ async fn keep_up<S: Session>(
     next.facts = Some(Arc::new(facts));
     next.link = LinkState::Online;
     shared.edit(|s| *s = next);
+    shared.attempted();
 
     loop {
         let followed = shared.snapshot.receiver_count() > 0;

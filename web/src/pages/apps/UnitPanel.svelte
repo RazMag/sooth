@@ -1,0 +1,101 @@
+<script lang="ts">
+  import ArrowLeft from "@lucide/svelte/icons/arrow-left";
+  import Maximize2 from "@lucide/svelte/icons/maximize-2";
+  import Minimize2 from "@lucide/svelte/icons/minimize-2";
+  import X from "@lucide/svelte/icons/x";
+  import { router, unitHref, type UnitAddress } from "../../router.svelte.ts";
+  import { machines } from "../../state/machines.svelte.ts";
+  import { nameOf, statusOf } from "../../status.ts";
+  import Facts from "../../ui/Facts.svelte";
+  import Status from "../../ui/Status.svelte";
+  import Tabs from "../../ui/Tabs.svelte";
+  import MachineNotice from "../MachineNotice.svelte";
+  import LogsTab from "./LogsTab.svelte";
+  import QuadletTab from "./QuadletTab.svelte";
+
+  interface Props {
+    address: UnitAddress;
+    /** Whether it takes the whole page. */
+    full: boolean;
+  }
+  let { address, full }: Props = $props();
+
+  const machine = $derived(machines.all.find((m) => m.id === address.machine));
+  const unit = $derived(machine?.units.find((u) => u.file === address.file));
+  const online = $derived(machine?.link.state === "online");
+  const old = $derived(machines.link === "lost" || !online);
+  /** It may still turn up. */
+  const waiting = $derived(
+    machines.link === "connecting" || (machine && !machine.facts && machine.link.state === "connecting"),
+  );
+  const tab = $derived(router.query.get("tab") === "logs" ? "logs" : null);
+  const facts = $derived([
+    { label: "Machine", value: address.machine },
+    { label: "Folder", value: unit?.folder || "None" },
+    ...(unit?.image ? [{ label: "Image", value: unit.image }] : []),
+  ]);
+
+  const ICON = "flex size-11 items-center justify-center rounded-box text-muted hover:bg-raised hover:text-ink mid:size-9.5";
+</script>
+
+<div class="flex min-h-0 flex-1 flex-col px-4 pt-4 pb-24 mid:px-5 mid:pb-5">
+  <a
+    href="/apps"
+    class={["mb-2 flex min-h-11 items-center gap-1.5 self-start font-medium text-accent mid:min-h-0", !full && "wide:hidden"]}
+  >
+    <ArrowLeft size={18} aria-hidden="true" /> Apps
+  </a>
+  <div class="flex items-start gap-2">
+    <!-- Gets the focus when the panel hides the list. -->
+    <h2 class="min-w-0 flex-1 text-panel tracking-[-0.015em] outline-none wrap-anywhere" tabindex="-1" data-title>
+      {nameOf(address.file)}
+    </h2>
+    <a
+      href={unitHref(address, { tab, full: !full })}
+      class={[ICON, "hidden wide:flex"]}
+      title={full ? "Show beside the list" : "Show as a page"}
+      aria-label={full ? "Show beside the list" : "Show as a page"}
+    >
+      {#if full}<Minimize2 size={18} aria-hidden="true" />{:else}<Maximize2 size={18} aria-hidden="true" />{/if}
+    </a>
+    <a href="/apps" class={[ICON, "hidden wide:flex"]} title="Close" aria-label="Close">
+      <X size={20} aria-hidden="true" />
+    </a>
+  </div>
+
+  {#if machine}
+    <!-- Otherwise the list beside it says so. -->
+    <div class={["mt-3 empty:hidden", !full && "wide:hidden"]}><MachineNotice {machine} /></div>
+  {/if}
+  {#if unit}
+    <div class="mt-1"><Status {...statusOf(unit.state)} {old} /></div>
+    <div class="mt-4"><Facts {facts} /></div>
+    <div class="mt-4">
+      <Tabs
+        label="About {nameOf(address.file)}"
+        tabs={[
+          { label: "Quadlet", href: unitHref(address, { full }), current: tab === null },
+          { label: "Logs", href: unitHref(address, { tab: "logs", full }), current: tab === "logs" },
+        ]}
+      />
+    </div>
+    <!-- Another unit is another file and another log: nothing is kept. -->
+    {#key `${address.machine}/${address.file}`}
+      <div class="-mx-1 min-h-0 flex-1 px-1 pt-4 mid:overflow-y-auto">
+        {#if tab === "logs"}
+          <LogsTab machine={address.machine} file={address.file} {online} />
+        {:else}
+          <QuadletTab machine={address.machine} {unit} />
+        {/if}
+      </div>
+    {/key}
+  {:else if waiting}
+    <p class="mt-2 text-muted">Connecting…</p>
+  {:else if !machine}
+    <p class="mt-2">There is no machine called {address.machine}.</p>
+  {:else}
+    <p class="mt-2">
+      {machine.facts ? `There is no ${address.file} on ${machine.id}.` : `What is on ${machine.id} isn't known yet.`}
+    </p>
+  {/if}
+</div>
