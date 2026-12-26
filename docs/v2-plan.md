@@ -195,12 +195,16 @@ fails if the generated file is out of date.
 |---|---|
 | `GET /api/events` | Snapshot, then changes, for all machines. Ends with the login |
 | `GET`, `POST`, `DELETE /api/session` | Whether one is logged in; log in; log out |
-| `GET /api/machines/{m}/units/{file}` | Text, its hash, the lines podman can't read, what it uses and what uses it. Later also drop-ins, generated service |
+| `GET /api/machines/{m}/units/{file}` | Text, its hash, the lines podman can't read, what it uses and what uses it, its drop-ins, and the files that are only about it. Later also the generated service |
 | `POST .../units/{file}/check` | What a text would do in place of the file, in another folder or in a new file: unreadable lines, podman's errors and warnings, services that would be gone or different. Writes nothing. The browser works out the diff |
 | `PUT .../units/{file}` | Write, with the base hash, and reload systemd. `conflict` with the current text if the file has another hash, `unreadable` if podman couldn't read it, `notReloaded` if it's written but systemd still has the old one |
 | `POST /api/machines/{m}/units` | Write a new quadlet. `exists` if the name, or the service it would make, is taken |
-| `POST .../units/{file}/move` | Put it into another folder. What runs isn't touched |
-| `DELETE .../units/{file}` | With the hash: stop the service, remove the file, reload. `inUse` if another quadlet refers to it. 202 if it takes longer than 45 s |
+| `POST .../units/{file}/move` | Put it into another folder, with the files that are only about it. What runs isn't touched |
+| `DELETE .../units/{file}` | With the hash: stop the service, remove the file, reload. `own` also removes the files that are only about it. `inUse` if another quadlet refers to it. 202 if it takes longer than 45 s |
+| `GET`, `POST`, `DELETE .../units/{file}/env` | The env files of a container with their text, never kept by the browser; create the first one, with its line in the quadlet; take one out, and remove the file if no other container uses it |
+| `PUT`, `DELETE /api/machines/{m}/files`, `POST .../files/check` | The same for a drop-in or an env file as for a quadlet. Only drop-ins and env files that a container names, never another file |
+| `POST /api/machines/{m}/folders/check`, `.../folders/move` | What another name or place for a folder would do; rename it. What runs isn't touched |
+| `DELETE /api/machines/{m}/folders` | Remove an empty folder |
 | `POST .../units/{file}/actions` | `start`, `stop`, `restart`. Answers when it's over: 204 if the unit is then well, `unitFailed` if not, 202 if it takes longer than 45 s |
 | `POST /api/actions` | The same action on several units. Answers with a stream: the result of each as soon as it's over |
 | `GET /api/machines/{m}/usage?file=…` | CPU time, memory and since when, for up to 200 units that are up. The browser works out the percentage from two answers |
@@ -548,7 +552,7 @@ fails, change section 5.2 before phase 5; nothing earlier depends on it.
       and their tests.
       Reading was checked against podman's generator, which differs from v1 in several
       ways; `AGENTS.md` lists them. Not ported: v1's pod tree helpers, which the new Apps
-      list doesn't need, and env file parsing, which comes with the Env file tab.
+      list doesn't need.
 - [x] `host`: both transports, systemd, files, podman, journal. Secrets,
       registry logins, `environment.d` and image update checks follow with
       their pages.
@@ -571,9 +575,8 @@ survives the SSH machine rebooting. **Done.**
       the lines podman can't read, live logs, start, stop and restart, and editing
       with the lock, check, diff and conflicts. Editor help is still to come.
 - [x] The write path from section 4.4, including the staged check.
-- [ ] Create, delete, move, folders, env files, drop-ins, live logs.
-      **Begun:** creating, moving and deleting quadlets, and live logs. A folder is made
-      by using it. Renaming and removing folders, env files and drop-ins are to come.
+- [x] Create, delete, move, folders, env files, drop-ins, live logs. A folder is made by
+      using it.
 - [ ] Ctrl+K, keyboard use, phone layout.
 
 **Done when** you can manage your own machines with it instead of v1, without git
