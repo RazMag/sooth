@@ -1,6 +1,6 @@
 // What to call a unit's state, and how to talk about machines.
 
-import type { Kind, Link, LinkProblem, Machine, Unit, UnitState } from "./api/types.ts";
+import type { Action, Kind, Link, LinkProblem, Machine, Unit, UnitState } from "./api/types.ts";
 
 export type Tone = "ok" | "bad" | "warn" | "quiet";
 
@@ -34,6 +34,38 @@ export function statusOf(state: UnitState | null): Status {
       return { word: "Unknown", tone: "quiet" };
   }
 }
+
+/** What can be asked of a unit in this state. Never both start and restart. */
+export function allowed(state: UnitState | null): Action[] {
+  switch (state?.active) {
+    case "active":
+    case "reloading":
+      // One that runs without its file can still be stopped, but not come back.
+      return state.loaded ? ["restart", "stop"] : ["stop"];
+    case "activating":
+      return state.sub.startsWith("auto-restart") ? ["restart", "stop"] : ["stop"];
+    case "failed":
+      return state.loaded ? ["restart"] : [];
+    case "inactive":
+      return state.loaded ? ["start"] : [];
+    default:
+      return [];
+  }
+}
+
+/** Why a unit can't be started, where its status doesn't say it. */
+export function whyNot(state: UnitState | null): string | undefined {
+  if (!state) return "This is a template, or a file that makes no service.";
+  if (!state.loaded) return "Systemd doesn't know this service. Podman may not be able to read its file.";
+  return undefined;
+}
+
+/** While it's being done. */
+export const DOING: Record<Action, string> = {
+  start: "Starting…",
+  stop: "Stopping…",
+  restart: "Restarting…",
+};
 
 export function linkStatus(link: Link): Status {
   switch (link.state) {

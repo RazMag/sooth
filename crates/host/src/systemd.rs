@@ -7,17 +7,25 @@ use futures_util::StreamExt;
 use quadlet::ServiceName;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use zbus::fdo::PropertiesProxy;
+use zbus::names::InterfaceName;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
 use zbus::{MatchRule, Message, MessageStream, message};
 
 use crate::{Bus, Error, Result, Transport};
 
 const UNIT_INTERFACE: &str = "org.freedesktop.systemd1.Unit";
+const SERVICE_INTERFACE: &str = "org.freedesktop.systemd1.Service";
 const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit";
 
 /// How long to wait for a unit to start or stop. Podman may have to download
 /// an image first.
 const JOB: Duration = Duration::from_secs(15 * 60);
+
+/// How long to wait after a start before believing it. For systemd a container
+/// has started once it runs, also if it finds nothing but mistakes in its
+/// settings and gives up at once.
+const SETTLE: Duration = Duration::from_secs(1);
 
 /// name, description, load state, active state, sub state, followed unit,
 /// object path, job id, job type, job path
@@ -120,11 +128,44 @@ pub enum Action {
 /// What became of an [`Action`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
-    /// systemd's word for how the job ended. `done` only means that it was
-    /// carried out: a container that starts and exits at once is `done` too.
-    /// [`state`](Self::state) has the truth.
-    pub result: String,
+    /// Shortly afterwards.
     pub state: UnitState,
+    /// Why it didn't work, if it didn't. `None` too if another action took its
+    /// place, such as a stop during a slow start.
+    pub problem: Option<String>,
+}
+
+/// How a service has been doing since it was last started by hand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Run {
+    /// See [`Details::result`].
+    result: String,
+    /// How often systemd has started it again by itself.
+    restarts: u32,
+    /// It's meant to do something and end.
+    oneshot: bool,
+}
+
+/// `job` is systemd's word for how the job ended. `done` only means that it was
+/// carried out, not that the service is well.
+fn problem(action: Action, job: &str, state: &UnitState, run: &Run) -> Option<String> {
+    let failed = state.active == Active::Failed || state.sub.starts_with("auto-restart");
+    match (action, job) {
+        (_, "canceled") | (Action::Stop, "done") => None,
+        (_, "dependency") => Some("something it needs didn't start".to_string()),
+        (Action::Start | Action::Restart, _) if failed => Some(match &*run.result {
+            "" | "success" => "the service failed".to_string(),
+            result => format!("the service failed: {result}"),
+        }),
+        (_, "done") if run.restarts > 0 => {
+            Some("it stopped right after the start, and systemd started it again".to_string())
+        }
+        (_, "done") if state.active == Active::Inactive && !run.oneshot => {
+            Some("it ended right after the start".to_string())
+        }
+        (_, "done") => None,
+        (_, job) => Some(format!("systemd ended the job as: {job}")),
+    }
 }
 
 /// Something that happened on the machine.
@@ -197,19 +238,37 @@ impl Systemd {
         })
     }
 
-    pub async fn details(&self, service: &ServiceName) -> Result<Details> {
+    async fn properties(&self, service: &ServiceName) -> Result<PropertiesProxy<'_>> {
         let path = self.manager.load_unit(service.as_str()).await?;
-        let properties = zbus::fdo::PropertiesProxy::builder(&self.bus.connection)
+        Ok(PropertiesProxy::builder(&self.bus.connection)
             .destination("org.freedesktop.systemd1")?
             .path(path)?
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()
-            .await?;
-        let service_interface = "org.freedesktop.systemd1.Service";
+            .await?)
+    }
+
+    async fn run(&self, service: &ServiceName) -> Result<Run> {
+        let properties = self.properties(service).await?;
+        let interface = InterfaceName::from_static_str_unchecked(SERVICE_INTERFACE);
+        let (result, restarts, kind) = tokio::try_join!(
+            properties.get(interface.clone(), "Result"),
+            properties.get(interface.clone(), "NRestarts"),
+            properties.get(interface, "Type"),
+        )?;
+        Ok(Run {
+            result: String::try_from(result).unwrap_or_default(),
+            restarts: u32::try_from(restarts).unwrap_or_default(),
+            oneshot: String::try_from(kind).is_ok_and(|kind| kind == "oneshot"),
+        })
+    }
+
+    pub async fn details(&self, service: &ServiceName) -> Result<Details> {
+        let properties = self.properties(service).await?;
         let (unit, result) = tokio::try_join!(
-            properties.get_all(UNIT_INTERFACE.try_into().map_err(zbus::Error::from)?),
+            properties.get_all(InterfaceName::from_static_str_unchecked(UNIT_INTERFACE)),
             properties.get(
-                service_interface.try_into().map_err(zbus::Error::from)?,
+                InterfaceName::from_static_str_unchecked(SERVICE_INTERFACE),
                 "Result"
             ),
         )?;
@@ -224,8 +283,15 @@ impl Systemd {
         })
     }
 
-    /// Starts, stops or restarts a service, and waits until that is over.
+    /// Starts, stops or restarts a service, and waits until that is over. An
+    /// error means that systemd couldn't be asked, or refused. If this is
+    /// dropped, systemd carries on, but nobody tidies up after it.
     pub async fn act(&self, service: &ServiceName, action: Action) -> Result<Outcome> {
+        if action != Action::Stop {
+            // systemd refuses to start what has failed too often. That is meant
+            // for its own attempts, not for a person's. Nothing to forget is fine.
+            let _ = self.manager.reset_failed_unit(service.as_str()).await;
+        }
         // Listen first, so that a job that ends at once isn't missed.
         let mut removed = self.manager.receive_job_removed().await?;
         let name = service.as_str();
@@ -243,7 +309,7 @@ impl Systemd {
             }
             Err(self.lost().await)
         };
-        let result = tokio::time::timeout(JOB, finished)
+        let job = tokio::time::timeout(JOB, finished)
             .await
             .unwrap_or_else(|_| {
                 Err(Error::Timeout {
@@ -251,14 +317,21 @@ impl Systemd {
                     after: JOB,
                 })
             })?;
+        // Signals nobody picks up would block the replies.
+        drop(removed);
+        if action != Action::Stop && job == "done" {
+            tokio::time::sleep(SETTLE).await;
+        }
         let mut state = self.state(service).await?;
+        let run = self.run(service).await?;
+        let problem = problem(action, &job, &state, &run);
         // A container that ignores the stop signal is killed, which systemd
         // counts as a failure. The user asked for it to stop, and it did.
         if action == Action::Stop && state.active == Active::Failed {
             self.manager.reset_failed_unit(name).await?;
             state = self.state(service).await?;
         }
-        Ok(Outcome { result, state })
+        Ok(Outcome { state, problem })
     }
 
     /// Makes systemd read its units again, which runs podman's generator.
@@ -378,6 +451,44 @@ fn unit_name(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn done_does_not_mean_well() {
+        let state = |active, sub: &str| UnitState {
+            loaded: true,
+            active,
+            sub: sub.to_string(),
+        };
+        let run = |result: &str, restarts, oneshot| Run {
+            result: result.to_string(),
+            restarts,
+            oneshot,
+        };
+        let running = state(Active::Active, "running");
+        let stopped = state(Active::Inactive, "dead");
+        let failed = state(Active::Failed, "failed");
+        let waiting = state(Active::Activating, "auto-restart");
+        let well = run("success", 0, false);
+        let bad = run("exit-code", 0, false);
+        let task = run("success", 0, true);
+        let again = run("success", 1, false);
+        let start = |job, state, run| problem(Action::Start, job, state, run);
+
+        assert_eq!(start("done", &running, &well), None);
+        assert_eq!(start("done", &stopped, &task), None);
+        assert_eq!(start("canceled", &stopped, &well), None);
+        let why = Some("the service failed: exit-code".to_string());
+        assert_eq!(start("failed", &failed, &bad), why);
+        assert_eq!(start("done", &failed, &bad), why);
+        assert_eq!(start("done", &waiting, &bad), why);
+        assert!(start("done", &running, &again).is_some());
+        assert!(start("done", &stopped, &well).is_some());
+        assert!(start("dependency", &stopped, &well).is_some());
+
+        // Killed, because it ignored the stop signal.
+        assert_eq!(problem(Action::Stop, "done", &failed, &bad), None);
+        assert!(problem(Action::Stop, "timeout", &running, &well).is_some());
+    }
 
     #[test]
     fn unit_names_from_paths() {

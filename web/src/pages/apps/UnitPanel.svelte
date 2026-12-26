@@ -10,8 +10,10 @@
   import Status from "../../ui/Status.svelte";
   import Tabs from "../../ui/Tabs.svelte";
   import MachineNotice from "../MachineNotice.svelte";
+  import ActionNotice from "./ActionNotice.svelte";
   import LogsTab from "./LogsTab.svelte";
   import QuadletTab from "./QuadletTab.svelte";
+  import UnitActions from "./UnitActions.svelte";
 
   interface Props {
     address: UnitAddress;
@@ -24,6 +26,13 @@
   const unit = $derived(machine?.units.find((u) => u.file === address.file));
   const online = $derived(machine?.link.state === "online");
   const old = $derived(machines.link === "lost" || !online);
+  const away = $derived(
+    machines.link === "lost"
+      ? "There is no connection to sooth."
+      : online
+        ? undefined
+        : `${address.machine} is offline.`,
+  );
   /** It may still turn up. */
   const waiting = $derived(
     machines.link === "connecting" || (machine && !machine.facts && machine.link.state === "connecting"),
@@ -68,7 +77,10 @@
     <div class={["mt-3 empty:hidden", !full && "wide:hidden"]}><MachineNotice {machine} /></div>
   {/if}
   {#if unit}
-    <div class="mt-1"><Status {...statusOf(unit.state)} {old} /></div>
+    <!-- Read out when it changes. -->
+    <div class="mt-1" role="status"><Status {...statusOf(unit.state)} {old} /></div>
+    <div class="mt-3"><UnitActions {address} state={unit.state} {away} /></div>
+    <div class="mt-3 empty:hidden"><ActionNotice {address} logs={tab === "logs" ? undefined : { full }} /></div>
     <div class="mt-4"><Facts {facts} /></div>
     <div class="mt-4">
       <Tabs

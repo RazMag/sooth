@@ -1,6 +1,6 @@
 // Requests to the server. No Svelte here.
 
-import type { ApiError, ErrorCode, UnitDetails } from "./types.ts";
+import type { Action, ActionRequest, ApiError, ErrorCode, UnitDetails } from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
 export class Problem extends Error {
@@ -47,6 +47,11 @@ export const unitPath = (machine: string, file: string) =>
 export async function unitDetails(machine: string, file: string): Promise<UnitDetails> {
   return (await call("GET", unitPath(machine, file))).json();
 }
+
+/** Comes back when it's over, or after a while if that takes long. Fails if the
+ *  unit isn't well afterwards. */
+export const act = (machine: string, file: string, action: Action) =>
+  call("POST", `${unitPath(machine, file)}/actions`, { action } satisfies ActionRequest);
 
 /** Connects to a machine now. How that went is in the event stream by then. */
 export const reconnect = (machine: string) =>

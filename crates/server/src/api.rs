@@ -18,7 +18,7 @@ use crate::error::ApiError;
 use crate::events::events;
 use crate::machines::retry;
 use crate::types::{ErrorCode, Login};
-use crate::units::{logs, unit};
+use crate::units::{act, logs, unit};
 use crate::web::web;
 use crate::{Config, Machines};
 
@@ -69,6 +69,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/session", get(session).delete(logout))
         .route("/api/machines/{machine}/retry", post(retry))
         .route("/api/machines/{machine}/units/{file}", get(unit))
+        .route("/api/machines/{machine}/units/{file}/actions", post(act))
         .route("/api/machines/{machine}/units/{file}/logs", get(logs))
         .route_layer(middleware::from_fn_with_state(app.clone(), only_users));
     Router::new()
@@ -84,7 +85,7 @@ pub fn router(app: Arc<App>) -> Router {
 /// `axum::Json`, with our errors.
 #[derive(FromRequest)]
 #[from_request(via(axum::Json), rejection(ApiError))]
-struct Json<T>(T);
+pub(crate) struct Json<T>(pub(crate) T);
 
 fn secret(headers: &HeaderMap) -> Option<&str> {
     headers

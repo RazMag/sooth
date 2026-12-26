@@ -6,7 +6,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type {
-  ErrorCode, Event, Link, LogEvent, LogLine, Machine, Unit, UnitDetails, UnitState, Update,
+  Action, ActionRequest, ErrorCode, Event, Link, LogEvent, LogLine, Machine, Unit, UnitDetails, UnitState, Update,
 } from "../src/api/types.ts";
 import { type MockMachine, type MockUnit, type Scenario, SCENARIOS } from "./data.ts";
 
@@ -15,6 +15,10 @@ const ONLINE: Link = { state: "online" };
 const RUNNING: UnitState = { active: "active", sub: "running", loaded: true };
 /** The one in data.ts that never stays up. */
 const FLAKY = "zigbee2mqtt.container";
+/** Fails right after every start. */
+const HOPELESS = "mosquitto.container";
+/** Takes long to start, so that it can be stopped meanwhile. */
+const SLOW = "sonarr.container";
 
 class Streams<T> {
   readonly #open = new Set<ServerResponse>();
@@ -41,6 +45,8 @@ class Journal {
   readonly streams = new Streams<LogEvent>();
   readonly lines: LogLine[] = [];
   #run = 0;
+  /** What was last asked of the unit. */
+  asked: object | undefined;
 
   constructor(readonly unit: MockUnit) {
     if (unit.log === "silent" || unit.log === "unreadable") return;
@@ -167,6 +173,37 @@ class Mock {
     return true;
   }
 
+  /** Null if it worked, or else what was wrong. */
+  async act(machineId: string, file: string, action: Action): Promise<string | null> {
+    const machine = this.#machines.find(({ mock }) => mock.id === machineId)!;
+    const journal = machine.journals.get(file)!;
+    const { unit } = journal;
+    const mine = (journal.asked = {});
+    const become = async (active: UnitState["active"], sub: string, ms = 0) => {
+      // Another one has taken its place.
+      if (journal.asked !== mine) return false;
+      unit.state = { active, sub, loaded: true };
+      this.#update(machine, { units: [sent(unit)] });
+      await new Promise((done) => setTimeout(done, ms));
+      return journal.asked === mine;
+    };
+    const up = unit.state?.active === "active" || unit.state?.active === "activating";
+    if (action !== "start" && up) {
+      if (!(await become("deactivating", "stop-sigterm", 1_500))) return null;
+      journal.end();
+    }
+    if (action === "stop") {
+      await become("inactive", "dead");
+      return null;
+    }
+    if (!(await become("activating", "start", file === SLOW ? 20_000 : 1_500))) return null;
+    journal.begin();
+    if (!(await become("active", "running", 1_000)) || file !== HOPELESS) return null;
+    journal.end(undefined, true);
+    await become("failed", "failed");
+    return "the service failed: exit-code";
+  }
+
   #every(ms: number, act: () => void) {
     this.#timers.push(setInterval(act, ms));
   }
@@ -207,6 +244,7 @@ class Mock {
       if (!journal || machine.mock.link.state !== "online") continue;
       const { unit } = journal;
       const up = unit.state?.sub === "running";
+      if (!up && unit.state?.sub !== "auto-restart") continue;
       unit.state = up ? { active: "activating", sub: "auto-restart", loaded: true } : RUNNING;
       if (up) journal.end(undefined, true);
       else journal.begin();
@@ -255,6 +293,18 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
 
   const again = /^POST \/api\/machines\/([^/]+)\/retry$/.exec(route)?.[1];
   if (again && (await mock.retry(decodeURIComponent(again)))) return response.writeHead(204).end();
+
+  const acted = /^POST \/api\/machines\/([^/]+)\/units\/([^/]+)\/actions$/.exec(route);
+  if (acted) {
+    const [id, name] = [acted[1]!, acted[2]!].map(decodeURIComponent) as [string, string];
+    const { action } = JSON.parse(await read(request)) as ActionRequest;
+    const there = mock.find(id, name);
+    if (!there) return refuse(response, 404, "notFound", `there is no ${name} on ${id}`);
+    if (there.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    const problem = await mock.act(id, name, action);
+    if (problem) return refuse(response, 409, "unitFailed", problem);
+    return response.writeHead(204).end();
+  }
 
   const unit = /^GET \/api\/machines\/([^/]+)\/units\/([^/]+)(\/logs)?$/.exec(route);
   const [machine, file] = [unit?.[1], unit?.[2]].map((part) => decodeURIComponent(part ?? ""));

@@ -1,10 +1,13 @@
 <script lang="ts">
   import { router, unitHref } from "../../router.svelte.ts";
+  import { actions } from "../../state/actions.svelte.ts";
   import { machines } from "../../state/machines.svelte.ts";
   import { nameOf, plural, statusOf } from "../../status.ts";
   import Status from "../../ui/Status.svelte";
   import MachineNotice from "../MachineNotice.svelte";
+  import ActionNotice from "./ActionNotice.svelte";
   import { folders } from "./folders.ts";
+  import RowAction from "./RowAction.svelte";
   import UnitPanel from "./UnitPanel.svelte";
 
   const all = $derived(folders(machines.all));
@@ -83,7 +86,7 @@
       <div class="overflow-hidden rounded-box border border-line-strong bg-surface">
         <table class="w-full table-fixed border-collapse text-left">
           <!-- Here, because a phone shows no header that could say it. -->
-          <colgroup><col /><col class="w-36" /></colgroup>
+          <colgroup><col /><col class="w-36 mid:w-44" /></colgroup>
           <thead class="hidden bg-raised text-label text-muted mid:table-header-group">
             <tr class="h-10">
               <th class="px-4 font-medium" scope="col">
@@ -135,8 +138,19 @@
                       </div>
                     </div>
                   </td>
-                  <td class="px-4"><Status {...status} {old} /></td>
+                  <td class="pl-4 pr-4 mid:pr-2">
+                    <div class="flex items-center justify-between">
+                      <Status {...status} {old} />
+                      {#if !old}
+                        <!-- A phone has no room for it. The panel has it too. -->
+                        <div class="hidden mid:block"><RowAction {address} {unit} /></div>
+                      {/if}
+                    </div>
+                  </td>
                 </tr>
+                {#if !selected && actions.failure(address)}
+                  <tr><td colspan="2" class="px-4 pb-3 pt-1"><ActionNotice {address} logs={{ full: false }} /></td></tr>
+                {/if}
               {/each}
             </tbody>
           {/each}

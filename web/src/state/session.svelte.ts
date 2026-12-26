@@ -1,4 +1,5 @@
 import { isLoggedIn, logOut, Problem } from "../api/client.ts";
+import { actions } from "./actions.svelte.ts";
 import { machines } from "./machines.svelte.ts";
 
 class Session {
@@ -12,7 +13,7 @@ class Session {
 
   begin() {
     this.state = "in";
-    machines.start(() => (this.state = "out"));
+    machines.start(() => this.#over());
   }
 
   async end() {
@@ -23,6 +24,11 @@ class Session {
       if (!(e instanceof Problem) || e.code !== "notLoggedIn") throw e;
     }
     machines.stop();
+    this.#over();
+  }
+
+  #over() {
+    actions.forget();
     this.state = "out";
   }
 }

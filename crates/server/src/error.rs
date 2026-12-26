@@ -26,7 +26,9 @@ impl ApiError {
             ErrorCode::BadRequest => StatusCode::BAD_REQUEST,
             ErrorCode::NoCsrfHeader => StatusCode::FORBIDDEN,
             ErrorCode::NotFound => StatusCode::NOT_FOUND,
-            ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCode::Offline | ErrorCode::UnitFailed => StatusCode::CONFLICT,
+            // Not 502: some proxies put their own page in place of that.
+            ErrorCode::Machine | ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self {
             status,
@@ -46,6 +48,16 @@ impl ApiError {
                 format!("too many wrong passwords. Try again in {secs} s"),
             )
         }
+    }
+}
+
+impl From<host::Error> for ApiError {
+    fn from(error: host::Error) -> Self {
+        let code = match error {
+            host::Error::Offline => ErrorCode::Offline,
+            _ => ErrorCode::Machine,
+        };
+        Self::new(code, error.to_string())
     }
 }
 

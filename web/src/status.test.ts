@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { ActiveState, Machine, Unit } from "./api/types.ts";
 import { folders } from "./pages/apps/folders.ts";
-import { ago, counts, statusOf } from "./status.ts";
+import { ago, allowed, counts, statusOf } from "./status.ts";
 
 const state = (active: ActiveState, sub: string, loaded = true) => ({ loaded, active, sub });
 
@@ -17,6 +17,21 @@ test("states in words", () => {
     [null, "Unknown"],
   ] as const;
   for (const [given, word] of cases) expect(statusOf(given).word).toBe(word);
+});
+
+test("what can be done with a unit", () => {
+  const cases = [
+    [state("active", "running"), ["restart", "stop"]],
+    [state("active", "running", false), ["stop"]],
+    [state("activating", "start"), ["stop"]],
+    [state("activating", "auto-restart"), ["restart", "stop"]],
+    [state("deactivating", "stop-sigterm"), []],
+    [state("inactive", "dead"), ["start"]],
+    [state("inactive", "dead", false), []],
+    [state("failed", "failed"), ["restart"]],
+    [null, []],
+  ] as const;
+  for (const [given, expected] of cases) expect(allowed(given)).toEqual(expected);
 });
 
 const unit = (file: string, folder: string, kind: Unit["kind"] = "container"): Unit => ({

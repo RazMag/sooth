@@ -198,7 +198,7 @@ fails if the generated file is out of date.
 | `GET /api/machines/{m}/units/{file}` | Text and the lines podman can't read. Later also hash, drop-ins, generated service |
 | `POST .../units/{file}/check` | Validate and return the diff |
 | `PUT .../units/{file}` | Write, with the base hash |
-| `POST .../units/{file}/actions` | `start`, `stop`, `restart` |
+| `POST .../units/{file}/actions` | `start`, `stop`, `restart`. Answers when it's over: 204 if the unit is then well, `unitFailed` if not, 202 if it takes longer than 45 s |
 | `POST /api/actions` | The same action on several units |
 | `POST /api/machines/{m}/retry` | Connect now. Answers when that has worked or failed |
 | `GET .../units/{file}/logs` | Log stream: the last 500 lines, then new ones. Says in the stream why it failed |
@@ -564,7 +564,7 @@ survives the SSH machine rebooting. **Done.**
 - [ ] Apps list: grouping, filters, selection, bulk actions, CPU and memory.
 - [ ] Unit page with the edit lock, diff, conflicts and editor help.
       **Begun:** a side panel in Apps with its own address, the read-only quadlet with
-      the lines podman can't read, and live logs. Next are start, stop and restart, then
+      the lines podman can't read, live logs, and start, stop and restart. Next is
       editing.
 - [ ] The write path from section 4.4, including the staged check.
 - [ ] Create, delete, move, folders, env files, drop-ins, live logs.
