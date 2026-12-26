@@ -165,6 +165,7 @@ function nas(): MockMachine {
         ],
         log: "silent",
       }),
+      // Fails again however often it's started: see `HOPELESS` in server.ts.
       unit("home/mosquitto.container", "docker.io/library/eclipse-mosquitto:2", { state: FAILED }),
       unit("home/zigbee2mqtt.container", "docker.io/koenkk/zigbee2mqtt:2", {
         // Never stays up: see `FLAKY` in server.ts.

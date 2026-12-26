@@ -28,8 +28,8 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, the live model |
 | `crates/sync` | Empty | Git update and applying it |
-| `crates/server` | Config, login, errors, event stream, a unit's text and logs, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, plain Apps list with a read-only side panel, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `crates/server` | Config, login, errors, event stream, a unit's text, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
+| `web/` | Login, top bar, plain Apps list with a side panel with start, stop and restart, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -63,8 +63,10 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   still has the text the edit was based on (`Revision`). `check` runs podman's
   generator on a copy, before and after a change, and reports only what's new,
   including services that would disappear.
-- `Systemd::act` waits for the job and then reads the state. A job that is
-  `done` says nothing about the container still running.
+- `Systemd::act` waits for the job, and after a start for one more second, before
+  it reads the state: a job that is `done` says nothing about the container still
+  running. `Outcome::problem` says what's wrong. An action that another one
+  replaced, as when a slow start is stopped, isn't a problem.
 - `Machine` (`machine.rs`) is a machine's one task, and the only thing that
   writes its `Snapshot` (`model.rs`). It reads everything on connecting, then
   follows systemd's signals and looks for changed files. Any failure ends the
@@ -92,7 +94,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `cargo run -p server` starts it, with the same `config.toml` and `SOOTH_`
   variables as v1. Use `SOOTH_CONFIG` and another `bind_addr` to try things.
 - Requests read the live models (`Machines`) and never wait for a machine. The
-  exceptions are a unit's log, which is only on the machine, and `retry`.
+  exceptions are a unit's log, which is only on the machine, `retry`, and actions.
 - `api.rs` has the routes. A new one goes into `for_users`; anything outside it
   is open to everyone. Requests that change something need the header
   `x-sooth-csrf`, which `only_own_pages` checks for all routes.
@@ -101,6 +103,9 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   which sees to that.
 - A browser can't read why a stream was refused. So `units::logs` says it in the
   stream, as `LogEvent::Failed`, and nothing may follow that.
+- `units::act` runs the action in a task of its own, so that it's finished even if
+  the browser goes away. It answers after 45 s at the latest, because proxies and
+  browsers give up; the event stream shows the rest.
 - `types.rs` is all JSON that goes in or out. After a change run `just types`;
   a test fails while `web/src/api/types.ts` is out of date. A quadlet's text
   isn't in the event stream, because it can hold passwords.
@@ -126,6 +131,9 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `state/machines.svelte.ts` is the copy of the server's model, and only the
   event stream writes to it. After an action, wait for the stream; don't change
   the page yourself. Machines are replaced, never changed in place.
+- `state/actions.svelte.ts` only knows what was asked for and isn't over yet, and
+  why the last action on a unit failed. `allowed` in `status.ts` decides what can be
+  asked of a unit.
 - `api/`, `status.ts`, `highlight.ts` and `log.ts` know nothing about Svelte, so
   they can be tested in Node.
 - What is open is in the address, and only there: `router.unit` and `router.query`.
