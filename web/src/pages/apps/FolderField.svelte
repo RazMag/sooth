@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Machine } from "../../api/types.ts";
+  import Combobox from "../../ui/Combobox.svelte";
   import Field from "../../ui/Field.svelte";
 
   interface Props {
@@ -7,7 +8,6 @@
     value: string;
   }
   let { machine, value = $bindable() }: Props = $props();
-  const list = $props.id();
 
   const known = $derived(machine?.folder.folders ?? []);
   const isNew = $derived(value.trim() !== "" && !known.includes(value.trim()));
@@ -18,9 +18,6 @@
   hint={isNew ? "This folder is new. It will be created." : "Leave it empty for no folder."}
 >
   {#snippet children(box)}
-    <input {...box} bind:value list={list} autocapitalize="off" autocomplete="off" spellcheck="false" />
-    <datalist id={list}>
-      {#each known as folder}<option value={folder}></option>{/each}
-    </datalist>
+    <Combobox {...box} bind:value options={known} what="folders" autocapitalize="off" spellcheck="false" />
   {/snippet}
 </Field>

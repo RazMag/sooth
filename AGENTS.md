@@ -150,6 +150,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   notice that the file has changed; `rebase` is the only way to go on after that. A new
   file is one too, with `isNew`.
 - `ui/Dialog.svelte` is the browser's own `<dialog>`. Render it only while it's open.
+- `ui/Combobox.svelte` is a text field with a list to choose from, for when something new can
+  be typed too. Its list is a popover, or a dialog would cut it off.
 - `editor/` holds CodeMirror and is loaded with `import()` on the first Edit. Import
   only types from it elsewhere. It lives in a shadow root, because the content policy
   forbids the `<style>` element it would add to the page, so Tailwind's classes don't
