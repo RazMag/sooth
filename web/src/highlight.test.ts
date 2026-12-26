@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { highlight } from "./highlight.ts";
+import { highlight, highlightEnv } from "./highlight.ts";
 
 const kinds = (text: string) => highlight(text).map((line) => line.map((part) => part.kind).join());
 
@@ -22,4 +22,9 @@ test("nothing is lost", () => {
   const back = highlight(text).map((line) => line.map((part) => part.text).join(""));
   expect(back.join("\n")).toBe(text);
   expect(highlight("")).toEqual([]);
+});
+
+test("the parts of an env file", () => {
+  const kinds = highlightEnv("# hi\n[A]=1\n; B=2 \\\nC\n=x\n").map((line) => line.map((part) => part.kind).join());
+  expect(kinds).toEqual(["comment", "key,text", "key,text", "text", "text"]);
 });

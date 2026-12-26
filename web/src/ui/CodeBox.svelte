@@ -2,6 +2,7 @@
   import type { Snippet } from "svelte";
   import Lock from "@lucide/svelte/icons/lock";
   import type { Part, PartKind } from "../highlight.ts";
+  import Path from "./Path.svelte";
 
   interface Props {
     /** The file it is from. */
@@ -24,7 +25,7 @@
 
 <div class="overflow-hidden rounded-box border border-line-strong bg-surface">
   <div class="flex items-center justify-between gap-4 border-b border-line-strong bg-raised px-4 py-2 text-label">
-    <span class="font-mono wrap-anywhere">{name}</span>
+    <Path path={name} />
     <div class="flex shrink-0 items-center gap-4">
       <span class="flex items-center gap-1.5 text-muted">
         <Lock size={14} aria-hidden="true" /> Read-only

@@ -20,6 +20,8 @@
   import Tabs from "../../ui/Tabs.svelte";
   import MachineNotice from "../MachineNotice.svelte";
   import ActionNotice from "./ActionNotice.svelte";
+  import DropInsTab from "./DropInsTab.svelte";
+  import EnvTab from "./EnvTab.svelte";
   import FileActions from "./FileActions.svelte";
   import { filters } from "./filters.svelte.ts";
   import LogsTab from "./LogsTab.svelte";
@@ -48,7 +50,14 @@
   const waiting = $derived(
     machines.link === "connecting" || (machine && !machine.facts && machine.link.state === "connecting"),
   );
-  const tab = $derived(router.query.get("tab") === "logs" ? "logs" : null);
+  const tabs = $derived([
+    { id: null, label: "Quadlet" },
+    // Only containers can have one.
+    ...(unit?.kind === "container" ? [{ id: "env", label: "Env file" }] : []),
+    { id: "logs", label: "Logs" },
+    { id: "drop-ins", label: unit?.dropIns.length ? `Drop-ins ${unit.dropIns.length}` : "Drop-ins" },
+  ]);
+  const tab = $derived(tabs.find(({ id }) => id === router.query.get("tab"))?.id ?? null);
   const up = $derived(!old && !!unit && STARTS.includes(unit.kind) && unit.state?.sub === "running");
   const now = $derived(usage.get(address));
   const facts = $derived([
@@ -110,10 +119,11 @@
     <div class="mt-4">
       <Tabs
         label="About {nameOf(address.file)}"
-        tabs={[
-          { label: "Quadlet", href: filters.unit(address, { full }), current: tab === null },
-          { label: "Logs", href: filters.unit(address, { tab: "logs", full }), current: tab === "logs" },
-        ]}
+        tabs={tabs.map(({ id, label }) => ({
+          label,
+          href: filters.unit(address, { tab: id, full }),
+          current: tab === id,
+        }))}
       />
     </div>
     <!-- Another unit is another file and another log: nothing is kept. -->
@@ -121,12 +131,16 @@
       <div class="-mx-1 min-h-0 flex-1 px-1 pt-4 mid:overflow-y-auto">
         {#if tab === "logs"}
           <LogsTab machine={address.machine} file={address.file} {online} />
+        {:else if tab === "env"}
+          <EnvTab {address} {unit} online={!old} />
+        {:else if tab === "drop-ins"}
+          <DropInsTab {address} {unit} online={!old} />
         {:else}
           <QuadletTab {address} {unit} online={!old} />
         {/if}
       </div>
     {/key}
-  {:else if edit.is(address) && edit.changed && !waiting}
+  {:else if edit.isOf(address) && edit.changed && !waiting}
     <!-- Removed while someone was editing it. -->
     <div class="mt-4 flex min-h-0 flex-1 flex-col gap-4 mid:overflow-y-auto">
       <Notice tone="warn" title="This file is gone">
@@ -134,7 +148,7 @@
         {#if edit.held}<p role="alert" class="font-bold">Finish or cancel your edit first.</p>{/if}
         <div class="mt-2"><Button onclick={() => edit.close()}>Discard my text</Button></div>
       </Notice>
-      <CodeBox name={address.file} lines={highlight(edit.text)} />
+      <CodeBox name={edit.beside?.path ?? address.file} lines={highlight(edit.text)} />
     </div>
   {:else if waiting}
     <p class="mt-2 text-muted">Connecting…</p>

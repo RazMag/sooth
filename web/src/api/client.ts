@@ -1,8 +1,9 @@
 // Requests to the server. No Svelte here.
 
 import type {
-  Action, ActionRequest, ActionResult, ActionsRequest, ApiError, Check, CheckRequest, Create, ErrorCode,
-  Move, Place, Remove, Save, UnitDetails, UnitName, Usage,
+  Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, ApiError, Check, CheckFile, CheckRequest, Create, EnvFiles,
+  ErrorCode, Move, Place, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Save, SaveFile, UnitDetails, UnitName,
+  Usage,
 } from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
@@ -45,9 +46,11 @@ export async function isLoggedIn(): Promise<boolean> {
   }
 }
 
+const machinePath = (machine: string) => `/api/machines/${encodeURIComponent(machine)}`;
+
 /** Where a unit is in the API. */
 export const unitPath = (machine: string, file: string) =>
-  `/api/machines/${encodeURIComponent(machine)}/units/${encodeURIComponent(file)}`;
+  `${machinePath(machine)}/units/${encodeURIComponent(file)}`;
 
 export async function unitDetails(machine: string, file: string): Promise<UnitDetails> {
   return (await call("GET", unitPath(machine, file))).json();
@@ -66,14 +69,50 @@ export const saveUnit = (machine: string, file: string, text: string, hash: stri
 
 /** Fails with `exists` if the name is taken. */
 export const createUnit = (machine: string, unit: Create) =>
-  call("POST", `/api/machines/${encodeURIComponent(machine)}/units`, unit);
+  call("POST", `${machinePath(machine)}/units`, unit);
 
 export const moveUnit = (machine: string, file: string, folder: string, hash: string) =>
   call("POST", `${unitPath(machine, file)}/move`, { folder, hash } satisfies Move);
 
-/** Stops it first. Fails with `inUse` if other quadlets need it. */
-export const removeUnit = (machine: string, file: string, hash: string) =>
-  call("DELETE", unitPath(machine, file), { hash } satisfies Remove);
+/** Stops it first. Fails with `inUse` if other quadlets need it. `own` is for
+ *  what is only about it, as `UnitDetails` lists it. */
+export const removeUnit = (machine: string, file: string, hash: string, own: boolean) =>
+  call("DELETE", unitPath(machine, file), { hash, own } satisfies Remove);
+
+export async function envFiles(machine: string, file: string): Promise<EnvFiles> {
+  return (await call("GET", `${unitPath(machine, file)}/env`)).json();
+}
+
+/** Writes the env file and the line for it. `hash` is the quadlet's. */
+export const addEnv = (machine: string, file: string, text: string, hash: string) =>
+  call("POST", `${unitPath(machine, file)}/env`, { text, hash } satisfies AddEnv);
+
+/** Removes the line for it, and the file if nothing else uses it. */
+export const removeEnv = (machine: string, file: string, env: RemoveEnv) =>
+  call("DELETE", `${unitPath(machine, file)}/env`, env);
+
+/** What a drop-in or an env file would do. */
+export async function checkFile(machine: string, file: CheckFile): Promise<Check> {
+  return (await call("POST", `${machinePath(machine)}/files/check`, file)).json();
+}
+
+/** Writes a drop-in or an env file. */
+export const saveFile = (machine: string, file: SaveFile) => call("PUT", `${machinePath(machine)}/files`, file);
+
+/** Removes a drop-in. */
+export const removeFile = (machine: string, file: RemoveFile) => call("DELETE", `${machinePath(machine)}/files`, file);
+
+/** What another name for a folder would do to its services. */
+export async function checkFolder(machine: string, change: RenameFolder): Promise<Check> {
+  return (await call("POST", `${machinePath(machine)}/folders/check`, change)).json();
+}
+
+export const renameFolder = (machine: string, change: RenameFolder) =>
+  call("POST", `${machinePath(machine)}/folders/move`, change);
+
+/** Works only for an empty one. */
+export const removeFolder = (machine: string, folder: string) =>
+  call("DELETE", `${machinePath(machine)}/folders`, { folder } satisfies RemoveFolder);
 
 /** Comes back when it's over, or after a while if that takes long. Fails if the
  *  unit isn't well afterwards. */
@@ -97,12 +136,12 @@ export async function* actOnAll(units: UnitName[], action: Action): AsyncGenerat
 /** What these units take up now. */
 export async function unitUsage(machine: string, files: string[]): Promise<Usage> {
   const query = new URLSearchParams(files.map((file) => ["file", file]));
-  return (await call("GET", `/api/machines/${encodeURIComponent(machine)}/usage?${query}`)).json();
+  return (await call("GET", `${machinePath(machine)}/usage?${query}`)).json();
 }
 
 /** Connects to a machine now. How that went is in the event stream by then. */
 export const reconnect = (machine: string) =>
-  call("POST", `/api/machines/${encodeURIComponent(machine)}/retry`);
+  call("POST", `${machinePath(machine)}/retry`);
 
 export const logIn = (password: string) => call("POST", "/api/session", { password });
 export const logOut = () => call("DELETE", "/api/session");

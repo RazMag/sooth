@@ -84,7 +84,7 @@
   <form id={form} onsubmit={move}>
     <FolderField {folders} bind:value={folder} />
   </form>
-  <p class="text-label text-muted">What is running goes on running.</p>
+  <p class="text-label text-muted">What is running goes on running. Drop-ins and env files that only {many ? "one of them has" : "it has"} move along.</p>
   {#if found}
     <div role="alert">
       <Notice tone="warn" title="It wouldn't be the same there">

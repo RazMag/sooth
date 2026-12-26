@@ -1,6 +1,6 @@
 <script lang="ts">
   import { removeUnit, unitDetails } from "../../api/client.ts";
-  import type { Machine, Unit, UnitDetails } from "../../api/types.ts";
+  import type { Unit, UnitDetails } from "../../api/types.ts";
   import { router, type UnitAddress } from "../../router.svelte.ts";
   import { nameOf } from "../../status.ts";
   import { STARTS } from "../../templates.ts";
@@ -12,11 +12,10 @@
 
   interface Props {
     address: UnitAddress;
-    machine: Machine;
     unit: Unit;
     close: () => void;
   }
-  let { address, machine, unit, close }: Props = $props();
+  let { address, unit, close }: Props = $props();
 
   let details = $state.raw<UnitDetails>();
   let problem = $state.raw<Error>();
@@ -28,7 +27,10 @@
   const runs = $derived(
     STARTS.includes(unit.kind) && !!unit.state && !["inactive", "failed"].includes(unit.state.active),
   );
-  const dropIns = $derived(machine.folder.dropIns.some((f) => `/${f}`.includes(`/${unit.file}.d/`)));
+  const own = $derived(details?.own ?? []);
+  /** Whether those go too. */
+  let all = $state(false);
+  const dropIns = $derived(!all && own.some((path) => path.endsWith(".conf")));
   const used = $derived(details ? details.usedBy.length > 0 : false);
 
   // Asked now: what uses it isn't in the event stream.
@@ -46,7 +48,7 @@
     busy = true;
     problem = undefined;
     try {
-      await removeUnit(address.machine, unit.file, details.hash);
+      await removeUnit(address.machine, unit.file, details.hash, all);
       close();
       router.go(filters.list);
     } catch (e) {
@@ -72,8 +74,15 @@
     {:else if unit.kind === "container"}
       <p>Named volumes and folders on the machine stay, with the data in them.</p>
     {/if}
-    {#if dropIns}
-      <p>Its drop-ins stay too. They would apply to a new quadlet of the same name.</p>
+    {#if own.length > 0}
+      <label class="flex min-h-11 cursor-pointer items-center gap-3 mid:min-h-0">
+        <input type="checkbox" bind:checked={all} class="size-4 shrink-0 accent-accent-fill" />
+        Delete what is only about it too:
+      </label>
+      <ul class="ml-7 font-mono text-label wrap-anywhere">
+        {#each own as path}<li>{path}</li>{/each}
+      </ul>
+      {#if dropIns}<p>Drop-ins that stay would apply to a new quadlet of the same name.</p>{/if}
     {/if}
     {#if !unit.state}
       <p>Sooth can't stop anything that was started from it. Do that first.</p>

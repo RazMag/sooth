@@ -3,11 +3,13 @@
   import type { Complaint } from "../../api/types.ts";
   import { diff, summary } from "../../diff.ts";
   import type { Editor } from "../../editor/setup.ts";
+  import { highlight, highlightEnv } from "../../highlight.ts";
   import { edit } from "../../state/edit.svelte.ts";
   import Button from "../../ui/Button.svelte";
   import Diff from "../../ui/Diff.svelte";
   import ErrorText from "../../ui/ErrorText.svelte";
   import Notice from "../../ui/Notice.svelte";
+  import Path from "../../ui/Path.svelte";
   import Complaints from "./Complaints.svelte";
 
   interface Props {
@@ -37,6 +39,13 @@
   const lines = $derived(diff(edit.before, edit.text));
   const [verb, doing] = $derived(edit.isNew ? ["Create", "Creating…"] : ["Save", "Saving…"]);
   const result = $derived(edit.checked?.result);
+  /** What a line podman can't read leads to. */
+  const HARM = {
+    quadlet: "It would ignore every quadlet in the same folder",
+    dropIn: "It would ignore the whole drop-in",
+    env: "The container couldn't start",
+  };
+  const what = $derived(edit.beside?.what ?? "quadlet");
   const reviewing = $derived(edit.step === "review");
   const readable = $derived(result ? result.problems.length === 0 : true);
   /** The file wouldn't become a service, or something else would be gone. */
@@ -50,6 +59,7 @@
         if (gone) return;
         editor = open(host, {
           text: edit.text,
+          highlight: what === "env" ? highlightEnv : highlight,
           label: `Text of ${path}`,
           changed: (text) => edit.change(text),
           covered: () => header?.offsetHeight ?? 0,
@@ -146,7 +156,7 @@
     {#if !readable}
       <Notice tone="bad" title="Podman can't read this">
         <Complaints all={result.problems} />
-        <p class="mt-1">It would ignore every quadlet in the same folder, so this can't be saved.</p>
+        <p class="mt-1">{HARM[what]}, so this can't be saved.</p>
       </Notice>
     {/if}
     {#if doubtful}
@@ -179,7 +189,7 @@
           <h3 bind:this={title} tabindex="-1" class="font-bold outline-none">
             {reviewing ? (edit.isNew ? "Review" : "Review changes") : edit.isNew ? "New file" : "Editing"}
           </h3>
-          <p class="font-mono wrap-anywhere">{path}</p>
+          <p><Path {path} /></p>
         </div>
         <div class="flex flex-wrap gap-2 text-body">
           {#if asking}
@@ -216,7 +226,7 @@
       <!-- Here, as the end of a long file is out of sight. -->
       <div role="status" class="mt-1">
         <p>
-          {summary(lines)}{#if !edit.checked && edit.reviewable}<span class="text-muted">. Checking with podman…</span>{/if}
+          {summary(lines)}{#if !edit.checked && edit.reviewable}<span class="text-muted">. {what === "env" ? "Checking…" : "Checking with podman…"}</span>{/if}
         </p>
         {#if !reviewing && wrong.length > 0}
           <div class="mt-1 text-bad">

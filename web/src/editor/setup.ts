@@ -3,7 +3,7 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { EditorState, RangeSetBuilder, StateEffect, StateField, type Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, keymap, lineNumbers } from "@codemirror/view";
-import { highlight } from "../highlight.ts";
+import type { Part } from "../highlight.ts";
 
 // The same looks as in ui/CodeBox.svelte. Tailwind's classes don't reach in here.
 const LOOK = EditorView.theme({
@@ -26,7 +26,9 @@ const MARKS = {
   comment: Decoration.mark({ class: "comment" }),
 };
 
-function colours(doc: Text): DecorationSet {
+type Highlight = (text: string) => Part[][];
+
+function colours(doc: Text, highlight: Highlight): DecorationSet {
   const marks = new RangeSetBuilder<Decoration>();
   highlight(doc.toString()).forEach((parts, i) => {
     let { from } = doc.line(i + 1);
@@ -38,11 +40,12 @@ function colours(doc: Text): DecorationSet {
   return marks.finish();
 }
 
-const coloured = StateField.define<DecorationSet>({
-  create: (state) => colours(state.doc),
-  update: (now, change) => (change.docChanged ? colours(change.state.doc) : now),
-  provide: (field) => EditorView.decorations.from(field),
-});
+const coloured = (highlight: Highlight) =>
+  StateField.define<DecorationSet>({
+    create: (state) => colours(state.doc, highlight),
+    update: (now, change) => (change.docChanged ? colours(change.state.doc, highlight) : now),
+    provide: (field) => EditorView.decorations.from(field),
+  });
 
 const setWrong = StateEffect.define<number[]>();
 const wrong = StateField.define<DecorationSet>({
@@ -69,6 +72,8 @@ export interface Editor {
 
 export interface Options {
   text: string;
+  /** What the parts of the text are. */
+  highlight: Highlight;
   /** For screen readers. */
   label: string;
   changed: (text: string) => void;
@@ -76,7 +81,7 @@ export interface Options {
   covered: () => number;
 }
 
-export function open(host: HTMLElement, { text, label, changed, covered }: Options): Editor {
+export function open(host: HTMLElement, { text, highlight, label, changed, covered }: Options): Editor {
   // The editor brings its own styles. The server's content policy forbids adding
   // them to the page, but not to a shadow root, where they aren't an element.
   const root = host.shadowRoot ?? host.attachShadow({ mode: "open" });
@@ -98,7 +103,7 @@ export function open(host: HTMLElement, { text, label, changed, covered }: Optio
       lineNumbers(),
       history(),
       keymap.of([...defaultKeymap, ...historyKeymap]),
-      coloured,
+      coloured(highlight),
       wrong,
       LOOK,
     ],

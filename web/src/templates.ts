@@ -47,3 +47,16 @@ export function template(kind: Kind, name: string, image: string): string {
       return `[Build]\nImageTag=localhost/${name}:latest\n# A folder with a Containerfile, relative to that of this file.\nSetWorkingDirectory=./${name}\n`;
   }
 }
+
+/** The section each kind has to have. */
+export const SECTION: Record<Kind, string> = {
+  container: "Container",
+  pod: "Pod",
+  volume: "Volume",
+  network: "Network",
+  kube: "Kube",
+  image: "Image",
+  build: "Build",
+};
+
+export const ENV = "# One NAME=value on each line. Quotes would be part of the value.\n";

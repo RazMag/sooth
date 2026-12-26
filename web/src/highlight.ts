@@ -8,11 +8,29 @@ export interface Part {
   text: string;
 }
 
-/** Each line in parts, which together are exactly that line. */
-export function highlight(text: string): Part[][] {
+function linesOf(text: string): string[] {
   const lines = text.split(/\r?\n/);
   // What follows the last line break is only a line if something is there.
   if (lines.at(-1) === "") lines.pop();
+  return lines;
+}
+
+/** The same for an env file, where only `#` and the first `=` mean something. */
+export function highlightEnv(text: string): Part[][] {
+  return linesOf(text).map((line) => {
+    if (line.trimStart().startsWith("#")) return [{ kind: "comment", text: line }];
+    const at = line.indexOf("=");
+    if (at < 1) return [{ kind: "text", text: line }];
+    return [
+      { kind: "key", text: line.slice(0, at) },
+      { kind: "text", text: line.slice(at) },
+    ];
+  });
+}
+
+/** Each line in parts, which together are exactly that line. */
+export function highlight(text: string): Part[][] {
+  const lines = linesOf(text);
   let continues = false;
   return lines.map((line) => {
     const bare = line.trim();

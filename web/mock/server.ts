@@ -7,8 +7,9 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type {
-  Action, ActionRequest, ActionsRequest, Check, CheckRequest, Conflict, Create, ErrorCode, Event, FileText, Link, LogEvent, LogLine,
-  Machine, Move, Problem, Remove, Save, Unit, UnitDetails, UnitState, Update, Usage,
+  Action, ActionRequest, ActionsRequest, AddEnv, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
+  Event, FileText, Link, LogEvent, LogLine, Machine, Move, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder,
+  RenameFolder, Save, SaveFile, Unit, UnitDetails, UnitState, Update, Usage,
 } from "../src/api/types.ts";
 import { about, type MockMachine, type MockUnit, type Scenario, SCENARIOS, unit as newUnit } from "./data.ts";
 
@@ -145,7 +146,7 @@ class Mock {
         rev,
         link: mock.link,
         facts: mock.facts,
-        units: mock.units.map(sent),
+        units: mock.units.map((unit) => sent(mock, unit)),
         folder: folderOf(mock),
       };
     });
@@ -220,14 +221,47 @@ class Mock {
 
   move(id: string, unit: MockUnit, folder: string) {
     const machine = this.#machines.find(({ mock }) => mock.id === id)!;
+    const files = (machine.mock.files ??= {});
+    for (const path of ownOf(machine.mock, unit)) {
+      const to = path.slice(unit.folder ? unit.folder.length + 1 : 0);
+      files[folder ? `${folder}/${to}` : to] = files[path]!;
+      delete files[path];
+    }
     // An emptied folder stays.
     if (unit.folder) (machine.mock.emptyFolders ??= []).push(unit.folder);
     unit.folder = folder;
-    this.#update(machine, { units: [sent(unit)], folder: folderOf(machine.mock) });
+    this.#update(machine, { units: [sent(machine.mock, unit)], folder: folderOf(machine.mock) });
   }
 
-  async remove(id: string, unit: MockUnit) {
+  /** Null removes it. */
+  write(id: string, path: string, text: string | null) {
     const machine = this.#machines.find(({ mock }) => mock.id === id)!;
+    const files = (machine.mock.files ??= {});
+    if (text === null) delete files[path];
+    else files[path] = text;
+    if (!path.endsWith(".conf")) return;
+    this.#update(machine, { units: machine.mock.units.map((u) => sent(machine.mock, u)), folder: folderOf(machine.mock) });
+  }
+
+  rename(id: string, folder: string, to: string) {
+    const machine = this.#machines.find(({ mock }) => mock.id === id)!;
+    const { mock } = machine;
+    const renamed = (path: string) => (`${path}/`.startsWith(`${folder}/`) ? to + path.slice(folder.length) : path);
+    for (const unit of mock.units) unit.folder = renamed(unit.folder);
+    mock.emptyFolders = mock.emptyFolders?.map(renamed);
+    mock.files = Object.fromEntries(Object.entries(mock.files ?? {}).map(([path, text]) => [renamed(path), text]));
+    this.#update(machine, { units: mock.units.map((unit) => sent(mock, unit)), folder: folderOf(mock) });
+  }
+
+  removeFolder(id: string, folder: string) {
+    const machine = this.#machines.find(({ mock }) => mock.id === id)!;
+    machine.mock.emptyFolders = machine.mock.emptyFolders?.filter((other) => other !== folder);
+    this.#update(machine, { folder: folderOf(machine.mock) });
+  }
+
+  async remove(id: string, unit: MockUnit, own: boolean) {
+    const machine = this.#machines.find(({ mock }) => mock.id === id)!;
+    if (own) for (const path of ownOf(machine.mock, unit)) delete machine.mock.files?.[path];
     if (unit.state?.active === "active") await this.act(id, unit.file, "stop");
     machine.mock.units = machine.mock.units.filter((other) => other !== unit);
     machine.journals.delete(unit.file);
@@ -243,6 +277,10 @@ class Mock {
     setTimeout(() => this.#write(machineId, unit, unit.text.replace("\n\n[Install]", `\n${more}\n[Install]`)), 6_000);
   }
 
+  edit(machineId: string, unit: MockUnit, text: string) {
+    this.#write(machineId, unit, text);
+  }
+
   #write(machineId: string, unit: MockUnit, text: string) {
     const { errors, problems } = check(unit, text);
     unit.text = text;
@@ -250,7 +288,8 @@ class Mock {
     Object.assign(unit, about(text));
     unit.image = /^Image=(.*)$/m.exec(text)?.[1] ?? null;
     if (unit.state) unit.state = { ...unit.state, loaded: errors.length + problems.length === 0 };
-    this.#update(this.#machines.find(({ mock }) => mock.id === machineId)!, { units: [sent(unit)] });
+    const machine = this.#machines.find(({ mock }) => mock.id === machineId)!;
+    this.#update(machine, { units: [sent(machine.mock, unit)] });
   }
 
   /** Null if it worked, or else what was wrong. */
@@ -263,7 +302,7 @@ class Mock {
       // Another one has taken its place.
       if (journal.asked !== mine) return false;
       unit.state = { active, sub, loaded: true };
-      this.#update(machine, { units: [sent(unit)] });
+      this.#update(machine, { units: [sent(machine.mock, unit)] });
       await new Promise((done) => setTimeout(done, ms));
       return journal.asked === mine;
     };
@@ -329,7 +368,7 @@ class Mock {
       unit.state = up ? { active: "activating", sub: "auto-restart", loaded: true } : RUNNING;
       if (up) journal.end(undefined, true);
       else journal.begin();
-      this.#update(machine, { units: [sent(unit)] });
+      this.#update(machine, { units: [sent(machine.mock, unit)] });
     }
   }
 }
@@ -339,8 +378,55 @@ const detailsOf = ({ text, problems }: MockUnit): FileText => ({ text, problems,
 
 function folderOf(mock: MockMachine): Machine["folder"] {
   const folders = mock.units.map((unit) => unit.folder).filter((folder) => folder !== "");
-  const all = new Set([...folders, ...(mock.emptyFolders ?? [])]);
-  return { folders: [...all].sort(), dropIns: [], notText: [], ignored: [] };
+  const files = Object.keys(mock.files ?? {});
+  const all = [...new Set([...folders, ...(mock.emptyFolders ?? [])])].sort();
+  const full = [...folders, ...files].map((path) => `${path}/`);
+  return {
+    folders: all,
+    empty: all.filter((folder) => !full.some((path) => path.startsWith(`${folder}/`))),
+    dropIns: files.filter((path) => path.endsWith(".conf")),
+    notText: [],
+    ignored: [],
+  };
+}
+
+/** Roughly podman's rules: see `crates/quadlet/src/dropins.rs`. */
+function dropInsOf(mock: MockMachine, { file, kind }: MockUnit): string[] {
+  const applies = (path: string) => {
+    const folder = path.split("/").at(-2) ?? "";
+    const beginning = folder.endsWith(`-.${kind}.d`) && folder.slice(0, -`.${kind}.d`.length);
+    return folder === `${file}.d` || folder === `${kind}.d` || (beginning && file.startsWith(beginning));
+  };
+  const name = (path: string) => path.split("/").at(-1)!;
+  const all = Object.keys(mock.files ?? {}).filter((path) => path.endsWith(".conf") && applies(path));
+  return all.sort((a, b) => (name(a) < name(b) ? -1 : 1));
+}
+
+const besides = (folder: string, name: string) => (folder ? `${folder}/${name}` : name);
+
+/** What `EnvironmentFile=` says, and the path if it's in the folder. */
+function envOf(unit: MockUnit): { written: string; path: string | null }[] {
+  const all = [...unit.text.matchAll(/^EnvironmentFile=(.*)$/gm)].flatMap((found) => found[1]!.split(/\s+/));
+  return all.map((written) => ({
+    written,
+    path: /^[/%]/.test(written) ? null : besides(unit.folder, written.replace(/^\.\//, "")),
+  }));
+}
+
+const envUsers = (mock: MockMachine, unit: MockUnit, path: string) =>
+  mock.units.filter((u) => u !== unit && envOf(u).some((env) => env.path === path)).map((u) => u.file);
+
+function ownOf(mock: MockMachine, unit: MockUnit): string[] {
+  const dropIns = dropInsOf(mock, unit).filter((path) => path.startsWith(besides(unit.folder, `${unit.file}.d/`)));
+  const envs = envOf(unit).flatMap(({ path }) => path ?? []);
+  return [...dropIns, ...envs.filter((path) => mock.files?.[path] !== undefined && envUsers(mock, unit, path).length === 0)];
+}
+
+function textOf(path: string, text: string): FileText {
+  if (path.endsWith(".conf")) return { text, hash: hashOf(text), problems: check({ file: path, service: "" }, text).problems };
+  const lines = text.split("\n").map((line, i) => ({ line: i + 1, bad: line.trimStart().startsWith("=") }));
+  const problems = lines.filter(({ bad }) => bad).map(({ line }) => ({ line, message: "a variable needs a name before the =" }));
+  return { text, hash: hashOf(text), problems };
 }
 
 /** Whether the text of one names the file of the other. */
@@ -348,7 +434,7 @@ const uses = (one: MockUnit, other: MockUnit) =>
   one !== other && one.text.split(/[\n=,:]/).includes(other.file);
 
 const KEYS =
-  "Image ContainerName Pod PublishPort Volume Network Environment EnvironmentFile Secret Label AutoUpdate Exec HealthCmd Notify User UserNS Pull Yaml Driver ServiceName ImageTag SetWorkingDirectory".split(" ");
+  "Image AddDevice LogDriver ContainerName Pod PublishPort Volume Network Environment EnvironmentFile Secret Label AutoUpdate Exec HealthCmd Notify User UserNS Pull Yaml Driver ServiceName ImageTag SetWorkingDirectory".split(" ");
 
 /** Roughly what podman would say. */
 function check({ file, service }: Pick<MockUnit, "file" | "service">, text: string): Check {
@@ -383,8 +469,9 @@ function check({ file, service }: Pick<MockUnit, "file" | "service">, text: stri
 }
 
 /** Without what the event stream doesn't have. */
-function sent({ text: _, problems: __, log: ___, ...unit }: MockUnit): Unit {
-  return unit;
+function sent(mock: MockMachine, unit: MockUnit): Unit {
+  const { text: _, problems: __, log: ___, ...rest } = unit;
+  return { ...rest, dropIns: dropInsOf(mock, unit) };
 }
 
 function json(response: ServerResponse, status: number, body: unknown) {
@@ -480,9 +567,94 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
     if (there.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
     const found = check(there.unit, body.text);
     if (place === "here") mock.meddle(id, there.unit);
-    else if (body.text.includes("=./")) found.changed = [there.unit.service];
+    // What moves along is found there too.
+    else if (/=\.\//.test(body.text.replace(/^EnvironmentFile=.*$/gm, ""))) found.changed = [there.unit.service];
     await new Promise((done) => setTimeout(done, 300));
     return json(response, 200, found);
+  }
+
+  const beside = /^(GET|POST|PUT|DELETE) \/api\/machines\/([^/]+)\/(?:units\/([^/]+)\/env|(files|folders)(\/check|\/move)?)$/.exec(route);
+  if (beside) {
+    const [method, id] = [beside[1], decodeURIComponent(beside[2]!)];
+    const machine = mock.machine(id);
+    if (machine?.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    const files = machine.files ?? {};
+    const body: unknown = method === "GET" ? null : JSON.parse(await read(request));
+    await new Promise((done) => setTimeout(done, method === "GET" ? 50 : 500));
+    const done = () => response.writeHead(204).end();
+    const changed = (current: FileText | null) => {
+      const message = "the file has changed in the meantime";
+      json(response, 409, { code: "conflict", message, details: { current } satisfies Conflict });
+    };
+    if (beside[3]) {
+      const unit = mock.find(id, decodeURIComponent(beside[3]))!.unit;
+      const own = besides(unit.folder, unit.file.replace(/\.\w+$/, ".env"));
+      if (method === "GET") {
+        const all = envOf(unit).map(({ written, path }): EnvFile => {
+          const text = path === null ? undefined : files[path];
+          return {
+            written,
+            path,
+            place: path ? `/home/me/.config/containers/systemd/${path}` : written,
+            file: path && text !== undefined ? textOf(path, text) : null,
+            missing: path !== null && text === undefined,
+            usedBy: path ? envUsers(machine, unit, path) : [],
+            inQuadlet: true,
+          };
+        });
+        return json(response, 200, { files: all, quadlet: hashOf(unit.text), new: unit.problems.length > 0 ? null : own, there: files[own] !== undefined } satisfies EnvFiles);
+      }
+      if (method === "POST") {
+        const { text, hash } = body as AddEnv;
+        if (hash !== hashOf(unit.text)) return changed(detailsOf(unit));
+        if (files[own] !== undefined) return refuse(response, 409, "exists", `${own} exists already`);
+        mock.write(id, own, text);
+        const line = `EnvironmentFile=./${own.split("/").at(-1)}\n`;
+        mock.edit(id, unit, unit.text.replace(/(\[Container\]\n(?:[^[\n].*\n)*)/, `$1${line}`));
+        return done();
+      }
+      const { written, hash } = body as RemoveEnv;
+      const { path } = envOf(unit).find((env) => env.written === written)!;
+      if (path && hash && envUsers(machine, unit, path).length === 0) mock.write(id, path, null);
+      const words = (line: string) => line.split(/\s+/).filter((word) => word !== written);
+      const text = unit.text.replace(/^EnvironmentFile=(.*)\n/gm, (_, line: string) =>
+        words(line).length > 0 ? `EnvironmentFile=${words(line).join(" ")}\n` : "",
+      );
+      mock.edit(id, unit, text);
+      return done();
+    }
+    if (beside[4] === "folders") {
+      const { folder, to } = body as RenameFolder & RemoveFolder;
+      if (method === "DELETE") mock.removeFolder(id, folder);
+      else if (folderOf(machine).folders.includes(to)) return refuse(response, 409, "exists", `${to} exists already`);
+      else if (!/^[\w-][\w./-]*$/.test(to)) {
+        return refuse(response, 400, "badRequest", `"${to}" can't be used as a folder: use letters, digits, '_', '-' and '.'`);
+      } else if (beside[5] === "/check") {
+        // As if someone had written the whole path there.
+        const changed = folder === "home" ? ["node-red.service"] : [];
+        return json(response, 200, { problems: [], errors: [], warnings: [], lost: [], changed } satisfies Check);
+      } else mock.rename(id, folder, to);
+      return done();
+    }
+    const { path } = body as RemoveFile;
+    const there = files[path];
+    if (beside[5] === "/check") {
+      const { text, new: isNew } = body as CheckFile;
+      if (isNew && there !== undefined) return refuse(response, 409, "exists", `${path} exists already`);
+      if (isNew && !/\/[\w-][\w.-]*$/.test(path)) {
+        return refuse(response, 400, "badRequest", `"${path.split("/").at(-1)!.slice(0, -5)}" can't be used as a name: use letters, digits, '_', '-', '.' and '@'`);
+      }
+      const { problems } = textOf(path, text);
+      const found = check({ file: path, service: "" }, text);
+      return json(response, 200, path.endsWith(".conf") ? { ...found, lost: [] } : { ...found, problems, errors: [], warnings: [], lost: [] });
+    }
+    const { hash } = body as SaveFile;
+    if (hash === null && there !== undefined) return refuse(response, 409, "exists", `${path} exists already`);
+    if (hash !== null && (there === undefined || hashOf(there) !== hash)) {
+      return changed(there === undefined ? null : textOf(path, there));
+    }
+    mock.write(id, path, method === "DELETE" ? null : (body as SaveFile).text);
+    return done();
   }
 
   const filed = /^(DELETE|POST) \/api\/machines\/([^/]+)\/units\/([^/]+?)(\/move)?$/.exec(route);
@@ -499,7 +671,7 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
       if (users.length > 0) {
         return refuse(response, 409, "inUse", `${name} is used by ${users.map((u) => u.file).join(", ")}`);
       }
-      await mock.remove(id, there.unit);
+      await mock.remove(id, there.unit, body.own);
     }
     return response.writeHead(204).end();
   }
@@ -527,6 +699,12 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
       ...detailsOf(found.unit),
       uses: files((other) => uses(found.unit, other)),
       usedBy: files((other) => uses(other, found.unit)),
+      dropIns: dropInsOf(mock.machine(machine!)!, found.unit).map((path) => ({
+        path,
+        ...textOf(path, mock.machine(machine!)!.files![path]!),
+        shared: !path.includes(`${found.unit.file}.d/`),
+      })),
+      own: ownOf(mock.machine(machine!)!, found.unit),
     } satisfies UnitDetails);
   }
   const failed = (message: string): LogEvent[] => [{ type: "failed", message }];

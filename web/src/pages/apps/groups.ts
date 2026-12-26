@@ -36,6 +36,8 @@ export interface Group {
   key: string;
   name: string;
   machine: Machine;
+  /** The folder it's about. */
+  folder?: string;
   /** The quadlet of the pod it's about. */
   pod?: Unit;
   units: Unit[];
@@ -66,7 +68,10 @@ export function list(machines: Machine[], filter: Filter): List {
       if (bad) trouble++;
       return bad || !filter.trouble;
     });
-    return group(machine, units, filter.by);
+    const found = group(machine, units, filter.by);
+    // Nobody would find an empty folder otherwise, to use it or to remove it.
+    if (filter.by !== "folder" || words.length > 0 || filter.trouble) return found;
+    return [...found, ...machine.folder.empty.map((folder) => ({ ...ofFolder(machine, folder), last: false }))];
   });
   groups.sort(
     (a, b) =>
@@ -77,6 +82,14 @@ export function list(machines: Machine[], filter: Filter): List {
   return { groups, total, trouble };
 }
 
+const ofFolder = (machine: Machine, folder: string): Group => ({
+  key: `folder:${machine.id}/${folder}`,
+  name: folder,
+  machine,
+  folder,
+  units: [],
+});
+
 /** Those in no folder or pod come last. */
 function group(machine: Machine, units: Unit[], by: By): (Group & { last: boolean })[] {
   const keyOf = (unit: Unit) =>
@@ -86,6 +99,7 @@ function group(machine: Machine, units: Unit[], by: By): (Group & { last: boolea
     name: key ? (by === "pod" ? nameOf(key) : key) : by === "pod" ? "No pod" : "No folder",
     last: key === "",
     machine,
+    folder: (by === "folder" && key) || undefined,
     pod: by === "pod" ? machine.units.find((unit) => unit.file === key) : undefined,
     units: members.sort((a, b) => text.compare(nameOf(a.file), nameOf(b.file)) || text.compare(a.kind, b.kind)),
   }));
