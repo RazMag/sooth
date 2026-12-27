@@ -1,9 +1,9 @@
 // Requests to the server. No Svelte here.
 
 import type {
-  Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, AddMachine, Answers, ApiError, Check, CheckFile, CheckRequest, Create, EnvFiles,
+  Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, AddMachine, Alerts, AlertTarget, Answers, ApiError, Check, CheckFile, CheckRequest, Create, EnvFiles,
   ErrorCode, HostKey, LogOut, MachineDefault, Move, Named, Place, RegistryLogin, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Save,
-  SaveFile, SecretValue, SetValue, SshAddress, Suggestion, Tested, TrustKey, UnitDetails, UnitName, Usage,
+  SaveFile, SetAlerts, SecretValue, SetValue, SshAddress, Suggestion, Tested, TrustKey, UnitDetails, UnitName, Usage,
 } from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
@@ -109,6 +109,20 @@ export const saveFile = (machine: string, file: SaveFile) => call("PUT", `${mach
 export async function machineDefaults(machine: string): Promise<MachineDefault[]> {
   return (await call("GET", `${machinePath(machine)}/defaults`)).json();
 }
+
+/** Whether a machine tells someone when something fails. */
+export async function machineAlerts(machine: string): Promise<Alerts> {
+  return (await call("GET", `${machinePath(machine)}/alerts`)).json();
+}
+
+/** Without `to` they go where they went, and only what belongs to them is written anew. */
+export const setAlerts = (machine: string, to: AlertTarget | null) =>
+  call("PUT", `${machinePath(machine)}/alerts`, { to } satisfies SetAlerts);
+
+export const removeAlerts = (machine: string) => call("DELETE", `${machinePath(machine)}/alerts`);
+
+/** Answers when the message was taken. */
+export const testAlerts = (machine: string) => call("POST", `${machinePath(machine)}/alerts/test`);
 
 /** Removes a drop-in. */
 export const removeFile = (machine: string, { path, hash }: RemoveFile) =>

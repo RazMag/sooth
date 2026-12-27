@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use host::alerts::{self, TargetKind};
 use host::files::Revision;
 use host::journal;
 use host::model::{self, LinkState, LiveUnit, Snapshot};
@@ -497,6 +498,100 @@ pub(crate) struct MachineDefault {
     pub kind: Kind,
     /// It's for those whose names begin with this. Empty if it's for all.
     pub beginning: String,
+}
+
+/// Whether a machine tells someone when a quadlet's service fails.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Alerts {
+    pub state: AlertState,
+    /// Null if nobody has said, or it can't be read.
+    pub to: Option<AlertsTo>,
+    /// Whether `curl` is there, which sends them.
+    pub curl: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum AlertState {
+    Off,
+    On,
+    /// Something is missing, or from another version of sooth.
+    Incomplete,
+}
+
+/// Where alerts go, without what can be a secret: whoever knows all of the address
+/// can often send there or read along.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct AlertsTo {
+    pub kind: AlertKind,
+    pub host: String,
+    /// Whether there is one.
+    pub token: bool,
+}
+
+/// `PUT /api/machines/{machine}/alerts`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SetAlerts {
+    /// Null to leave that as it is, and only write the rest anew.
+    pub to: Option<AlertTarget>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct AlertTarget {
+    pub kind: AlertKind,
+    pub url: String,
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum AlertKind {
+    Ntfy,
+    /// Any address that takes JSON.
+    Webhook,
+}
+
+/// Without the address, which can be a secret.
+impl std::fmt::Debug for AlertTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AlertTarget({:?})", self.kind)
+    }
+}
+
+impl From<AlertKind> for TargetKind {
+    fn from(kind: AlertKind) -> Self {
+        match kind {
+            AlertKind::Ntfy => Self::Ntfy,
+            AlertKind::Webhook => Self::Webhook,
+        }
+    }
+}
+
+impl From<alerts::Alerts> for Alerts {
+    fn from(alerts: alerts::Alerts) -> Self {
+        Self {
+            state: match alerts.state {
+                alerts::AlertState::Off => AlertState::Off,
+                alerts::AlertState::On => AlertState::On,
+                alerts::AlertState::Incomplete => AlertState::Incomplete,
+            },
+            to: alerts.to.map(|to| AlertsTo {
+                host: to.host().to_string(),
+                kind: match to.kind {
+                    TargetKind::Ntfy => AlertKind::Ntfy,
+                    TargetKind::Webhook => AlertKind::Webhook,
+                },
+                token: to.token.is_some(),
+            }),
+            curl: alerts.curl,
+        }
+    }
 }
 
 /// The env files of a container.
@@ -1138,6 +1233,12 @@ mod tests {
             UnitDetails,
             DropIn,
             MachineDefault,
+            Alerts,
+            AlertState,
+            AlertsTo,
+            SetAlerts,
+            AlertTarget,
+            AlertKind,
             EnvFiles,
             EnvFile,
             AddEnv,

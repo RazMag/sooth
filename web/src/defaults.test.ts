@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Kind, MachineDefault, Unit } from "./api/types.ts";
-import { audience, defaultPath, inOrder, later, reach, reached } from "./defaults.ts";
+import { audience, defaultPath, inOrder, isAlert, later, reach, reached } from "./defaults.ts";
 
 const unit = (file: string, ...dropIns: string[]) => ({ file, kind: file.split(".")[1], dropIns }) as Unit;
 const about = (path: string, kind: Kind = "container", beginning = "") =>
@@ -24,6 +24,11 @@ test("who gets it", () => {
   expect(reached(units, about("pod.d/x.conf", "pod"))).toBe("Not to a: another x.conf takes its place there.");
   expect(reached(units, about("volume.d/x.conf", "volume"))).toBe("There is none so far.");
   expect(audience(about("m/web-.pod.d/x.conf", "pod", "web-"))).toBe("every pod whose name begins with web-");
+});
+
+test("those for alerts", () => {
+  const paths = ["pod.d/50-sooth-alert.conf", "pod.d/alert.conf", "web-.pod.d/50-sooth-alert.conf", "m/pod.d/50-sooth-alert.conf"];
+  expect(paths.map((path) => isAlert({ path }))).toEqual([true, false, false, false]);
 });
 
 test("in podman's order, kind by kind", () => {

@@ -17,6 +17,7 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::alerts::{self, Alerts, Target};
 use crate::facts::Facts;
 use crate::files::{FilePath, Files, Revision, Stamp, Tree, WriteError};
 use crate::model::{LinkState, LiveUnit, Snapshot, Update};
@@ -326,6 +327,71 @@ impl Machine {
             now.map(String::as_str) == value
         })
         .await
+    }
+
+    /// Whether the machine tells someone when a quadlet's service fails.
+    pub async fn alerts(&self) -> Result<Alerts> {
+        let installed = self.transport()?.read_alerts().await?;
+        Ok(installed.with(&self.snapshot()))
+    }
+
+    /// Turns alerts on, or makes them go somewhere else. That counts at once, also
+    /// for what runs already. Without `to` they go where they went, and only the
+    /// rest is written anew.
+    pub async fn set_alerts(&self, to: Option<&Target>) -> Result<(), ChangeError> {
+        let systemd = self.systemd().map_err(WriteError::from)?;
+        let transport = self.files.transport();
+        let installed = transport.read_alerts().await.map_err(WriteError::from)?;
+        alerts::needs_curl(&installed).map_err(WriteError::from)?;
+        let known = installed.to();
+        let to = to.or(known.as_ref()).ok_or_else(|| {
+            WriteError::from(Error::Unexpected {
+                what: "alert.conf".to_string(),
+                detail: "it doesn't say where alerts go".to_string(),
+            })
+        })?;
+        let written = transport.write_alerts(to).await;
+        written.map_err(WriteError::from)?;
+        let follower = self.follow();
+        let default = |s: &Snapshot, path: &FilePath| s.folder.drop_ins.get(path).cloned();
+        for path in alerts::drop_ins() {
+            let there = default(&self.snapshot(), &path);
+            if there.as_deref() != Some(alerts::DROP_IN_TEXT) {
+                let based_on = there.as_deref().map(Revision::of);
+                let write = self
+                    .files
+                    .write(&path, alerts::DROP_IN_TEXT, based_on.as_ref());
+                write.await?;
+            }
+        }
+        reload(&systemd, follower, |s| {
+            let mut all = alerts::drop_ins();
+            all.all(|path| default(s, &path).as_deref() == Some(alerts::DROP_IN_TEXT))
+        })
+        .await
+    }
+
+    /// Turns alerts off, and removes all that belongs to them.
+    pub async fn remove_alerts(&self) -> Result<(), ChangeError> {
+        let systemd = self.systemd().map_err(WriteError::from)?;
+        let follower = self.follow();
+        for path in alerts::drop_ins() {
+            let there = self.snapshot().folder.drop_ins.get(&path).cloned();
+            if let Some(text) = there {
+                self.files.remove(&path, &Revision::of(&text), &[]).await?;
+            }
+        }
+        let deleted = self.files.transport().delete_alerts().await;
+        deleted.map_err(WriteError::from)?;
+        reload(&systemd, follower, |s| {
+            alerts::drop_ins().all(|path| !s.folder.drop_ins.contains_key(&path))
+        })
+        .await
+    }
+
+    /// Sends a message now. The error is what `curl` said.
+    pub async fn test_alert(&self) -> Result<()> {
+        self.transport()?.test_alert().await
     }
 
     /// Has the supplies read again, and waits until the change is in there.

@@ -178,8 +178,8 @@ Six sections in the top bar. On the right: each machine's connection state, and
 | **Apps** | Every container on every machine, by folder, pod or machine, with the side panel |
 | **Resources** | Volumes, Networks, Images, Ports, Secrets, Variables, Registries |
 | **Updates** | Major versions to decide on, automatic updates per machine, what each container follows |
-| **Machines** | Per machine: Overview, Git syncs, Timers, Defaults |
-| **Settings** | Theme, password, alerts, version checks, git, sooth's own version, server |
+| **Machines** | Per machine: Overview, Git syncs, Timers, Defaults, Alerts |
+| **Settings** | Theme, password, version checks, git, sooth's own version, server |
 
 ### 3.1 Addresses
 
@@ -373,7 +373,12 @@ an `EnvironmentFile=`, isn't said to be missing.
   begin alike. Each says who gets it, and who has another file of that name in its place.
   They win over what a quadlet says itself, which the page says too. They are edited like
   any drop-in. Then Sooth offers to restart all who get the change. For volumes and
-  networks it says that only new ones do. New ones are for all of a kind. Later: more in
+  networks it says that only new ones do. New ones are for all of a kind. **Alerts**
+  (built) is a tab that has the machine tell you by itself when something fails, through
+  ntfy or a webhook. It shows the host they go to, but never the whole address or the
+  token, so changing them means typing them anew. **Send a test** shows what `curl` says
+  if it doesn't work. If something of it is missing or old, it says "Incomplete" and
+  offers to set it up again. Their drop-ins aren't listed under Defaults. Later: more in
   Overview (the backup folder and the space it uses), and tabs for Git syncs
   (state, last check, **Sync now**, edit, remove, missing secrets) and Timers.
 - **Settings:** one page. Settings that need a restart say so.

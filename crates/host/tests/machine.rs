@@ -8,6 +8,7 @@
 
 use std::time::{Duration, Instant};
 
+use host::alerts::{AlertState, Target, TargetKind};
 use host::files::{FilePath, Files, Revision, WriteError};
 use host::model::LinkState;
 use host::systemd::{Action, Active, Change, Systemd};
@@ -845,6 +846,55 @@ async fn who_answers_in_a_pod() {
     until(&mut follower, "no image", |f| ports(f.snapshot()) == 0).await;
     println!("a missing image was noticed after {:?}", began.elapsed());
     // Not `stop`, which ends the connection that the other tests share.
+    t.remove().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn alerts() {
+    let t = Folder::new().await;
+    let run = async |script: &str| {
+        let conf = "c=${XDG_CONFIG_HOME:-$HOME/.config}\n";
+        sh(&t.machine, &format!("{conf}{script}"), &[]).await
+    };
+    let there = "ls -d \"$c/sooth\" \"$c/systemd/user/sooth-alert@.service\" 2>/dev/null; true";
+    if !run(there).await.is_empty() {
+        println!("not tried, because this machine has alerts already");
+        return t.remove().await;
+    }
+    let unit = "[Unit]\nOnFailure=sooth-alert@%n.service\n[Service]\nExecStart=/bin/sleep 300\n";
+    let running = TestUnit::new("alert", unit).await;
+    let service = running.service.as_str().to_string();
+    run(&format!("systemctl --user start {service}")).await;
+
+    let machine = Machine::start(t.files.clone());
+    let mut follower = machine.follow();
+    let online = |f: &Follower| f.snapshot().link.is_online();
+    until(&mut follower, "the connection", online).await;
+    assert_eq!(machine.alerts().await.unwrap().state, AlertState::Off);
+    assert!(machine.set_alerts(None).await.is_err());
+
+    // Nothing listens there.
+    let to = Target::new(TargetKind::Ntfy, "http://127.0.0.1:1/geheim", Some("tk")).unwrap();
+    machine.set_alerts(Some(&to)).await.unwrap();
+    let now = machine.alerts().await.unwrap();
+    assert_eq!((now.state, now.to), (AlertState::On, Some(to)));
+    machine.set_alerts(None).await.unwrap();
+    let mode = run("stat -c %a \"$c/sooth/alert.conf\"").await;
+    assert_eq!(mode, "600");
+    let why = machine.test_alert().await.unwrap_err().to_string();
+    assert!(why.contains("curl") && !why.contains("geheim"), "{why}");
+
+    // It has been running since before.
+    run(&format!("systemctl --user kill -s KILL {service}")).await;
+    let state = format!("sleep 1; systemctl --user is-active sooth-alert@{service}.service; true");
+    assert_eq!(run(&state).await, "active");
+    machine.remove_alerts().await.unwrap();
+    assert_eq!(run(&state).await, "inactive");
+    assert_eq!(run(there).await, "");
+    assert_eq!(machine.alerts().await.unwrap().state, AlertState::Off);
+    // Not `stop`, which ends the connection that the other tests share.
+    running.remove().await;
     t.remove().await;
 }
 

@@ -2,9 +2,10 @@
 // the interface. All names and addresses are invented; keep it that way.
 
 import type {
-  ActiveState, Facts, Kind, Link, LinkProblem, Port, Problem, SavedLogin, Unit, UnitState, Variable,
+  ActiveState, Alerts, Facts, Kind, Link, LinkProblem, Port, Problem, SavedLogin, Unit, UnitState, Variable,
 } from "../src/api/types.ts";
-import { SECTION } from "../src/templates.ts";
+import { ALERT } from "../src/defaults.ts";
+import { KINDS, SECTION } from "../src/templates.ts";
 
 /** Which drop-ins it has is worked out from the files, and its ports from all quadlets. */
 export interface MockUnit extends Omit<Unit, "dropIns" | "ports" | "onHostNetwork"> {
@@ -36,6 +37,8 @@ export interface MockMachine {
   files?: Record<string, string>;
   /** None if it isn't said. */
   supplies?: MockSupplies;
+  /** Off if it isn't said. */
+  alerts?: Alerts;
   /** Goes offline and comes back, over and over. */
   drops?: boolean;
   /** What is found when it's tried by hand for the second time, or once its key
@@ -44,6 +47,15 @@ export interface MockMachine {
 }
 
 const HOUR = 3_600_000;
+
+/** What turns alerts on, as in `crates/host/src/alerts.rs`. */
+export const alertFiles = (): Record<string, string> =>
+  Object.fromEntries(
+    KINDS.map(({ kind }) => [
+      `${kind}.d/${ALERT}`,
+      "# Written by sooth: tells you when one of these fails.\n[Unit]\nOnFailure=sooth-alert@%n.service\n",
+    ]),
+  );
 
 export const facts = (hostname: string, more: Partial<Facts> = {}): Facts => ({
   hostname,
@@ -243,7 +255,9 @@ function nas(): MockMachine {
         { name: "OLD_DATA_DIR", value: "/srv/data", file: "50-sooth.conf", ours: true },
       ],
     },
+    alerts: { state: "on", to: { kind: "ntfy", host: "ntfy.sh", token: false }, curl: true },
     files: {
+      ...alertFiles(),
       "media/jellyfin.env": "# Asked for once, by the setup.\nJELLYFIN_ADMIN=me\nJELLYFIN_PASSWORD=not a real one = really\n",
       "media/jellyfin.container.d/gpu.conf": "# The graphics card, for converting films.\n[Container]\nAddDevice=/dev/dri/renderD128\n",
       "container.d/50-limits.conf": "[Service]\nMemoryMax=4G\n",
@@ -409,13 +423,14 @@ export const SCENARIOS = {
       ...never("bare", "missingProgram", "systemd-stdio-bridge is missing on this machine"),
       solved: facts("bare"),
     },
-    { id: "strict", link: { state: "online" }, facts: facts("strict", { linger: false }), units: [] },
+    { id: "strict", link: { state: "online" }, facts: facts("strict", { linger: false }), units: [], alerts: { state: "incomplete", to: { kind: "webhook", host: "wrong.example.org", token: true }, curl: true } },
     never("odd", "other", "systemd took longer than 30 s"),
     {
       id: "no-podman",
       link: { state: "online" },
       facts: facts("no-podman", { podman: null, generator: false }),
       supplies: { problem: "podman is missing on this machine" },
+      alerts: { state: "off", to: null, curl: false },
       units: [unit("web.container", "docker.io/library/caddy:2", { state: state("inactive", "dead", false), log: "silent" })],
     },
   ],

@@ -113,7 +113,7 @@ pub(crate) fn own(stderr: &str) -> &str {
 
 /// `value` as one word of shell. A NUL can't be passed to a program at all, so
 /// it is dropped.
-fn quote(value: &str) -> String {
+pub(crate) fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\0', "").replace('\'', r"'\''"))
 }
 
