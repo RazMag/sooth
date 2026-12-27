@@ -29,7 +29,7 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, the live model |
 | `crates/sync` | Empty | Git update and applying it |
 | `crates/server` | Config, login, errors, event stream, a unit's text, editing, env files, drop-ins, folders, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit, env files, drop-ins, new, move and delete, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -182,7 +182,16 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   only types from it elsewhere. It lives in a shadow root, because the content policy
   forbids the `<style>` element it would add to the page, so Tailwind's classes don't
   work in there. The mock has no policy: try changes to it with `just dev2`.
-- `api/`, `status.ts`, `highlight.ts`, `diff.ts`, `templates.ts`, `usage.ts` and `log.ts` know nothing about Svelte, so
+- `editor/suggest.ts` decides what is offered while typing, without CodeMirror, and
+  `complete.ts` shows it. What they know about keys is in `editor/keys.json`, which `just
+  keys` makes from podman's sources and manual, for each version from 5.4 on. Never edit it
+  by hand. `TAKES` says which keys take a quadlet, like `crates/quadlet/src/refs.rs`: change both.
+- `jump/find.ts` decides what Ctrl+K finds and in which order. A new page goes into
+  `pages.ts`, which the top bar and Ctrl+K share.
+- A `<dialog>` is opened with `{@attach modal}`, which also puts the focus back. When what
+  has the focus goes away for another reason, send it somewhere: at best to `[data-title]`.
+- On a touch screen nothing that is typed in may be smaller than 16 px, or an iPhone zooms in.
+- `api/`, `status.ts`, `highlight.ts`, `editor/suggest.ts`, `jump/find.ts`, `diff.ts`, `templates.ts`, `usage.ts` and `log.ts` know nothing about Svelte, so
   they can be tested in Node.
 - What is open is in the address, and only there: `router.unit` and `router.query`.
   Build a unit's address with `unitHref`.

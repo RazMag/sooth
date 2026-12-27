@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { modal } from "./modal.ts";
 
   interface Props {
     title: string;
@@ -12,9 +13,6 @@
   let { title, close, busy = false, children, buttons }: Props = $props();
   const id = $props.id();
 
-  let dialog: HTMLDialogElement;
-  $effect(() => dialog.showModal());
-
   // What is below shouldn't hear of it: Esc closes one thing at a time.
   function key(event: KeyboardEvent) {
     if (event.key !== "Escape") return;
@@ -26,7 +24,7 @@
 
 <!-- Phones can ask for it to close without a key. -->
 <dialog
-  bind:this={dialog}
+  {@attach modal}
   aria-labelledby={id}
   onkeydown={key}
   oncancel={(event) => {
