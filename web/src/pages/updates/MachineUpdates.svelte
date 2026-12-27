@@ -105,11 +105,13 @@
       <p>Podman came without its timer for updates here (<span class="font-mono wrap-anywhere">podman-auto-update.timer</span>).</p>
     {:else if !on}
       <p>
-        {#if wanting.length > 0}
-          {plural(wanting.length, "container")} {wanting.length === 1 ? "is" : "are"} set to update by {wanting.length === 1 ? "itself" : "themselves"}, but
-          podman isn't looking for new images.
+        {#if wanting.length > 3}
+          Automatic updates are off on this machine, so {wanting.length} containers don't get any, though their quadlets ask for them.
+        {:else if wanting.length > 0}
+          Automatic updates are off on this machine, so {@render links(wanting.map(({ file }) => file), [])}
+          {wanting.length === 1 ? "doesn't get any, though its quadlet asks" : "don't get any, though their quadlets ask"} for them.
         {:else}
-          Podman isn't looking for new images.
+          Automatic updates are off on this machine.
         {/if}
       </p>
     {:else if !timer.startsAtBoot}
