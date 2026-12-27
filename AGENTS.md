@@ -28,8 +28,8 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, secrets, registry logins, variables, the live model |
 | `crates/sync` | Empty | Git update and applying it |
-| `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, machine defaults, alerts, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines with their defaults and alerts, Resources with ports, secrets, variables and registries, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, machine defaults, timers, alerts, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
+| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines with their defaults, timers and alerts, Resources with ports, secrets, variables and registries, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -94,6 +94,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   finds out is asked of systemd, never of podman. After a change to any of these files, machines say
   "Incomplete" until alerts are set up again. The address and the token are secrets: they stay in
   `alert.conf` (mode 600), go to `curl` over stdin, and are never sent to the browser.
+- `timers.rs` reads timers when asked, because their dates change with every run. The dates come from
+  `systemctl list-timers`, never from D-Bus: there some of them are of a clock that only the machine has.
 - `keep_supplied` in `machine.rs` reads the supplies beside the rest, because podman can be slow. If
   podman fails, `Supplies::problem` says so and the connection stays.
 - `Systemd::act` waits for the job, and after a start for one more second, before
@@ -141,7 +143,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `cargo run -p server` starts it, with the same `config.toml` and `SOOTH_`
   variables as v1. Use `SOOTH_CONFIG` and another `bind_addr` to try things.
 - Requests read the live models (`Machines`) and never wait for a machine. The
-  exceptions are a unit's log, which is only on the machine, `usage`, `retry`, `/api/ssh`, and actions.
+  exceptions are a unit's log, which is only on the machine, `usage`, `timers`, `alerts`, `retry`, `/api/ssh`, and actions.
 - `Machines` can change while it runs. Never keep a list of machines: take
   `find` or `list` each time. After a change the event stream begins again with a snapshot.
 - `config_file.rs` is the only thing that writes `config.toml`, and only `[[machines]]`. It
@@ -224,6 +226,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `defaults.ts` says who gets a machine's defaults. They belong to no quadlet, so `edit` has them
   with `beginDefault` and `createDefault`, on the machine's page. `RestartNotice` is for any
   change that several units get only with a restart.
+- `timers.ts` puts schedules into words, but only those it knows for sure. Any other stays as systemd writes it.
 - `AlertsTab` reads from the machine, because nothing about alerts is in the model. While it changes
   something it doesn't read, or it would show half of it. `ALERT` in `defaults.ts` is the name of
   the drop-ins, as in `crates/host/src/alerts.rs`: change both.
@@ -245,7 +248,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   has the focus goes away for another reason, send it somewhere: at best to `[data-title]`,
   with `ui/focus.ts`.
 - On a touch screen nothing that is typed in may be smaller than 16 px, or an iPhone zooms in.
-- `api/`, `status.ts`, `resources.ts`, `defaults.ts`, `highlight.ts`, `editor/suggest.ts`, `jump/find.ts`, `diff.ts`, `templates.ts`, `usage.ts` and `log.ts` know nothing about Svelte, so
+- `api/`, `status.ts`, `resources.ts`, `defaults.ts`, `timers.ts`, `highlight.ts`, `editor/suggest.ts`, `jump/find.ts`, `diff.ts`, `templates.ts`, `usage.ts` and `log.ts` know nothing about Svelte, so
   they can be tested in Node.
 - What is open is in the address, and only there: `router.unit` and `router.query`.
   Build a unit's address with `unitHref`.

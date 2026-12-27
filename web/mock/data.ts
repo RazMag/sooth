@@ -2,7 +2,7 @@
 // the interface. All names and addresses are invented; keep it that way.
 
 import type {
-  ActiveState, Alerts, Facts, Kind, Link, LinkProblem, Port, Problem, SavedLogin, Unit, UnitState, Variable,
+  ActiveState, Alerts, Facts, Kind, Link, LinkProblem, Port, Problem, SavedLogin, Timer, Unit, UnitState, Variable,
 } from "../src/api/types.ts";
 import { ALERT } from "../src/defaults.ts";
 import { KINDS, SECTION } from "../src/templates.ts";
@@ -39,6 +39,8 @@ export interface MockMachine {
   supplies?: MockSupplies;
   /** Off if it isn't said. */
   alerts?: Alerts;
+  /** None if it isn't said. */
+  timers?: Timer[];
   /** Goes offline and comes back, over and over. */
   drops?: boolean;
   /** What is found when it's tried by hand for the second time, or once its key
@@ -47,6 +49,65 @@ export interface MockMachine {
 }
 
 const HOUR = 3_600_000;
+
+const timer = (name: string, starts: string, more: Partial<Timer>): Timer => ({
+  name: `${name}.timer`,
+  description: "",
+  waitsFor: [],
+  starts,
+  active: "active",
+  startsAtBoot: true,
+  next: null,
+  last: null,
+  run: { active: "inactive", result: "success" },
+  ...more,
+});
+
+/** The next time it's this late, so many days on. */
+function clockTime(hour: number, minute: number, days = 0): number {
+  const date = new Date();
+  date.setHours(hour, minute, 0, 0);
+  if (date.getTime() < Date.now()) date.setDate(date.getDate() + 1);
+  date.setDate(date.getDate() + days);
+  return date.getTime();
+}
+
+/** One of each kind. The dates are worked out when the mock is started. */
+const timers = (): Timer[] => [
+  timer("backup", "backup.service", {
+    description: "Copy everything to the other house",
+    waitsFor: [{ what: "calendar", at: "*-*-* 03:30:00" }],
+    next: clockTime(3, 30),
+    last: clockTime(3, 30, -1),
+    run: { active: "failed", result: "exit-code" },
+  }),
+  timer("nextcloud-cron", "nextcloud.service", {
+    description: "Nextcloud's own chores",
+    waitsFor: [
+      { what: "after", seconds: 120, since: "boot" },
+      { what: "after", seconds: 300, since: "began" },
+    ],
+    next: Date.now() + HOUR / 20,
+    last: Date.now() - HOUR / 30,
+    startsAtBoot: false,
+  }),
+  timer("photos-index", "photos-index.service", {
+    waitsFor: [{ what: "after", seconds: 86_400, since: "ended" }],
+    last: Date.now() - HOUR / 4,
+    run: { active: "activating", result: "success" },
+  }),
+  timer("podman-auto-update", "podman-auto-update.service", {
+    description: "Podman auto-update timer",
+    waitsFor: [{ what: "calendar", at: "*-*-* 00:00:00" }],
+    next: clockTime(0, 0),
+    last: clockTime(0, 0, -9),
+  }),
+  timer("old-report", "old-report.service", {
+    waitsFor: [{ what: "calendar", at: "Mon..Fri *-*-* 07:00:00" }],
+    active: "inactive",
+    startsAtBoot: false,
+  }),
+];
 
 /** What turns alerts on, as in `crates/host/src/alerts.rs`. */
 export const alertFiles = (): Record<string, string> =>
@@ -255,6 +316,7 @@ function nas(): MockMachine {
         { name: "OLD_DATA_DIR", value: "/srv/data", file: "50-sooth.conf", ours: true },
       ],
     },
+    timers: timers(),
     alerts: { state: "on", to: { kind: "ntfy", host: "ntfy.sh", token: false }, curl: true },
     files: {
       ...alertFiles(),
@@ -423,7 +485,7 @@ export const SCENARIOS = {
       ...never("bare", "missingProgram", "systemd-stdio-bridge is missing on this machine"),
       solved: facts("bare"),
     },
-    { id: "strict", link: { state: "online" }, facts: facts("strict", { linger: false }), units: [], alerts: { state: "incomplete", to: { kind: "webhook", host: "wrong.example.org", token: true }, curl: true } },
+    { id: "strict", link: { state: "online" }, facts: facts("strict", { linger: false }), units: [], timers: timers().slice(3), alerts: { state: "incomplete", to: { kind: "webhook", host: "wrong.example.org", token: true }, curl: true } },
     never("odd", "other", "systemd took longer than 30 s"),
     {
       id: "no-podman",

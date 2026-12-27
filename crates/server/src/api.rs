@@ -22,6 +22,7 @@ use crate::folders;
 use crate::machines;
 use crate::ssh;
 use crate::supplies;
+use crate::timers;
 use crate::types::{ErrorCode, Login};
 use crate::units::{act, act_on_all, answers, check, create, logs, relocate, remove, save, unit};
 use crate::web::web;
@@ -128,6 +129,7 @@ pub fn router(app: Arc<App>) -> Router {
             get(alerts::read).put(alerts::set).delete(alerts::remove),
         )
         .route("/api/machines/{machine}/alerts/test", post(alerts::test))
+        .route("/api/machines/{machine}/timers", get(timers::read))
         .route("/api/machines/{machine}/defaults", get(beside::defaults))
         .route("/api/machines/{machine}/files/check", post(beside::check))
         .route("/api/machines/{machine}/folders", delete(folders::remove))

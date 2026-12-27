@@ -3,7 +3,7 @@
 import type {
   Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, AddMachine, Alerts, AlertTarget, Answers, ApiError, Check, CheckFile, CheckRequest, Create, EnvFiles,
   ErrorCode, HostKey, LogOut, MachineDefault, Move, Named, Place, RegistryLogin, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Save,
-  SaveFile, SetAlerts, SecretValue, SetValue, SshAddress, Suggestion, Tested, TrustKey, UnitDetails, UnitName, Usage,
+  SaveFile, SetAlerts, SecretValue, SetValue, SshAddress, Suggestion, Tested, Timer, TrustKey, UnitDetails, UnitName, Usage,
 } from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
@@ -108,6 +108,11 @@ export const saveFile = (machine: string, file: SaveFile) => call("PUT", `${mach
 /** The drop-ins for many quadlets of a machine. */
 export async function machineDefaults(machine: string): Promise<MachineDefault[]> {
   return (await call("GET", `${machinePath(machine)}/defaults`)).json();
+}
+
+/** What a machine starts by the clock. */
+export async function machineTimers(machine: string): Promise<Timer[]> {
+  return (await call("GET", `${machinePath(machine)}/timers`)).json();
 }
 
 /** Whether a machine tells someone when something fails. */

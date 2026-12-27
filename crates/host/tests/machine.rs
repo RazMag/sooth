@@ -12,6 +12,7 @@ use host::alerts::{AlertState, Target, TargetKind};
 use host::files::{FilePath, Files, Revision, WriteError};
 use host::model::LinkState;
 use host::systemd::{Action, Active, Change, Systemd};
+use host::timers::{Since, When};
 use host::{ChangeError, Cmd, Error, Follower, HostKey, Machine, SshHost, SshProblem, Transport};
 use quadlet::ServiceName;
 
@@ -895,6 +896,64 @@ async fn alerts() {
     assert_eq!(machine.alerts().await.unwrap().state, AlertState::Off);
     // Not `stop`, which ends the connection that the other tests share.
     running.remove().await;
+    t.remove().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn timers() {
+    let t = Folder::new().await;
+    let folder = "$XDG_RUNTIME_DIR/systemd/user";
+    let name = format!("sooth-test-{}-timer", std::process::id());
+    let service = "[Service]\nType=oneshot\nExecStart=/bin/false\n";
+    let failing = TestUnit::new("timer", service).await;
+    let timer = "[Unit]\nDescription=For a test\n\
+                 [Timer]\nOnCalendar=*-*-* 03:00\nOnActiveSec=0\nOnUnitActiveSec=1h\n";
+    let write =
+        format!("printf %s \"$1\" > \"{folder}/{name}.timer\"; systemctl --user daemon-reload");
+    sh(&t.machine, &write, &[timer]).await;
+
+    let machine = Machine::start(t.files.clone());
+    let mut follower = machine.follow();
+    let online = |f: &Follower| f.snapshot().link.is_online();
+    until(&mut follower, "the connection", online).await;
+    let mine = async || {
+        let all = machine.timers().await.unwrap();
+        all.into_iter()
+            .find(|one| one.name == format!("{name}.timer"))
+    };
+    let off = mine().await.unwrap();
+    assert_eq!(
+        (off.active, off.next, off.last),
+        (Active::Inactive, None, None)
+    );
+    assert_eq!(off.description, "For a test");
+
+    sh(
+        &t.machine,
+        &format!("systemctl --user start {name}.timer; sleep 2"),
+        &[],
+    )
+    .await;
+    let on = mine().await.unwrap();
+    assert_eq!((on.active, on.starts_at_boot), (Active::Active, false));
+    assert_eq!(on.starts, format!("{name}.service"));
+    assert!(
+        on.waits_for
+            .contains(&When::Calendar("*-*-* 03:00:00".to_string()))
+    );
+    let hour = Duration::from_secs(3600);
+    assert!(on.waits_for.contains(&When::After(hour, Since::Began)));
+    let (last, next) = (on.last.unwrap(), on.next.unwrap());
+    // At three, or an hour after it ran, by the machine's own clock. Systemd may
+    // be a minute late.
+    assert!(next > last && next - last <= 3_660_000_000, "{last} {next}");
+    assert_eq!(on.run.unwrap().result, "exit-code");
+
+    let stop = format!("systemctl --user stop {name}.timer; rm \"{folder}/{name}.timer\"");
+    sh(&t.machine, &stop, &[]).await;
+    failing.remove().await;
+    assert_eq!(mine().await, None);
     t.remove().await;
 }
 

@@ -19,6 +19,7 @@ mod ssh;
 mod supplies;
 #[cfg(test)]
 mod testing;
+mod timers;
 mod types;
 mod units;
 mod web;
