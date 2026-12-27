@@ -347,8 +347,14 @@ the table in the middle; details on the right. All have machine, name and used b
 - **Updates:** decisions on top, each with release notes and **Review switch**,
   which offers a volume backup and shows the diff. Then a switch and **Run now** per
   machine, then a table of what each container follows and runs.
-- **Machines:** the list on the left with "8 of 9 running". Tabs for Overview
-  (versions, connection, health, backup folder and the space it uses), Git syncs
+- **Machines:** the list on the left with "8 of 9 running". Built so far: the
+  overview of each at `/machines/nas` with its connection, versions and health. With
+  room for both, `/machines` shows the first one. **Add machine** is a dialog: the SSH
+  address, the key to compare if it's unknown, what was found there, and a name. A
+  machine that can't be reached can be added too. Trusting a key always takes its
+  button, never Enter. Health says what to do if podman or lingering is missing;
+  sooth can turn on lingering itself. Later: tabs for Overview
+  (also the backup folder and the space it uses), Git syncs
   (state, last check, **Sync now**, edit, remove, missing secrets), Timers and
   Defaults (`container.d/` drop-ins).
 - **Settings:** one page. Settings that need a restart say so.
@@ -386,7 +392,7 @@ list instead of sitting beside it.
 **Jump to** looks in names first, then in images, folders and machines, and lists the
 best match first. Typing nothing shows the pages, machines and containers. An action has
 to be asked for: `restart caddy`, or the beginning of it. It opens the container's panel,
-which shows how it goes. A machine leads to what runs on it, until it has a page.
+which shows how it goes. A machine leads to its page.
 
 Every control works by keyboard and shows a 2 px accent focus ring. Closing a panel
 or dialog puts focus back where it was. Status changes are announced politely, and
@@ -480,9 +486,8 @@ Settle these when they are built, or mock them up first if they turn out awkward
 - A git sync that failed, and "Force resync"
 - Choosing `local` instead of `registry` for automatic updates
 - Offering to pull an image that isn't there yet, to find its ports
-- Adding a machine, with its host key to accept
 - Signing in, and setting the first password
-- Resources, Updates, Machines and Settings on a phone
+- Resources, Updates and Settings on a phone
 - Restoring a volume, and changing the backup folder
 - Empty, loading and offline states
 

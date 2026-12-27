@@ -129,8 +129,57 @@ pub(crate) struct UnitUsage {
     pub since: Option<u64>,
 }
 
-/// One message of `GET /api/events`. The first is a snapshot, also after
-/// connecting again.
+/// Where to connect, in the form `ssh` takes.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SshAddress {
+    pub ssh: String,
+}
+
+/// What came of trying to connect to a machine.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(tag = "result", rename_all = "camelCase")]
+pub(crate) enum Tested {
+    Works {
+        facts: Facts,
+        /// How many are there already.
+        quadlets: usize,
+    },
+    Failed {
+        problem: LinkProblem,
+        message: String,
+    },
+}
+
+/// The key a machine shows. For people to compare with the one it has.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct HostKey {
+    /// Such as `ED25519`.
+    pub kind: String,
+    /// `SHA256:…`.
+    pub fingerprint: String,
+}
+
+/// The one that was compared. Another one is refused.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct TrustKey {
+    pub ssh: String,
+    pub fingerprint: String,
+}
+
+/// A machine to look after from now on.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct AddMachine {
+    pub name: String,
+    pub ssh: String,
+}
+
+/// One message of `GET /api/events`. The first is a snapshot. So is the first
+/// after a machine was added or removed, and after connecting again.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -145,6 +194,8 @@ pub(crate) enum Event {
 pub(crate) struct Machine {
     #[cfg_attr(test, ts(type = "string"))]
     pub id: MachineId,
+    /// What to give `ssh` to get there. Null for the one sooth runs on.
+    pub ssh: Option<String>,
     /// Goes up with each change.
     pub rev: u64,
     pub link: Link,
@@ -567,9 +618,10 @@ pub(crate) struct LogLine {
 }
 
 impl Machine {
-    pub(crate) fn new(id: MachineId, snapshot: &Snapshot) -> Self {
+    pub(crate) fn new(id: MachineId, ssh: Option<String>, snapshot: &Snapshot) -> Self {
         Self {
             id,
+            ssh,
             rev: snapshot.rev,
             link: (&snapshot.link).into(),
             facts: snapshot.facts.as_deref().map(Facts::from),
@@ -869,6 +921,11 @@ mod tests {
             ActionResult,
             Usage,
             UnitUsage,
+            SshAddress,
+            Tested,
+            HostKey,
+            TrustKey,
+            AddMachine,
             Event,
             Machine,
             Update,

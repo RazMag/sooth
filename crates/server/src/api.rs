@@ -18,7 +18,8 @@ use crate::beside;
 use crate::error::ApiError;
 use crate::events::events;
 use crate::folders;
-use crate::machines::{retry, usage};
+use crate::machines;
+use crate::ssh;
 use crate::types::{ErrorCode, Login};
 use crate::units::{act, act_on_all, check, create, logs, relocate, remove, save, unit};
 use crate::web::web;
@@ -70,8 +71,13 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/events", get(events))
         .route("/api/session", get(session).delete(logout))
         .route("/api/actions", post(act_on_all))
-        .route("/api/machines/{machine}/retry", post(retry))
-        .route("/api/machines/{machine}/usage", get(usage))
+        .route("/api/ssh/test", post(ssh::test))
+        .route("/api/ssh/key", post(ssh::key).put(ssh::trust))
+        .route("/api/machines", post(machines::add))
+        .route("/api/machines/{machine}", delete(machines::remove))
+        .route("/api/machines/{machine}/retry", post(machines::retry))
+        .route("/api/machines/{machine}/linger", post(machines::linger))
+        .route("/api/machines/{machine}/usage", get(machines::usage))
         .route(
             "/api/machines/{machine}/units/{file}",
             get(unit).put(save).delete(remove),

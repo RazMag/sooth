@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::path::PathBuf;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime};
 
 use quadlet::{FolderPath, ServiceName, Unit};
@@ -22,7 +22,7 @@ use crate::files::{FilePath, Files, Revision, Stamp, Tree, WriteError};
 use crate::model::{LinkState, LiveUnit, Snapshot, Update};
 use crate::systemd::{Action, Active, Change, Changes, Systemd, UnitState};
 use crate::watch::FolderWatch;
-use crate::{Error, Result, SshProblem, Transport};
+use crate::{Cmd, Error, Result, SshProblem, Transport};
 
 /// How often to look for changed files, while someone follows the machine and
 /// while nobody does.
@@ -58,16 +58,36 @@ pub enum ChangeError {
     NotReloaded(Error),
 }
 
+/// What is on a machine that was only looked at.
+#[derive(Debug)]
+pub struct Found {
+    pub facts: Facts,
+    pub quadlets: usize,
+}
+
 /// A machine, and all that is known about it. Followed until this is dropped.
 #[derive(Debug)]
 pub struct Machine {
     files: Files,
     shared: Arc<Shared>,
     systemd: watch::Receiver<Weak<Systemd>>,
-    task: JoinHandle<()>,
+    /// `None` once it's stopped.
+    task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Machine {
+    /// Connects once and looks around, in the same way as when it's followed.
+    /// To find out whether that would work.
+    pub async fn look(files: &Files) -> Result<Found> {
+        // First and alone: over SSH, what follows shares its connection.
+        let _systemd = Systemd::connect(files.transport()).await?;
+        let (facts, tree) = tokio::try_join!(files.transport().facts(), files.read_tree())?;
+        Ok(Found {
+            facts,
+            quadlets: tree.units.len(),
+        })
+    }
+
     /// Returns at once. The snapshot says how far it got. Has to be called
     /// inside a tokio runtime.
     pub fn start(files: Files) -> Self {
@@ -79,7 +99,7 @@ impl Machine {
         };
         Self {
             files,
-            task: tokio::spawn(run(connect, shared.clone())),
+            task: Mutex::new(Some(tokio::spawn(run(connect, shared.clone())))),
             shared,
             systemd,
         }
@@ -98,7 +118,8 @@ impl Machine {
 
     /// Tries to connect now, say because the user has just accepted the
     /// machine's key, and waits until that has worked or failed. The snapshot
-    /// says which.
+    /// says which. If it's connected, only its facts are read again: nothing
+    /// tells us when podman is installed, for example.
     pub async fn retry(&self) {
         self.shared.retry().await;
     }
@@ -239,13 +260,31 @@ impl Machine {
 
     fn online(&self) -> Result<()> {
         let online = self.shared.snapshot.borrow().link.is_online();
-        online.then_some(()).ok_or(Error::Offline)
+        (online && !*self.shared.stopped.borrow())
+            .then_some(())
+            .ok_or(Error::Offline)
     }
 
-    /// Ends everything, including the connection.
-    pub async fn stop(mut self) {
-        self.task.abort();
-        let _ = (&mut self.task).await;
+    /// Lets the user's services run while nobody is logged in, and start at boot.
+    pub async fn enable_linger(&self) -> Result<()> {
+        let enable = Cmd::script(
+            "loginctl enable-linger",
+            r#"exec loginctl enable-linger "$(id -un)""#,
+        );
+        self.transport()?.run(enable).await?;
+        self.retry().await;
+        Ok(())
+    }
+
+    /// Ends everything, including the connection. Whoever still has it finds it
+    /// offline, and whoever follows it is told that this is the end.
+    pub async fn stop(&self) {
+        self.shared.stopped.send_replace(true);
+        let task = self.task.lock().ok().and_then(|mut task| task.take());
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
         self.files.transport().close().await;
     }
 }
@@ -291,7 +330,9 @@ fn unit_at<'a>(snapshot: &'a Snapshot, path: &FilePath) -> Option<&'a Unit> {
 
 impl Drop for Machine {
     fn drop(&mut self) {
-        self.task.abort();
+        if let Ok(Some(task)) = self.task.get_mut() {
+            task.abort();
+        }
     }
 }
 
@@ -299,6 +340,7 @@ impl Drop for Machine {
 #[derive(Debug)]
 pub struct Follower {
     receiver: watch::Receiver<Arc<Snapshot>>,
+    stopped: watch::Receiver<bool>,
     seen: Arc<Snapshot>,
 }
 
@@ -313,7 +355,11 @@ impl Follower {
     /// machine is no longer followed. Safe to use in `select!`.
     pub async fn next(&mut self) -> Option<Update> {
         loop {
-            self.receiver.changed().await.ok()?;
+            tokio::select! {
+                biased;
+                changed = self.receiver.changed() => changed.ok()?,
+                _ = self.stopped.wait_for(|stopped| *stopped) => return None,
+            }
             let now = self.receiver.borrow_and_update().clone();
             let update = now.changes_since(&self.seen);
             // Something can have changed back before we looked.
@@ -332,8 +378,11 @@ struct Shared {
     /// Someone has begun to follow.
     followed: Notify,
     retry: Notify,
-    /// Goes up when an attempt to connect has worked or failed.
+    /// Goes up when an attempt to connect has worked or failed, or when the
+    /// facts were read again.
     attempts: watch::Sender<u64>,
+    /// For good.
+    stopped: watch::Sender<bool>,
 }
 
 impl Shared {
@@ -343,14 +392,12 @@ impl Shared {
             followed: Notify::new(),
             retry: Notify::new(),
             attempts: watch::Sender::new(0),
+            stopped: watch::Sender::new(false),
         }
     }
 
     async fn retry(&self) {
         let mut attempts = self.attempts.subscribe();
-        if self.snapshot.borrow().link.is_online() {
-            return;
-        }
         self.retry.notify_one();
         // Fails only if there is nobody left to try.
         let _ = attempts.changed().await;
@@ -364,7 +411,11 @@ impl Shared {
         let mut receiver = self.snapshot.subscribe();
         let seen = receiver.borrow_and_update().clone();
         self.followed.notify_one();
-        Follower { receiver, seen }
+        Follower {
+            receiver,
+            stopped: self.stopped.subscribe(),
+            seen,
+        }
     }
 
     /// Changes the snapshot. It gets a new number only if it's then different.
@@ -397,6 +448,7 @@ trait Session: Send + Sync {
     fn next(&mut self) -> impl Future<Output = Result<Event>> + Send;
     /// The same, if it has already happened.
     fn next_ready(&mut self) -> Option<Event>;
+    fn facts(&self) -> impl Future<Output = Result<Facts>> + Send;
     fn stamp(&self) -> impl Future<Output = Result<Stamp>> + Send;
     fn read_tree(&mut self) -> impl Future<Output = Result<Tree>> + Send;
     fn states(
@@ -506,6 +558,12 @@ async fn keep_up<S: Session>(
             () = tokio::time::sleep_until(looked + pause) => Event::Files,
             // The pause is another one now.
             () = shared.followed.notified() => continue,
+            () = shared.retry.notified() => {
+                let facts = Arc::new(session.facts().await?);
+                shared.edit(|s| s.facts = Some(facts));
+                shared.attempted();
+                continue;
+            }
         };
 
         // Things rarely come alone. Taking all there is makes it one update.
@@ -624,6 +682,10 @@ impl Session for RealSession {
         }
         let touched = self.watch.as_mut().is_some_and(FolderWatch::was_touched);
         touched.then_some(Event::Files)
+    }
+
+    async fn facts(&self) -> Result<Facts> {
+        self.files.transport().facts().await
     }
 
     async fn stamp(&self) -> Result<Stamp> {

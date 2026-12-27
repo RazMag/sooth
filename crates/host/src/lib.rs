@@ -11,6 +11,7 @@
 
 mod command;
 mod error;
+mod host_key;
 mod machine;
 mod ssh;
 mod transport;
@@ -27,6 +28,7 @@ pub mod systemd;
 
 pub use command::{Cmd, Output};
 pub use error::{Error, Result, SshProblem};
-pub use machine::{ChangeError, Follower, Machine};
+pub use host_key::HostKey;
+pub use machine::{ChangeError, Follower, Found, Machine};
 pub use ssh::SshHost;
 pub use transport::{Bus, Lines, Transport};

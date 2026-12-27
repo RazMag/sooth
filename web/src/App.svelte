@@ -3,6 +3,7 @@
   import { PAGES } from "./pages.ts";
   import Apps from "./pages/apps/Apps.svelte";
   import Login from "./pages/login/Login.svelte";
+  import Machines from "./pages/machines/Machines.svelte";
   import Overview from "./pages/overview/Overview.svelte";
   import Settings from "./pages/settings/Settings.svelte";
   import { router } from "./router.svelte.ts";
@@ -14,7 +15,7 @@
   const title = $derived(
     router.creating
       ? "New quadlet"
-      : router.unit ? nameOf(router.unit.file) : (PAGES.find(({ page }) => page === router.page)?.label ?? "Not found"),
+      : router.unit ? nameOf(router.unit.file) : router.machine ?? (PAGES.find(({ page }) => page === router.page)?.label ?? "Not found"),
   );
   /** Its list and side panel each scroll by themselves. */
   const panes = $derived(router.page === "apps");
@@ -54,6 +55,8 @@
         <Overview />
       {:else if router.page === "apps"}
         <Apps />
+      {:else if router.page === "machines"}
+        <Machines />
       {:else if router.page === "settings"}
         <Settings />
       {:else}

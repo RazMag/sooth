@@ -7,11 +7,11 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type {
-  Action, ActionRequest, ActionsRequest, AddEnv, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
-  Event, FileText, Link, LogEvent, LogLine, Machine, Move, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder,
-  RenameFolder, Save, SaveFile, Unit, UnitDetails, UnitState, Update, Usage,
+  Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
+  Event, FileText, HostKey, Link, LinkProblem, LogEvent, LogLine, Machine, Move, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder,
+  RenameFolder, Save, SaveFile, SshAddress, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, Usage,
 } from "../src/api/types.ts";
-import { about, type MockMachine, type MockUnit, type Scenario, SCENARIOS, unit as newUnit } from "./data.ts";
+import { about, facts, offline, type MockMachine, type MockUnit, type Scenario, SCENARIOS, unit as newUnit } from "./data.ts";
 
 const HOUR = 3_600_000;
 const BEGAN = Date.now();
@@ -114,19 +114,35 @@ interface Live {
   journals: Map<string, Journal>;
 }
 
+const live = (mock: MockMachine): Live => ({
+  mock,
+  tries: 0,
+  rev: 1,
+  journals: new Map(mock.units.map((unit) => [unit.file, new Journal(unit)])),
+});
+
+const KEY: HostKey = { kind: "ED25519", fingerprint: "SHA256:7gVq1T0xkJrE4mXy9bWc2ZsLh8NfPaDoUi5RtKeGvHw" };
+
+/** What comes of trying an address is in its name: `off`, `locked` and `bare`
+ *  fail, `login` works but its containers stop at logout. */
+function lookOf(ssh: string): Tested {
+  const failed = (problem: LinkProblem, message: string): Tested => ({ result: "failed", problem, message });
+  const host = ssh.replace(/^.*@/, "");
+  if (/off/.test(ssh)) return failed("unreachable", `can't reach the machine: ssh: connect to host ${host} port 22: No route to host`);
+  if (/locked/.test(ssh)) return failed("loginRefused", `the machine refused the login: ${ssh}: Permission denied (publickey).`);
+  if (/bare/.test(ssh)) return failed("missingProgram", "systemd-stdio-bridge is missing on this machine");
+  return { result: "works", facts: facts(host, { linger: !/login/.test(ssh) }), quadlets: 0 };
+}
+
 class Mock {
   readonly events = new Streams<Event>();
-  readonly #machines: Live[];
+  #machines: Live[];
   readonly #timers: NodeJS.Timeout[] = [];
   loggedIn = true;
 
   constructor(scenario: Scenario) {
-    this.#machines = SCENARIOS[scenario]().map((mock: MockMachine) => ({
-      mock,
-      tries: 0,
-      rev: 1,
-      journals: new Map(mock.units.map((unit) => [unit.file, new Journal(unit)])),
-    }));
+    // In the order of their names, as the server has them.
+    this.#machines = SCENARIOS[scenario]().map(live).sort((a, b) => (a.mock.id < b.mock.id ? -1 : 1));
     this.#every(1_000, () => this.#talk("chatty"));
     this.#every(50, () => this.#talk("flood"));
     this.#every(12_000, () => this.#drop());
@@ -143,6 +159,7 @@ class Mock {
     const machines = this.#machines.map(({ mock, rev }): Machine => {
       return {
         id: mock.id,
+        ssh: mock.id === "local" ? null : (mock.ssh ?? `me@${mock.id}`),
         rev,
         link: mock.link,
         facts: mock.facts,
@@ -165,12 +182,53 @@ class Mock {
     if (!machine) return false;
     await new Promise((done) => setTimeout(done, 1_000));
     const { mock } = machine;
-    if (++machine.tries >= 2 && mock.solved && mock.link.state !== "online") {
+    const trusted = this.#trusted.has(`me@${id}`);
+    if ((++machine.tries >= 2 || trusted) && mock.solved && mock.link.state !== "online") {
       mock.link = ONLINE;
       mock.facts = mock.solved;
       this.#update(machine, { link: mock.link, facts: mock.facts });
     }
     return true;
+  }
+
+  readonly #trusted = new Set<string>();
+  trust(ssh: string) {
+    this.#trusted.add(ssh);
+  }
+
+  async test(ssh: string): Promise<Tested> {
+    await new Promise((done) => setTimeout(done, 1_000));
+    const found = lookOf(ssh);
+    if (this.#trusted.has(ssh) || (found.result === "failed" && found.problem === "unreachable")) return found;
+    return { result: "failed", problem: "unknownKey", message: "this machine's key isn't known yet" };
+  }
+
+  /** Or else what is wrong with it. */
+  async add({ name, ssh }: AddMachine): Promise<string | null> {
+    if (this.machine(name)) return `there is a machine called ${name} already`;
+    const tested = await this.test(ssh);
+    const works = tested.result === "works";
+    const link = works ? ONLINE : offline(tested.problem, tested.message, 0);
+    this.#machines.push(live({ id: name, ssh, link, facts: works ? tested.facts : null, units: [] }));
+    this.#machines.sort((a, b) => (a.mock.id < b.mock.id ? -1 : 1));
+    this.events.send(this.snapshot());
+    return null;
+  }
+
+  async forget(id: string) {
+    await new Promise((done) => setTimeout(done, 300));
+    this.#machines = this.#machines.filter(({ mock }) => mock.id !== id);
+    this.events.send(this.snapshot());
+  }
+
+  /** Null if it worked. One with `strict` in its name lets nobody do it. */
+  async linger(id: string): Promise<string | null> {
+    await new Promise((done) => setTimeout(done, 500));
+    const machine = this.#machines.find(({ mock }) => mock.id === id)!;
+    if (/strict/.test(id)) return "loginctl enable-linger failed: Could not enable linger: Access denied";
+    machine.mock.facts = { ...machine.mock.facts!, linger: true };
+    this.#update(machine, { facts: machine.mock.facts });
+    return null;
   }
 
   /** Writes the file, and says what is in it if it isn't the one that was edited. */
@@ -509,6 +567,32 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
 
   const again = /^POST \/api\/machines\/([^/]+)\/retry$/.exec(route)?.[1];
   if (again && (await mock.retry(decodeURIComponent(again)))) return response.writeHead(204).end();
+
+  if (route === "POST /api/ssh/test") {
+    return json(response, 200, await mock.test((JSON.parse(await read(request)) as SshAddress).ssh));
+  }
+  if (route === "POST /api/ssh/key") {
+    await new Promise((done) => setTimeout(done, 500));
+    return json(response, 200, KEY);
+  }
+  if (route === "PUT /api/ssh/key") {
+    mock.trust((JSON.parse(await read(request)) as TrustKey).ssh);
+    return response.writeHead(204).end();
+  }
+  if (route === "POST /api/machines") {
+    const problem = await mock.add(JSON.parse(await read(request)) as AddMachine);
+    return problem ? refuse(response, 409, "exists", problem) : response.writeHead(204).end();
+  }
+  const removed = /^DELETE \/api\/machines\/([^/]+)$/.exec(route)?.[1];
+  if (removed) {
+    await mock.forget(decodeURIComponent(removed));
+    return response.writeHead(204).end();
+  }
+  const lingering = /^POST \/api\/machines\/([^/]+)\/linger$/.exec(route)?.[1];
+  if (lingering) {
+    const problem = await mock.linger(decodeURIComponent(lingering));
+    return problem ? refuse(response, 500, "machine", problem) : response.writeHead(204).end();
+  }
 
   const acted = /^POST \/api\/machines\/([^/]+)\/units\/([^/]+)\/actions$/.exec(route);
   if (acted) {

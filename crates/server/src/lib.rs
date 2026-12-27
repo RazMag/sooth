@@ -8,11 +8,13 @@ mod api;
 mod auth;
 mod beside;
 mod config;
+mod config_file;
 mod error;
 mod events;
 mod folders;
 mod machines;
 mod run;
+mod ssh;
 #[cfg(test)]
 mod testing;
 mod types;

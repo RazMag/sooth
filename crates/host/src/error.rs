@@ -48,7 +48,8 @@ pub enum SshProblem {
     #[error("this machine's key isn't known yet")]
     UnknownKey(String),
     /// The key differs from the known one: reinstalled, or someone in between.
-    #[error("this machine's key has changed since the last connection")]
+    /// All that ssh said, because it says how to remove the old one.
+    #[error("{0}")]
     ChangedKey(String),
     #[error("the machine refused the login: {0}")]
     Refused(String),

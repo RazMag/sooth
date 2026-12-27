@@ -20,15 +20,17 @@ use tower::ServiceExt;
 struct Server {
     router: Router,
     shutdown: CancellationToken,
-    _folder: tempfile::TempDir,
+    folder: tempfile::TempDir,
 }
 
 impl Server {
     fn start() -> Self {
         let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir(folder.path().join("quadlets")).unwrap();
         let config = Config {
             auth_password_hash: hash_password("right").unwrap(),
-            quadlet_dir: Some(folder.path().to_path_buf()),
+            quadlet_dir: Some(folder.path().join("quadlets")),
+            path: folder.path().join("config.toml"),
             ..Config::default()
         };
         let shutdown = CancellationToken::new();
@@ -38,7 +40,7 @@ impl Server {
         Self {
             router: router(app).layer(from),
             shutdown,
-            _folder: folder,
+            folder,
         }
     }
 
@@ -56,6 +58,17 @@ impl Server {
             .header("x-sooth-csrf", "1")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(json!({ "password": password }).to_string()));
+        self.ask(request.unwrap()).await
+    }
+
+    async fn send(&self, method: &str, path: &str, cookie: &str, body: Value) -> Response<Body> {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::COOKIE, cookie)
+            .header("x-sooth-csrf", "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()));
         self.ask(request.unwrap()).await
     }
 
@@ -436,4 +449,104 @@ async fn files_and_folders_stay_inside() {
             .await,
     );
     assert_eq!(refused.await, is(404, "notFound"));
+}
+
+#[tokio::test]
+async fn machines_come_and_go() {
+    let server = Server::start();
+    let config = server.folder.path().join("config.toml");
+    // A password, or it wouldn't be a config that sooth starts with.
+    let hash = hash_password("right").unwrap();
+    let before = format!("# mine\nauth_password_hash = \"{hash}\"\n");
+    std::fs::write(&config, &before).unwrap();
+    let cookie = server.cookie().await;
+    let mut events = server.get("/api/events", &cookie).await.into_body();
+    let names = |event: &Value| {
+        let machines = event["machines"].as_array().unwrap().iter();
+        machines
+            .map(|m| (m["id"].clone(), m["ssh"].clone()))
+            .collect::<Vec<_>>()
+    };
+    let first = event(&mut events).await.unwrap();
+    assert_eq!(names(&first), [(json!("local"), Value::Null)]);
+    let mut next_list = async || {
+        loop {
+            let event = event(&mut events).await.unwrap();
+            if event["type"] == "snapshot" {
+                break names(&event);
+            }
+        }
+    };
+
+    // Nobody answers there, which doesn't matter.
+    let ssh = "ssh://nobody@127.0.0.1:1";
+    let nas = json!({ "name": "nas", "ssh": ssh });
+    let added = server
+        .send("POST", "/api/machines", &cookie, nas.clone())
+        .await;
+    assert_eq!(added.status(), StatusCode::NO_CONTENT);
+    let both = [(json!("local"), Value::Null), (json!("nas"), json!(ssh))];
+    assert_eq!(next_list().await, both);
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.starts_with(&before) && text.contains(ssh), "{text}");
+
+    for (name, ssh, expected) in [
+        ("nas", "other", is(409, "exists")),
+        ("other", ssh, is(409, "exists")),
+        ("local", "other", is(409, "exists")),
+        ("My NAS", "other", is(400, "badRequest")),
+        ("other", "-oProxyCommand=x", is(400, "badRequest")),
+        ("other", "", is(400, "badRequest")),
+    ] {
+        let body = json!({ "name": name, "ssh": ssh });
+        let refused = server.send("POST", "/api/machines", &cookie, body).await;
+        assert_eq!(error(refused).await, expected, "{name} {ssh}");
+    }
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+
+    let remove = async |id: &str| {
+        let path = format!("/api/machines/{id}");
+        server.send("DELETE", &path, &cookie, Value::Null).await
+    };
+    assert_eq!(error(remove("local").await).await, is(400, "badRequest"));
+    assert_eq!(error(remove("none").await).await, is(404, "notFound"));
+    assert_eq!(remove("nas").await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(next_list().await.len(), 1);
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+}
+
+#[tokio::test]
+async fn a_config_that_cannot_change() {
+    let server = Server::start();
+    let cookie = server.cookie().await;
+    let config = server.folder.path().join("config.toml");
+    std::fs::write(&config, "machines = [").unwrap();
+    let body = json!({ "name": "nas", "ssh": "nas" });
+    let refused = server.send("POST", "/api/machines", &cookie, body).await;
+    assert_eq!(error(refused).await, is(500, "internal"));
+    // It isn't there until a restart only.
+    let nothing = server.get("/api/machines/nas/usage", &cookie).await;
+    assert_eq!(error(nothing).await, is(404, "notFound"));
+}
+
+#[tokio::test]
+async fn trying_an_address() {
+    let server = Server::start();
+    let cookie = server.cookie().await;
+    let nobody = json!({ "ssh": "ssh://nobody@127.0.0.1:1" });
+    let tested = server
+        .send("POST", "/api/ssh/test", &cookie, nobody.clone())
+        .await;
+    assert_eq!(tested.status(), StatusCode::OK);
+    let body = tested.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["result"], "failed");
+    assert!(!body["message"].as_str().unwrap().is_empty());
+    let key = server.send("POST", "/api/ssh/key", &cookie, nobody).await;
+    assert_eq!(error(key).await, is(500, "machine"));
+    let odd = json!({ "ssh": "-oProxyCommand=x", "fingerprint": "" });
+    for (method, path) in [("POST", "/api/ssh/test"), ("PUT", "/api/ssh/key")] {
+        let refused = server.send(method, path, &cookie, odd.clone()).await;
+        assert_eq!(error(refused).await, is(400, "badRequest"), "{path}");
+    }
 }

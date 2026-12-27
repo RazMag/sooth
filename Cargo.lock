@@ -2285,6 +2285,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "toml_edit 0.22.27",
  "tower",
  "tower-http 0.7.1",
  "tracing",

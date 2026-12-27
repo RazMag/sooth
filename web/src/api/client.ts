@@ -1,9 +1,9 @@
 // Requests to the server. No Svelte here.
 
 import type {
-  Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, ApiError, Check, CheckFile, CheckRequest, Create, EnvFiles,
-  ErrorCode, Move, Place, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Save, SaveFile, UnitDetails, UnitName,
-  Usage,
+  Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, AddMachine, ApiError, Check, CheckFile, CheckRequest, Create, EnvFiles,
+  ErrorCode, HostKey, Move, Place, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Save, SaveFile, SshAddress, Tested,
+  TrustKey, UnitDetails, UnitName, Usage,
 } from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
@@ -138,6 +138,29 @@ export async function unitUsage(machine: string, files: string[]): Promise<Usage
   const query = new URLSearchParams(files.map((file) => ["file", file]));
   return (await call("GET", `${machinePath(machine)}/usage?${query}`)).json();
 }
+
+/** Tries all that sooth needs from a machine it may not have yet. That it can't
+ *  connect is an answer, and nothing is thrown. */
+export async function testMachine(ssh: string): Promise<Tested> {
+  return (await call("POST", "/api/ssh/test", { ssh } satisfies SshAddress)).json();
+}
+
+/** The key a machine shows now. */
+export async function hostKey(ssh: string): Promise<HostKey> {
+  return (await call("POST", "/api/ssh/key", { ssh } satisfies SshAddress)).json();
+}
+
+export const trustKey = (ssh: string, fingerprint: string) =>
+  call("PUT", "/api/ssh/key", { ssh, fingerprint } satisfies TrustKey);
+
+/** Fails with `exists` if the name or the address is taken. */
+export const addMachine = (machine: AddMachine) => call("POST", "/api/machines", machine);
+
+/** Sooth forgets it. On the machine nothing changes. */
+export const removeMachine = (machine: string) => call("DELETE", machinePath(machine));
+
+/** Lets a machine's services run while nobody is logged in. */
+export const enableLinger = (machine: string) => call("POST", `${machinePath(machine)}/linger`);
 
 /** Connects to a machine now. How that went is in the event stream by then. */
 export const reconnect = (machine: string) =>

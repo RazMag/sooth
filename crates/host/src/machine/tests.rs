@@ -13,6 +13,7 @@ use crate::systemd::Active;
 struct World {
     /// Why connecting fails, if it does.
     down: Option<fn() -> Error>,
+    linger: bool,
     files: Vec<(&'static str, &'static str)>,
     states: BTreeMap<ServiceName, UnitState>,
     /// Each call and when it came, in seconds.
@@ -49,6 +50,7 @@ impl Fake {
     fn new() -> Self {
         Self(Arc::new(Mutex::new(World {
             down: None,
+            linger: true,
             files: vec![("a.container", "1"), ("b.container", "1")],
             states: BTreeMap::from([
                 (service("a.service"), state(Active::Active, "running")),
@@ -97,6 +99,19 @@ impl Fake {
         tree(&self.world().files)
     }
 
+    fn facts(&self) -> Facts {
+        Facts {
+            hostname: "nas".to_string(),
+            user: "me".to_string(),
+            system: "Debian".to_string(),
+            podman: None,
+            systemd: None,
+            generator: true,
+            linger: self.world().linger,
+            selinux: false,
+        }
+    }
+
     /// Starts the task on it. It ends with the test's runtime.
     fn start(&self) -> Arc<Shared> {
         let shared = Arc::new(Shared::new());
@@ -115,18 +130,8 @@ impl Connect for Fake {
         }
         let (send, events) = mpsc::unbounded_channel();
         self.world().events = Some(send);
-        let facts = Facts {
-            hostname: "nas".to_string(),
-            user: "me".to_string(),
-            system: "Debian".to_string(),
-            podman: None,
-            systemd: None,
-            generator: true,
-            linger: true,
-            selinux: false,
-        };
         let world = self.clone();
-        Ok((FakeSession { world, events }, facts, self.tree()))
+        Ok((FakeSession { world, events }, self.facts(), self.tree()))
     }
 }
 
@@ -138,6 +143,11 @@ impl Session for FakeSession {
     fn next_ready(&mut self) -> Option<Event> {
         // An error has to wait for `next`.
         self.events.try_recv().ok()?.ok()
+    }
+
+    async fn facts(&self) -> Result<Facts> {
+        self.world.called("facts");
+        Ok(self.world.facts())
     }
 
     async fn stamp(&self) -> Result<Stamp> {
@@ -401,9 +411,40 @@ async fn what_only_a_person_can_solve_waits_for_one() {
         fake.world().down = None;
         shared.retry().await;
         assert!(shared.snapshot.borrow().link.is_online());
-        // Nothing to do, so nothing to wait for.
-        shared.retry().await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn following_ends_with_the_machine() {
+    let fake = Fake::new();
+    let shared = fake.start();
+    let mut follower = shared.follow();
+    next(&mut follower).await;
+    // Someone else still has it.
+    shared.stopped.send_replace(true);
+    let end = tokio::time::timeout(Duration::from_secs(1), follower.next());
+    assert!(end.await.unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connected_machine_can_be_looked_at_again() {
+    let fake = Fake::new();
+    let shared = fake.start();
+    let mut follower = shared.follow();
+    next(&mut follower).await;
+    fake.calls();
+
+    fake.world().linger = false;
+    shared.retry().await;
+    assert_eq!(fake.calls(), [("facts", 0)]);
+    let update = next(&mut follower).await;
+    assert!(!update.facts.unwrap().linger);
+    assert!(update.units.is_empty() && update.link.is_none());
+
+    // Nothing new is no news.
+    let rev = shared.snapshot.borrow().rev;
+    shared.retry().await;
+    assert_eq!(shared.snapshot.borrow().rev, rev);
 }
 
 #[tokio::test(start_paused = true)]

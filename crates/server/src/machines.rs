@@ -1,53 +1,203 @@
 //! All machines, by name.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use anyhow::{Context, bail, ensure};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use futures_util::future::join_all;
-use host::{Follower, Machine};
+use host::files::Files;
+use host::{Machine, SshHost, Transport};
+use tokio::sync::{Mutex, watch};
 
+use crate::api::Json;
 use crate::error::ApiError;
-use crate::types::{ErrorCode, UnitUsage, Usage};
-use crate::{App, Config, MachineId};
+use crate::types::{AddMachine, ErrorCode, UnitUsage, Usage};
+use crate::units::change;
+use crate::{App, Config, MachineConfig, MachineId, config_file, ssh};
+
+/// A machine and how to get there.
+#[derive(Debug, Clone)]
+pub(crate) struct One {
+    pub machine: Arc<Machine>,
+    /// What to give `ssh`. `None` for the one sooth runs on.
+    pub ssh: Option<String>,
+}
+
+pub(crate) type List = BTreeMap<MachineId, One>;
 
 #[derive(Debug)]
-pub struct Machines(BTreeMap<MachineId, Machine>);
+pub struct Machines {
+    list: watch::Sender<List>,
+    /// The file they are written to.
+    config: PathBuf,
+    /// Held while the list changes, so that changes come one after the other.
+    changing: Mutex<()>,
+}
 
 impl Machines {
     /// Begins to connect to all of them at once. Has to be called inside a
     /// tokio runtime.
     pub fn start(config: &Config) -> anyhow::Result<Self> {
         let machines = config.machines()?.into_iter();
-        Ok(Self(
-            machines
-                .map(|(id, files)| (id, Machine::start(files)))
-                .collect(),
-        ))
+        let list = machines.map(|(id, ssh, files)| {
+            let one = One {
+                machine: Arc::new(Machine::start(files)),
+                ssh: ssh.map(|host| host.to_string()),
+            };
+            (id, one)
+        });
+        Ok(Self {
+            list: watch::Sender::new(list.collect()),
+            config: config.path.clone(),
+            changing: Mutex::new(()),
+        })
     }
 
     /// The one a request is about.
-    pub(crate) fn find(&self, id: &str) -> Result<&Machine, ApiError> {
-        self.0.get(id).ok_or_else(|| {
+    pub(crate) fn find(&self, id: &str) -> Result<Arc<Machine>, ApiError> {
+        let found = self.list.borrow().get(id).map(|one| one.machine.clone());
+        found.ok_or_else(|| {
             let message = format!("there is no machine called {id}");
             ApiError::new(ErrorCode::NotFound, message)
         })
     }
 
-    pub(crate) fn follow(&self) -> Vec<(MachineId, Follower)> {
-        let follow = |(id, machine): (&MachineId, &Machine)| (id.clone(), machine.follow());
-        self.0.iter().map(follow).collect()
+    /// All of them, and which there are later.
+    pub(crate) fn list(&self) -> watch::Receiver<List> {
+        self.list.subscribe()
     }
 
-    pub async fn stop(self) {
-        join_all(self.0.into_values().map(Machine::stop)).await;
+    /// Writes it to the config and begins to connect.
+    async fn add(&self, new: MachineConfig, host: SshHost) -> Result<(), ApiError> {
+        let _changing = self.changing.lock().await;
+        let exists = |message: String| Err(ApiError::new(ErrorCode::Exists, message));
+        for (id, one) in self.list.borrow().iter() {
+            if *id == new.name {
+                return exists(format!("there is a machine called {id} already"));
+            }
+            if one.ssh.as_ref() == Some(&new.ssh) {
+                return exists(format!("{} is there already, as {id}", new.ssh));
+            }
+        }
+        let files = Files::new(Transport::ssh(host)?);
+        let (name, ssh) = (new.name.clone(), new.ssh.clone());
+        self.write(move |text| {
+            let has = |machines: &[MachineConfig]| machines.iter().any(|m| m.name == new.name);
+            if has(&Config::machines_in(text)?) {
+                bail!("it has a machine called {} already", new.name);
+            }
+            let text = config_file::with(text, &new)?;
+            // Which could make another machine out of it, or none.
+            ensure!(has(&Config::machines_in(&text)?), OVERRIDDEN);
+            Ok(text)
+        })
+        .await?;
+        let one = One {
+            machine: Arc::new(Machine::start(files)),
+            ssh: Some(ssh),
+        };
+        self.list.send_modify(|list| {
+            list.insert(name, one);
+        });
+        Ok(())
+    }
+
+    /// Forgets it. On the machine nothing changes.
+    async fn remove(&self, id: &str) -> Result<(), ApiError> {
+        let _changing = self.changing.lock().await;
+        self.find(id)?;
+        let name = MachineId::try_from(id.to_string());
+        let name = name.map_err(|e| ApiError::new(ErrorCode::BadRequest, e))?;
+        if name == MachineId::local() {
+            let message = "sooth runs on this machine, so it can't be removed";
+            return Err(ApiError::new(ErrorCode::BadRequest, message));
+        }
+        self.write(move |text| {
+            let text = config_file::without(text, &name)?;
+            let left = Config::machines_in(&text)?;
+            ensure!(left.iter().all(|m| m.name != name), OVERRIDDEN);
+            Ok(text)
+        })
+        .await?;
+        let mut gone = None;
+        self.list.send_modify(|list| gone = list.remove(id));
+        if let Some(one) = gone {
+            one.machine.stop().await;
+        }
+        Ok(())
+    }
+
+    async fn write(
+        &self,
+        change: impl FnOnce(&str) -> anyhow::Result<String> + Send + 'static,
+    ) -> Result<(), ApiError> {
+        let path = self.config.clone();
+        let write = move || {
+            let old = config_file::read(&path)?;
+            let new = change(&old).with_context(|| format!("can't change {}", path.display()))?;
+            if new == old {
+                return Ok(());
+            }
+            config_file::write(&path, &new)
+        };
+        let written = tokio::task::spawn_blocking(write).await;
+        let written = written.map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
+        written.map_err(|e| ApiError::new(ErrorCode::Internal, format!("{e:#}")))
+    }
+
+    pub async fn stop(&self) {
+        let all: Vec<_> = self.list.borrow().values().cloned().collect();
+        join_all(all.iter().map(|one| one.machine.stop())).await;
     }
 }
 
+const OVERRIDDEN: &str = "the variable SOOTH_MACHINES says which machines there are";
+
+/// `POST /api/machines`: adds one, whether or not it can be reached now. Answers
+/// as soon as it's in the config; the event stream shows the rest.
+pub(crate) async fn add(
+    State(app): State<Arc<App>>,
+    Json(AddMachine { name, ssh }): Json<AddMachine>,
+) -> Result<StatusCode, ApiError> {
+    let host = ssh::host(&ssh)?;
+    let name = MachineId::try_from(name).map_err(|e| ApiError::new(ErrorCode::BadRequest, e))?;
+    let new = MachineConfig { name, ssh };
+    let id = new.name.to_string();
+    let work = {
+        let app = app.clone();
+        async move { app.machines.add(new, host).await }
+    };
+    change(&app, id.clone(), "add machine", id, work).await
+}
+
+/// `DELETE /api/machines/{machine}`.
+pub(crate) async fn remove(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let work = {
+        let (app, id) = (app.clone(), id.clone());
+        async move { app.machines.remove(&id).await }
+    };
+    change(&app, id.clone(), "remove machine", id, work).await
+}
+
+/// `POST /api/machines/{machine}/linger`: lets its services run while nobody is
+/// logged in.
+pub(crate) async fn linger(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    app.machines.find(&id)?.enable_linger().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `POST /api/machines/{machine}/retry`: connects now, and answers when that has
-/// worked or failed. Which of the two is in the event stream, like everything
+/// worked or failed. If it's connected, looks at the machine again. Which of the two is in the event stream, like everything
 /// about a machine.
 pub(crate) async fn retry(
     State(app): State<Arc<App>>,

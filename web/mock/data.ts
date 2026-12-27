@@ -18,6 +18,8 @@ export type Log = "chatty" | "flood" | "quiet" | "silent" | "unreadable";
 
 export interface MockMachine {
   id: string;
+  /** How to get there: `me@` and its name if it isn't said. */
+  ssh?: string;
   link: Link;
   facts: Facts | null;
   units: MockUnit[];
@@ -27,13 +29,14 @@ export interface MockMachine {
   files?: Record<string, string>;
   /** Goes offline and comes back, over and over. */
   drops?: boolean;
-  /** What is found when it's tried by hand for the second time. */
+  /** What is found when it's tried by hand for the second time, or once its key
+   *  is trusted. */
   solved?: Facts;
 }
 
 const HOUR = 3_600_000;
 
-const facts = (hostname: string, more: Partial<Facts> = {}): Facts => ({
+export const facts = (hostname: string, more: Partial<Facts> = {}): Facts => ({
   hostname,
   user: "me",
   system: "Debian GNU/Linux 13 (trixie)",
@@ -45,7 +48,7 @@ const facts = (hostname: string, more: Partial<Facts> = {}): Facts => ({
   ...more,
 });
 
-const offline = (problem: LinkProblem, message: string, hours = 0.2): Link => ({
+export const offline = (problem: LinkProblem, message: string, hours = 0.2): Link => ({
   state: "offline",
   since: Date.now() - hours * HOUR,
   problem,
@@ -257,6 +260,23 @@ const never = (id: string, problem: LinkProblem, message: string): MockMachine =
   units: [],
 });
 
+const CHANGED = `\
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!
+Someone could be eavesdropping on you right now (man-in-the-middle attack)!
+It is also possible that a host key has just been changed.
+The fingerprint for the ED25519 key sent by the remote host is
+SHA256:2kPjV0dMzXh7CqGk0o8m3J1bVnT5yRrWcEw9sLxAeUo.
+Please contact your system administrator.
+Add correct host key in /home/me/.ssh/known_hosts to get rid of this message.
+Offending ED25519 key in /home/me/.ssh/known_hosts:4
+  remove with:
+  ssh-keygen -f '/home/me/.ssh/known_hosts' -R 'reinstalled'
+Host key for reinstalled has changed and you have requested strict checking.
+Host key verification failed.`;
+
 const APPS = ["web", "api", "db", "cache", "worker", "proxy", "metrics", "search", "queue", "mail"];
 
 /** 1,500 units, the number the limits in docs/v2-plan.md are about. */
@@ -282,13 +302,14 @@ export const SCENARIOS = {
   trouble: () => [
     { ...vps(), id: "comes-and-goes", drops: true },
     laptop(),
-    never("new", "unknownKey", "this machine's key isn't known yet"),
-    never("reinstalled", "changedKey", "this machine's key has changed since the last connection"),
+    { ...never("new", "unknownKey", "this machine's key isn't known yet"), solved: facts("new") },
+    never("reinstalled", "changedKey", CHANGED),
     never("locked", "loginRefused", "the machine refused the login: me@locked: Permission denied (publickey)."),
     {
       ...never("bare", "missingProgram", "systemd-stdio-bridge is missing on this machine"),
       solved: facts("bare"),
     },
+    { id: "strict", link: { state: "online" }, facts: facts("strict", { linger: false }), units: [] },
     never("odd", "other", "systemd took longer than 30 s"),
     {
       id: "no-podman",

@@ -57,7 +57,7 @@ Any change that breaks one of these is wrong, however convenient.
 | Host variables | `environment.d` | Unchanged |
 | Secrets, registry logins | podman | Unchanged |
 | Metadata podman has no key for | none | `[X-Sooth]` section, only if it is purely for display |
-| Machine list, login, listen address, GitHub push token | `config.toml` | `config.toml`; SSH details stay in `~/.ssh/config` |
+| Machine list, login, listen address, GitHub push token | `config.toml` | `config.toml`, where sooth adds and removes only `[[machines]]`; SSH details stay in `~/.ssh/config` |
 | Backup folder, if not `~/sooth-backups` | none | `config.toml`, per machine |
 | Volume backups | none | Plain `.tar` files in that folder |
 
@@ -122,7 +122,10 @@ SSH rules:
 - Capture `ssh`'s stderr. When `ssh` itself fails, D-Bus only reports "Unexpected EOF
   during handshake"; the real reason (timed out, reset, wrong key) is on stderr.
 - Host keys are never accepted silently. An unknown key is shown with its
-  fingerprint for the user to accept.
+  fingerprint for the user to accept, and is then added to `~/.ssh/known_hosts` as
+  `ssh` would do it. `ssh` also fetches it, because `ssh-keyscan` knows nothing of
+  `~/.ssh/config`. A changed key is never replaced: `ssh` says how to remove the old
+  one, and afterwards it's an unknown key like any other.
 
 ### 4.3 Live model
 
@@ -208,7 +211,11 @@ fails if the generated file is out of date.
 | `POST .../units/{file}/actions` | `start`, `stop`, `restart`. Answers when it's over: 204 if the unit is then well, `unitFailed` if not, 202 if it takes longer than 45 s |
 | `POST /api/actions` | The same action on several units. Answers with a stream: the result of each as soon as it's over |
 | `GET /api/machines/{m}/usage?file=…` | CPU time, memory and since when, for up to 200 units that are up. The browser works out the percentage from two answers |
-| `POST /api/machines/{m}/retry` | Connect now. Answers when that has worked or failed |
+| `POST /api/machines/{m}/retry` | Connect now. Answers when that has worked or failed. If it's connected, look again at what the machine has |
+| `POST /api/ssh/test` | Whether sooth could work with a machine it doesn't have yet, and what is on it |
+| `POST`, `PUT /api/ssh/key` | The key a machine shows; trust the one with this fingerprint |
+| `POST /api/machines`, `DELETE /api/machines/{m}` | Add a machine to `config.toml`, whether or not it can be reached; forget it. Everyone's event stream then begins again with a snapshot |
+| `POST /api/machines/{m}/linger` | Let its services run while nobody is logged in |
 | `GET .../units/{file}/logs` | Log stream: the last 500 lines, then new ones. Says in the stream why it failed |
 | `GET /api/updates`, `POST /api/updates/switch` | Update list, change a tag |
 | `.../machines/{m}/{secrets,registries,environment,syncs}` | Host pages |
@@ -581,8 +588,11 @@ or updates.
 
 ### Phase 3: machines and host pages
 
-- [ ] Add, test and remove machines; host key confirmation; clear help when
-      linger, podman or SSH is missing.
+- [x] Add, test and remove machines; host key confirmation; clear help when
+      linger, podman or SSH is missing. **Done**, tried with a real SSH server on the
+      machine sooth runs on: a new key, a refused login, a changed key, another key than
+      the one that was compared. Turning on lingering has only been seen to fail there,
+      without logind. A machine can't be renamed: remove it and add it again.
 - [ ] Secrets, registries and environment per machine.
 - [ ] Ports with conflicts; timers; machine defaults; alerts.
 

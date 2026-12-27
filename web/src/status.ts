@@ -1,6 +1,6 @@
 // What to call a unit's state, and how to talk about machines.
 
-import type { Action, Kind, Link, LinkProblem, Machine, Unit, UnitState } from "./api/types.ts";
+import type { Action, Facts, Kind, Link, LinkProblem, Machine, Unit, UnitState } from "./api/types.ts";
 import { STARTS } from "./templates.ts";
 
 export type Tone = "ok" | "bad" | "warn" | "quiet";
@@ -97,8 +97,10 @@ export const apps = (machine: Machine): Unit[] =>
   machine.units.filter((unit) => APPS.includes(unit.kind));
 
 interface Help {
-  /** What to do about it. */
-  text: string;
+  /** What to do about it, if there is something. */
+  text?: string;
+  /** Only true of a machine sooth has, not of one that is being added. */
+  retries?: string;
   /** Sooth can't tell when it's solved, so there has to be a button. */
   byHand: boolean;
 }
@@ -107,21 +109,65 @@ interface Help {
  *  crates/host/src/machine.rs. */
 export const HELP: Record<LinkProblem, Help> = {
   unknownKey: {
-    text: "Connect to it once with ssh on the machine sooth runs on, and accept its key.",
+    text: "Compare the key it shows with the machine's own, then trust it.",
     byHand: true,
   },
   changedKey: {
-    text: "It may have been reinstalled, or something is pretending to be it. Check before you accept the new key.",
+    text: "It may have been reinstalled, or something is pretending to be it. If you know why, remove the old key as ssh says, on the machine sooth runs on. Then try again: sooth shows you the new one.",
     byHand: true,
   },
   loginRefused: {
-    text: "Check the user name, and that this machine's SSH key is allowed to log in there. Sooth tries again every few minutes.",
+    text: "Check the user name, and that the SSH key of the user sooth runs as is allowed to log in there.",
+    retries: "Sooth tries again every few minutes.",
     byHand: true,
   },
   missingProgram: { text: "Install it there, then try again.", byHand: true },
-  unreachable: { text: "Sooth keeps trying.", byHand: false },
-  other: { text: "Sooth keeps trying.", byHand: false },
+  unreachable: { retries: "Sooth keeps trying.", byHand: false },
+  other: { retries: "Sooth keeps trying.", byHand: false },
 };
+
+export interface Check {
+  name: string;
+  ok: boolean;
+  word: string;
+  /** What it means and what to do, if it isn't ok. */
+  text?: string;
+  /** What sooth can do about it itself. */
+  can?: "linger";
+}
+
+/** What a machine needs besides a connection. */
+export function health({ podman, generator, linger, user }: Facts): Check[] {
+  return [
+    podman
+      ? { name: "Podman", ok: true, word: podman }
+      : { name: "Podman", ok: false, word: "Not installed", text: "Install podman there, then check again." },
+    generator
+      ? { name: "Quadlet support", ok: true, word: "Found" }
+      : {
+          name: "Quadlet support",
+          ok: false,
+          word: "Missing",
+          text: "This part of podman turns quadlets into services. It comes with podman 4.4 and newer.",
+        },
+    linger
+      ? { name: "Runs without a login", ok: true, word: "On" }
+      : {
+          name: "Runs without a login",
+          ok: false,
+          word: "Off",
+          text: `Its containers stop when the user ${user} logs out, and don't start at boot. Systemd calls this lingering.`,
+          can: "linger",
+        },
+  ];
+}
+
+/** Such as "8 of 9 running". Offline nobody knows what runs. */
+export function running(machine: Machine): string {
+  const all = apps(machine).length;
+  if (all === 0) return "No containers";
+  return machine.link.state === "online" ? `${counts([machine]).running} of ${all} running` : plural(all, "container");
+}
 
 export function counts(all: Machine[]): { running: number; failed: number } {
   const online = all.filter((machine) => machine.link.state === "online").flatMap(apps);
