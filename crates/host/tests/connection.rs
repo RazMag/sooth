@@ -19,6 +19,24 @@ async fn a_lost_connection_is_noticed() {
     };
     let machine = Transport::ssh(host).unwrap();
     machine.run(Cmd::program(&["true"])).await.unwrap();
+
+    // More than a server allows on one connection. What ssh says about that
+    // isn't the program's.
+    let mut busy = Vec::new();
+    for _ in 0..11 {
+        let cmd = Cmd::script("test", "echo ready; exec sleep 60");
+        let mut one = machine.stream(cmd).await.unwrap();
+        assert_eq!(one.next().await.unwrap().as_deref(), Some("ready"));
+        busy.push(one);
+    }
+    let fail = Cmd::script("test", "echo no >&2; exit 7");
+    let error = machine.run(fail).await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Failed { code: 7, message, .. } if message == "no"),
+        "{error:?}"
+    );
+    drop(busy);
+
     let systemd = Systemd::connect(&machine).await.unwrap();
     let mut changes = systemd.changes().await.unwrap();
     let mut logs = machine

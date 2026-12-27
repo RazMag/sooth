@@ -127,7 +127,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `just test-machine [host]` runs the tests on this machine or over SSH. Run
   both after a change here; CI runs neither. Never write a real host name into
   the repo. All tests in `tests/machine.rs` share one SSH connection: what ends it, as
-  `Machine::stop` does, belongs in `tests/connection.rs`.
+  `Machine::stop` does, belongs in `tests/connection.rs`. A server allows about 10 sessions on a
+  connection; `ssh` opens another one for more, so not too many tests may run at once.
 
 `crates/server`:
 
