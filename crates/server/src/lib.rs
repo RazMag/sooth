@@ -22,6 +22,7 @@ mod testing;
 mod timers;
 mod types;
 mod units;
+mod updates;
 mod web;
 
 pub use api::{App, router};

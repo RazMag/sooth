@@ -263,6 +263,19 @@ folder: string, kind: Kind, service: string,
  */
 image: string | null, 
 /**
+ * The image a container runs, as podman knows it.
+ */
+runs: string | null, 
+/**
+ * The file with the line that says so: its own, or that of its `.image`. Null if
+ * there is none, as for an image that is built on the machine.
+ */
+imageFrom: string | null, 
+/**
+ * Which new images podman may put in its place by itself.
+ */
+autoUpdate: AutoUpdate | null, 
+/**
  * The file of the pod it's in. It may not exist.
  */
 pod: string | null, 
@@ -730,3 +743,95 @@ run: string | null,
  * The program that said it.
  */
 program: string, message: string, };
+
+export type AutoUpdate = "registry" | "local";
+
+/**
+ * What is known about new images on a machine. All times are in milliseconds since
+ * 1970.
+ */
+export type ImageUpdates = { 
+/**
+ * Podman's own timer. Null if podman came without it.
+ */
+timer: Timer | null, 
+/**
+ * Whether podman is at it now.
+ */
+running: boolean, 
+/**
+ * Null if there is nothing about it in the log.
+ */
+last: UpdateRun | null, 
+/**
+ * Why the log can't be read.
+ */
+logProblem: string | null, 
+/**
+ * Whether the registries are being asked. Then the rest is what is known so far.
+ */
+checking: boolean, 
+/**
+ * When podman was last asked what is waiting.
+ */
+checked: number | null, 
+/**
+ * What the next run would do.
+ */
+waiting: Array<ImageUpdate>, 
+/**
+ * What podman said about it, if some of it didn't work.
+ */
+problem: string | null, 
+/**
+ * Those of the containers with a version in their tag, as far as they are known.
+ */
+tags: Array<ContainerTag>, };
+
+export type UpdateRun = { at: number, updates: Array<ImageUpdate>, problem: string | null, };
+
+export type ImageUpdate = { service: string, 
+/**
+ * Null if it isn't one of the quadlets.
+ */
+file: string | null, image: string, done: UpdateDone, };
+
+export type UpdateDone = "nothing" | "waiting" | "updated" | "rolledBack" | "failed";
+
+export type ContainerTag = { file: string, 
+/**
+ * Whether the tag moves on to new versions, as `16` does to each 16.x.
+ */
+moves: boolean, 
+/**
+ * Tags that do, which it could have instead. The narrowest comes first.
+ */
+follow: Array<Series>, 
+/**
+ * Why the registry's tags aren't known.
+ */
+problem: string | null, };
+
+export type Series = { tag: string, 
+/**
+ * The newest version it covers.
+ */
+newest: string, };
+
+export type SeriesCheck = { newest: string, 
+/**
+ * Whether both are the same image now. If not, nobody may look after the series.
+ */
+same: boolean, };
+
+export type SetUpdateTimer = { on: boolean, };
+
+/**
+ * What is null stays as it is.
+ */
+export type WantedUpdates = { tag: string | null, auto: boolean | null, };
+
+/**
+ * Like [`Suggestion`], but for this file, which can be that of an `.image`.
+ */
+export type UpdateSuggestion = { file: string, text: string, hash: string, suggested: string, };

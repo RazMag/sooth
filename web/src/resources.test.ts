@@ -7,7 +7,7 @@ const unit = (name: string, more: Partial<Unit> = {}): Unit => ({
   folder: "",
   kind: "container",
   service: "",
-  image: null,
+  image: null, runs: null, imageFrom: null, autoUpdate: null,
   pod: null,
   ports: [],
   dropIns: [],

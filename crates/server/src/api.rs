@@ -25,6 +25,7 @@ use crate::supplies;
 use crate::timers;
 use crate::types::{ErrorCode, Login};
 use crate::units::{act, act_on_all, answers, check, create, logs, relocate, remove, save, unit};
+use crate::updates;
 use crate::web::web;
 use crate::{Config, Machines};
 
@@ -130,6 +131,24 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/api/machines/{machine}/alerts/test", post(alerts::test))
         .route("/api/machines/{machine}/timers", get(timers::read))
+        .route("/api/machines/{machine}/updates", get(updates::read))
+        .route(
+            "/api/machines/{machine}/updates/check",
+            post(updates::check_again),
+        )
+        .route("/api/machines/{machine}/updates/run", post(updates::run))
+        .route(
+            "/api/machines/{machine}/updates/timer",
+            put(updates::set_timer),
+        )
+        .route(
+            "/api/machines/{machine}/units/{file}/updates",
+            post(updates::suggest),
+        )
+        .route(
+            "/api/machines/{machine}/units/{file}/series",
+            get(updates::check_series),
+        )
         .route("/api/machines/{machine}/defaults", get(beside::defaults))
         .route("/api/machines/{machine}/files/check", post(beside::check))
         .route("/api/machines/{machine}/folders", delete(folders::remove))

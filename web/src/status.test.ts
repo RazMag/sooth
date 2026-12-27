@@ -44,7 +44,7 @@ const unit = (file: string, folder: string, kind: Unit["kind"] = "container"): U
   folder,
   kind,
   service: "",
-  image: null,
+  image: null, runs: null, imageFrom: null, autoUpdate: null,
   pod: null,
   ports: [],
   dropIns: [],

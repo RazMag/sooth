@@ -327,6 +327,7 @@ impl Systemd {
             None => None,
         };
         Ok(TimerUnit {
+            exists: get::<String>(&unit, "LoadState").is_some_and(|state| state != "not-found"),
             description: get(&unit, "Description").unwrap_or_default(),
             state: get(&unit, "ActiveState").unwrap_or_default(),
             wanted_by: ["WantedBy", "RequiredBy"]
@@ -454,6 +455,12 @@ impl Systemd {
             state = self.state(service).await?;
         }
         Ok(Outcome { state, problem })
+    }
+
+    /// Starts something that can take long, and doesn't wait for it.
+    pub(crate) async fn start_only(&self, name: &str) -> Result<()> {
+        self.manager.start_unit(name, "replace").await?;
+        Ok(())
     }
 
     /// Makes systemd read its units again, which runs podman's generator.

@@ -17,6 +17,7 @@ use crate::api::Json;
 use crate::error::ApiError;
 use crate::types::{AddMachine, ErrorCode, UnitUsage, Usage};
 use crate::units::change;
+use crate::updates::Found;
 use crate::{App, Config, MachineConfig, MachineId, config_file, ssh};
 
 /// A machine and how to get there.
@@ -25,6 +26,7 @@ pub(crate) struct One {
     pub machine: Arc<Machine>,
     /// What to give `ssh`. `None` for the one sooth runs on.
     pub ssh: Option<String>,
+    pub updates: Arc<Found>,
 }
 
 pub(crate) type List = BTreeMap<MachineId, One>;
@@ -47,6 +49,7 @@ impl Machines {
             let one = One {
                 machine: Arc::new(Machine::start(files)),
                 ssh: ssh.map(|host| host.to_string()),
+                updates: Arc::default(),
             };
             (id, one)
         });
@@ -59,7 +62,12 @@ impl Machines {
 
     /// The one a request is about.
     pub(crate) fn find(&self, id: &str) -> Result<Arc<Machine>, ApiError> {
-        let found = self.list.borrow().get(id).map(|one| one.machine.clone());
+        Ok(self.one(id)?.machine)
+    }
+
+    /// The same, with all that sooth knows about it.
+    pub(crate) fn one(&self, id: &str) -> Result<One, ApiError> {
+        let found = self.list.borrow().get(id).cloned();
         found.ok_or_else(|| {
             let message = format!("there is no machine called {id}");
             ApiError::new(ErrorCode::NotFound, message)
@@ -99,6 +107,7 @@ impl Machines {
         let one = One {
             machine: Arc::new(Machine::start(files)),
             ssh: Some(ssh),
+            updates: Arc::default(),
         };
         self.list.send_modify(|list| {
             list.insert(name, one);

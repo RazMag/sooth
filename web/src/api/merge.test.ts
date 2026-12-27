@@ -7,7 +7,7 @@ const unit = (file: string, sub: string): Unit => ({
   folder: "",
   kind: "container",
   service: file.replace(".container", ".service"),
-  image: null, pod: null, ports: [],
+  image: null, runs: null, imageFrom: null, autoUpdate: null, pod: null, ports: [],
   dropIns: [],
   secrets: [],
   variables: [],

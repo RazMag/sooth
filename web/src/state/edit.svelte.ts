@@ -92,11 +92,12 @@ class Edit {
     this.#open(unit, file, beside);
   }
 
-  /** Begins with a change that sooth suggests, and its review. It's one that what
-   *  runs doesn't notice. */
-  suggest(unit: UnitAddress, { text, hash, suggested }: Suggestion) {
+  /** Begins with a change that sooth suggests, and its review. `harmless` is
+   *  one that what runs doesn't notice. */
+  suggest(unit: UnitAddress, { text, hash, suggested }: Suggestion, { harmless = true } = {}) {
     this.begin(unit, { text, hash });
-    this.text = this.#harmless = suggested;
+    this.text = suggested;
+    if (harmless) this.#harmless = suggested;
     this.review();
   }
 

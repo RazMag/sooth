@@ -5,7 +5,7 @@ import { find } from "./find.ts";
 const unit = (file: string, more: Partial<Unit> = {}): Unit => {
   const state = { loaded: true, active: "active", sub: "running" } as const;
   const kind = file.split(".").pop() as Kind;
-  return { file, folder: "", kind, service: "", image: null, pod: null, ports: [], dropIns: [], secrets: [], variables: [], neededVariables: [], onHostNetwork: false, state, ...more };
+  return { file, folder: "", kind, service: "", image: null, runs: null, imageFrom: null, autoUpdate: null, pod: null, ports: [], dropIns: [], secrets: [], variables: [], neededVariables: [], onHostNetwork: false, state, ...more };
 };
 const machine = (id: string, units: Unit[]): Machine => ({
   id,

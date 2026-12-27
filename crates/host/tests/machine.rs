@@ -957,6 +957,45 @@ async fn timers() {
     t.remove().await;
 }
 
+/// Only reads. Turning updates on, or running them, would restart containers that
+/// have nothing to do with this test.
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn updates() {
+    let t = Folder::new().await;
+    let machine = Machine::start(t.files.clone());
+    let mut follower = machine.follow();
+    let online = |f: &Follower| f.snapshot().link.is_online();
+    until(&mut follower, "the connection", online).await;
+
+    let there = "systemctl --user cat podman-auto-update.timer >/dev/null 2>&1 && echo yes || true";
+    let there = sh(&t.machine, there, &[]).await == "yes";
+    let timer = machine.update_timer().await.unwrap();
+    assert_eq!(timer.is_some(), there);
+    if let Some(timer) = timer {
+        assert_eq!(timer.starts, "podman-auto-update.service");
+    }
+
+    t.machine.last_update_run().await.unwrap();
+    // A registry may refuse, but what podman lists has to be understood.
+    match t.machine.waiting_updates().await {
+        Ok(found) => assert!(
+            found
+                .all
+                .iter()
+                .all(|one| one.service.ends_with(".service"))
+        ),
+        Err(Error::Failed { .. }) => {}
+        Err(other) => panic!("{other:?}"),
+    }
+
+    let asked = ["quay.io/some/thing:1", "sooth-test-not-there:1"];
+    let names = t.machine.full_names(&asked).await.unwrap();
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[asked[0]].to_string(), asked[0]);
+    t.remove().await;
+}
+
 #[tokio::test]
 #[ignore = "needs a machine"]
 async fn secrets_logins_and_variables() {

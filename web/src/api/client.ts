@@ -2,8 +2,8 @@
 
 import type {
   Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, AddMachine, Alerts, AlertTarget, Answers, ApiError, Check, CheckFile, CheckRequest, Create, EnvFiles,
-  ErrorCode, HostKey, LogOut, MachineDefault, Move, Named, Place, RegistryLogin, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Save,
-  SaveFile, SetAlerts, SecretValue, SetValue, SshAddress, Suggestion, Tested, Timer, TrustKey, UnitDetails, UnitName, Usage,
+  ErrorCode, HostKey, ImageUpdates, LogOut, MachineDefault, Move, Named, Place, RegistryLogin, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Save,
+  SaveFile, SecretValue, SeriesCheck, SetAlerts, SetUpdateTimer, SetValue, SshAddress, Suggestion, Tested, Timer, TrustKey, UnitDetails, UnitName, UpdateSuggestion, Usage, WantedUpdates,
 } from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
@@ -113,6 +113,30 @@ export async function machineDefaults(machine: string): Promise<MachineDefault[]
 /** What a machine starts by the clock. */
 export async function machineTimers(machine: string): Promise<Timer[]> {
   return (await call("GET", `${machinePath(machine)}/timers`)).json();
+}
+
+/** What is known about new images. Doesn't wait for a registry: `checking` says if there is more to come. */
+export async function imageUpdates(machine: string): Promise<ImageUpdates> {
+  return (await call("GET", `${machinePath(machine)}/updates`)).json();
+}
+
+/** Asks the registries again, in the background. */
+export const checkUpdates = (machine: string) => call("POST", `${machinePath(machine)}/updates/check`);
+
+/** Has podman update all that it may, in the background. */
+export const updateNow = (machine: string) => call("POST", `${machinePath(machine)}/updates/run`);
+
+export const setUpdateTimer = (machine: string, on: boolean) =>
+  call("PUT", `${machinePath(machine)}/updates/timer`, { on } satisfies SetUpdateTimer);
+
+/** Whether a tag is the same image as the newest version it covers. */
+export async function checkSeries(machine: string, file: string, tag: string): Promise<SeriesCheck> {
+  return (await call("GET", `${unitPath(machine, file)}/series?${new URLSearchParams({ tag })}`)).json();
+}
+
+/** What a container's quadlet would be, or its `.image`. Writes nothing. */
+export async function suggestUpdates(machine: string, file: string, wanted: WantedUpdates): Promise<UpdateSuggestion> {
+  return (await call("POST", `${unitPath(machine, file)}/updates`, wanted)).json();
 }
 
 /** Whether a machine tells someone when something fails. */

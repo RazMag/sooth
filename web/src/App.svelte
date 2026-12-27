@@ -23,6 +23,8 @@
   /** Not with the first load, which would be too big. */
   const resources = $derived(router.page === "resources" ? import("./pages/resources/Resources.svelte") : undefined);
 
+  const updates = $derived(router.page === "updates" ? import("./pages/updates/Updates.svelte") : undefined);
+
   let jumping = $state(false);
   function key(event: KeyboardEvent) {
     // On a Mac the editor uses Ctrl+K itself.
@@ -67,13 +69,18 @@
           <h1>{title}</h1>
           <p class="mt-2">Can't load this page. Sooth may have been updated: load it anew.</p>
         {/await}
+      {:else if router.page === "updates"}
+        {#await updates then page}
+          {#if page}<page.default />{/if}
+        {:catch}
+          <h1>{title}</h1>
+          <p class="mt-2">Can't load this page. Sooth may have been updated: load it anew.</p>
+        {/await}
       {:else if router.page === "settings"}
         <Settings />
       {:else}
         <h1>{title}</h1>
-        <p class="mt-2 text-muted">
-          {router.page === "updates" ? "This page isn't built yet." : "There is nothing at this address."}
-        </p>
+        <p class="mt-2 text-muted">There is nothing at this address.</p>
       {/if}
     </main>
   </div>
