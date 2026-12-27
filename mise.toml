@@ -1,0 +1,10 @@
+# The tools to work on sooth, for https://mise.jdx.dev: `mise install`.
+# Tasks are in the justfile. Podman, systemd and git come from the system.
+
+[tools]
+# Keep in step with .github/workflows/ci.yml.
+node = "22"
+# Keep in step with rust-toolchain.toml. Mise installs it through rustup.
+rust = { version = "stable", components = "rustfmt,clippy" }
+just = "1"
+shellcheck = "latest"
