@@ -14,6 +14,7 @@ const unit = (file: string, sub: string): Unit => ({
 
 const machine: Machine = {
   id: "local",
+  ssh: null,
   rev: 4,
   link: { state: "online" },
   facts: null,

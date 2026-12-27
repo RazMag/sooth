@@ -86,6 +86,9 @@ pub struct Config {
     pub log_filter: Option<String>,
     pub session_idle_timeout_secs: u64,
     pub machines: Vec<MachineConfig>,
+    /// Where it was read from. Machines are added there.
+    #[serde(skip)]
+    pub path: PathBuf,
 }
 
 impl Default for Config {
@@ -98,6 +101,7 @@ impl Default for Config {
             log_filter: None,
             session_idle_timeout_secs: 12 * 60 * 60,
             machines: Vec::new(),
+            path: PathBuf::new(),
         }
     }
 }
@@ -105,8 +109,18 @@ impl Default for Config {
 impl Config {
     /// The variables win over the file, which doesn't have to exist.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        Self::read(Figment::from(Toml::file(path)).merge(Env::prefixed("SOOTH_")))
-            .with_context(|| format!("can't use the config ({})", path.display()))
+        let config = Self::read(Figment::from(Toml::file(path)).merge(variables()))
+            .with_context(|| format!("can't use the config ({})", path.display()))?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            ..config
+        })
+    }
+
+    /// The machines sooth would have if this were in the file.
+    pub(crate) fn machines_in(text: &str) -> anyhow::Result<Vec<MachineConfig>> {
+        let config = Self::read(Figment::from(Toml::string(text)).merge(variables()))?;
+        Ok(config.machines)
     }
 
     fn read(figment: Figment) -> anyhow::Result<Self> {
@@ -122,22 +136,28 @@ impl Config {
         Ok(config)
     }
 
-    /// This machine first, then the others.
-    pub(crate) fn machines(&self) -> anyhow::Result<Vec<(MachineId, Files)>> {
+    /// This machine first, then the others, each with how to connect to it.
+    pub(crate) fn machines(&self) -> anyhow::Result<Vec<(MachineId, Option<SshHost>, Files)>> {
         let folder = match &self.quadlet_dir {
             Some(dir) => dir.to_str().context("quadlet_dir isn't text")?,
             None => "",
         };
-        let mut all = vec![(MachineId::local(), Files::at(Transport::Local, folder))];
+        let local = Files::at(Transport::Local, folder);
+        let mut all = vec![(MachineId::local(), None, local)];
         let mut names = BTreeSet::from([MachineId::local()]);
         for MachineConfig { name, ssh } in &self.machines {
             ensure!(names.insert(name.clone()), "two machines are called {name}");
             let host = SshHost::parse(ssh)
                 .with_context(|| format!("{name}: {ssh:?} isn't a host ssh can connect to"))?;
-            all.push((name.clone(), Files::new(Transport::ssh(host)?)));
+            let files = Files::new(Transport::ssh(host.clone())?);
+            all.push((name.clone(), Some(host), files));
         }
         Ok(all)
     }
+}
+
+fn variables() -> Env {
+    Env::prefixed("SOOTH_")
 }
 
 pub(crate) fn default_path() -> PathBuf {

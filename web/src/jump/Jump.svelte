@@ -2,10 +2,11 @@
   import Search from "@lucide/svelte/icons/search";
   import { tick } from "svelte";
   import type { Machine } from "../api/types.ts";
-  import { NEW, router, unitHref } from "../router.svelte.ts";
+  import { machineHref, NEW, router, unitHref } from "../router.svelte.ts";
   import { actions } from "../state/actions.svelte.ts";
   import { machines } from "../state/machines.svelte.ts";
   import { statusOf } from "../status.ts";
+  import { focusTitle } from "../ui/focus.ts";
   import { modal } from "../ui/modal.ts";
   import Status from "../ui/Status.svelte";
   import { find, type Target } from "./find.ts";
@@ -31,7 +32,7 @@
       case "new":
         return NEW;
       case "machine":
-        return `/apps?${new URLSearchParams({ machine: target.id })}`;
+        return machineHref(target.id);
       default:
         return unitHref(
           { machine: target.machine.id, file: target.unit.file },
@@ -49,9 +50,7 @@
       void actions.run({ machine: target.machine.id, file: target.unit.file }, target.what);
     }
     await tick();
-    const title = document.querySelector<HTMLElement>("main [data-title]") ?? document.querySelector("h1");
-    title?.setAttribute("tabindex", "-1");
-    title?.focus();
+    focusTitle();
   }
 
   function key(event: KeyboardEvent) {

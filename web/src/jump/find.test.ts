@@ -9,6 +9,7 @@ const unit = (file: string, more: Partial<Unit> = {}): Unit => {
 };
 const machine = (id: string, units: Unit[]): Machine => ({
   id,
+  ssh: null,
   rev: 1,
   link: { state: "online" },
   facts: null,

@@ -7,7 +7,6 @@ import { STARTS } from "../templates.ts";
 
 export type Target = { key: string; label: string } & (
   | { what: "page"; href: string }
-  /** What runs on it. */
   | { what: "machine"; id: string }
   | { what: "new" }
   | { what: "unit" | "logs"; machine: Machine; unit: Unit }

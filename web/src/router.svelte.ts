@@ -54,6 +54,19 @@ export function unitHref({ machine, file }: UnitAddress, { tab, full }: View = {
   return query.size > 0 ? `${path}?${query}` : path;
 }
 
+/** The machine whose page a path opens, or null. */
+export function machineOf(path: string): string | null {
+  const [, page, id, more] = path.split("/");
+  if (page !== "machines" || !id || more) return null;
+  try {
+    return decodeURIComponent(id);
+  } catch {
+    return null;
+  }
+}
+
+export const machineHref = (id: string) => `/machines/${encodeURIComponent(id)}`;
+
 /** Where a new quadlet is made. Machines aren't in the way: a unit has a file too. */
 export const NEW = "/apps/new";
 
@@ -65,6 +78,8 @@ class Router {
   // Compared by its text, so that another tab isn't another unit.
   readonly #unit = $derived(JSON.stringify(unitOf(this.#path)));
   readonly unit = $derived(JSON.parse(this.#unit) as UnitAddress | null);
+
+  readonly machine = $derived(machineOf(this.#path));
 
   readonly creating = $derived(this.#path === NEW);
 

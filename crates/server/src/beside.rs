@@ -189,7 +189,7 @@ pub(crate) async fn add_env(
         async move {
             let machine = app.machines.find(&machine)?;
             // First, so that the quadlet never names a file that isn't there.
-            create(machine, &path, &text).await?;
+            create(&machine, &path, &text).await?;
             let file = file.to_string();
             match machine.save(&quadlet, &file, Some(&based_on)).await {
                 // Nothing uses it then.
@@ -348,7 +348,7 @@ pub(crate) async fn save(
         async move {
             let machine = app.machines.find(&machine)?;
             match &based_on {
-                None => create(machine, &path, &text).await,
+                None => create(&machine, &path, &text).await,
                 Some(_) => match machine.save(&path, &text, based_on.as_ref()).await {
                     Err(why) if !path.is_drop_in() => Err(of_env(why)),
                     done => Ok(done?),

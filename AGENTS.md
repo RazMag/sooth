@@ -28,8 +28,8 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, the live model |
 | `crates/sync` | Empty | Git update and applying it |
-| `crates/server` | Config, login, errors, event stream, a unit's text, editing, env files, drop-ins, folders, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, folders, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
+| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -99,6 +99,12 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   for `Machine::retry`. A refused login is retried at most every minute, and
   following the machine doesn't hurry it, or the user could be locked out of
   their server. What `HELP` in `web/src/status.ts` promises has to match.
+- `host_key.rs` is for a machine's key, and always goes through `ssh`, never `ssh-keyscan`,
+  which ignores `~/.ssh/config`. It adds only a key whose fingerprint someone has compared,
+  and never replaces one.
+- `Machine::stop` works on a shared machine: whoever still has it finds it offline. Nothing
+  tells us when podman is installed or lingering changes, so `Machine::retry` reads the facts again
+  if it's connected.
 - `machine/tests.rs` runs the task against a fake machine on a paused clock.
 - `FolderWatch` (inotify, this machine only) is just a hint to look sooner. The
   regular look at `Files::stamp` is what can be relied on.
@@ -113,7 +119,14 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `cargo run -p server` starts it, with the same `config.toml` and `SOOTH_`
   variables as v1. Use `SOOTH_CONFIG` and another `bind_addr` to try things.
 - Requests read the live models (`Machines`) and never wait for a machine. The
-  exceptions are a unit's log, which is only on the machine, `usage`, `retry`, and actions.
+  exceptions are a unit's log, which is only on the machine, `usage`, `retry`, `/api/ssh`, and actions.
+- `Machines` can change while it runs. Never keep a list of machines: take
+  `find` or `list` each time. After a change the event stream begins again with a snapshot.
+- `config_file.rs` is the only thing that writes `config.toml`, and only `[[machines]]`. It
+  changes the text, so comments and v1's keys stay where they are. If `SOOTH_MACHINES`
+  is set nothing can be changed, because that wins at the next start.
+- `ssh.rs` is about machines that sooth doesn't have yet. It never closes a connection it
+  has opened: another machine may share it.
 - `api.rs` has the routes. A new one goes into `for_users`; anything outside it
   is open to everyone. Requests that change something need the header
   `x-sooth-csrf`, which `only_own_pages` checks for all routes.
@@ -163,6 +176,9 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `state/actions.svelte.ts` only knows what was asked for and isn't over yet, and
   why the last action on a unit failed. `allowed` in `status.ts` decides what can be
   asked of a unit.
+- `health` in `status.ts` says what a machine lacks. Machines and Overview both show it.
+- `HELP` there is also shown for a machine that is only being added, so what sooth does by itself goes
+  into `retries`.
 - `state/usage.svelte.ts` asks for CPU and memory of what is on screen: attach
   `usage.watch(unit)` to the element that shows them.
 - `pages/apps/filters.svelte.ts` has what the list shows, read from the address. Links
@@ -189,7 +205,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `jump/find.ts` decides what Ctrl+K finds and in which order. A new page goes into
   `pages.ts`, which the top bar and Ctrl+K share.
 - A `<dialog>` is opened with `{@attach modal}`, which also puts the focus back. When what
-  has the focus goes away for another reason, send it somewhere: at best to `[data-title]`.
+  has the focus goes away for another reason, send it somewhere: at best to `[data-title]`,
+  with `ui/focus.ts`.
 - On a touch screen nothing that is typed in may be smaller than 16 px, or an iPhone zooms in.
 - `api/`, `status.ts`, `highlight.ts`, `editor/suggest.ts`, `jump/find.ts`, `diff.ts`, `templates.ts`, `usage.ts` and `log.ts` know nothing about Svelte, so
   they can be tested in Node.

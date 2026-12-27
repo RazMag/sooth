@@ -18,11 +18,15 @@ pub struct SshHost(String);
 
 impl SshHost {
     /// `None` for something `ssh` could take for an option, or that isn't one
-    /// word.
+    /// word, or that means something to the shell a `ProxyCommand` runs in.
     pub fn parse(host: &str) -> Option<Self> {
-        let odd = |c: char| c.is_whitespace() || c.is_control();
+        let odd = |c: char| c.is_whitespace() || c.is_control() || "'`\"$;&<>|(){}".contains(c);
         (!host.is_empty() && !host.starts_with('-') && !host.contains(odd))
             .then(|| Self(host.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -119,7 +123,14 @@ mod tests {
         for ok in ["nas", "me@nas", "ssh://me@nas:2222", "me@[::1]"] {
             assert!(SshHost::parse(ok).is_some(), "{ok}");
         }
-        for bad in ["", "-oProxyCommand=x", "nas ls", "nas\nls"] {
+        for bad in [
+            "",
+            "-oProxyCommand=x",
+            "nas ls",
+            "nas\nls",
+            "nas;ls",
+            "$(ls)@nas",
+        ] {
             assert!(SshHost::parse(bad).is_none(), "{bad:?}");
         }
     }

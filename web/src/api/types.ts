@@ -65,8 +65,45 @@ memory: number | null,
 since: number | null, };
 
 /**
- * One message of `GET /api/events`. The first is a snapshot, also after
- * connecting again.
+ * Where to connect, in the form `ssh` takes.
+ */
+export type SshAddress = { ssh: string, };
+
+/**
+ * What came of trying to connect to a machine.
+ */
+export type Tested = { "result": "works", facts: Facts, 
+/**
+ * How many are there already.
+ */
+quadlets: number, } | { "result": "failed", problem: LinkProblem, message: string, };
+
+/**
+ * The key a machine shows. For people to compare with the one it has.
+ */
+export type HostKey = { 
+/**
+ * Such as `ED25519`.
+ */
+kind: string, 
+/**
+ * `SHA256:…`.
+ */
+fingerprint: string, };
+
+/**
+ * The one that was compared. Another one is refused.
+ */
+export type TrustKey = { ssh: string, fingerprint: string, };
+
+/**
+ * A machine to look after from now on.
+ */
+export type AddMachine = { name: string, ssh: string, };
+
+/**
+ * One message of `GET /api/events`. The first is a snapshot. So is the first
+ * after a machine was added or removed, and after connecting again.
  */
 export type Event = { "type": "snapshot", machines: Array<Machine>, } | { "type": "update" } & Update;
 
@@ -74,6 +111,10 @@ export type Event = { "type": "snapshot", machines: Array<Machine>, } | { "type"
  * All that is known about a machine.
  */
 export type Machine = { id: string, 
+/**
+ * What to give `ssh` to get there. Null for the one sooth runs on.
+ */
+ssh: string | null, 
 /**
  * Goes up with each change.
  */

@@ -3,7 +3,7 @@ import { expect, test, vi } from "vitest";
 vi.stubGlobal("location", { pathname: "/", search: "" });
 vi.stubGlobal("addEventListener", () => {});
 vi.stubGlobal("document", new EventTarget());
-const { unitHref, unitOf } = await import("./router.svelte.ts");
+const { machineHref, machineOf, unitHref, unitOf } = await import("./router.svelte.ts");
 
 test("a unit's address leads back to it", () => {
   const unit = { machine: "nas", file: "50% a?b@.container" };
@@ -18,5 +18,7 @@ test("other addresses open no unit", () => {
     expect(unitOf(path), path).toBeNull();
   }
   expect(unitOf("/machines/nas/syncs")).toBeNull();
+  expect(machineOf(machineHref("nas"))).toBe("nas");
+  for (const path of ["/machines", "/machines/", "/apps/nas", "/machines/%"]) expect(machineOf(path), path).toBeNull();
   expect(unitOf("/apps/nas/%")).toBeNull();
 });

@@ -44,10 +44,10 @@ const AT_ONCE: usize = 8;
 pub(crate) type Address = Path<(String, String)>;
 
 /// The unit as it was last seen, also when its machine is offline.
-pub(crate) fn find<'a>(
-    app: &'a App,
+pub(crate) fn find(
+    app: &App,
     address: &Address,
-) -> Result<(&'a Machine, Arc<LiveUnit>), ApiError> {
+) -> Result<(Arc<Machine>, Arc<LiveUnit>), ApiError> {
     let Path((machine, file)) = address;
     let found = app.machines.find(machine)?;
     let snapshot = found.snapshot();

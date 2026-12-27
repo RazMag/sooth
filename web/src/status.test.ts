@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { ActiveState, Machine, Unit } from "./api/types.ts";
-import { ago, allowed, counts, isTrouble, statusOf } from "./status.ts";
+import { ago, allowed, counts, health, isTrouble, running, statusOf } from "./status.ts";
 
 const state = (active: ActiveState, sub: string, loaded = true) => ({ loaded, active, sub });
 
@@ -53,6 +53,7 @@ const unit = (file: string, folder: string, kind: Unit["kind"] = "container"): U
 
 const machine = (id: string, units: Unit[], link: Machine["link"]): Machine => ({
   id,
+  ssh: null,
   rev: 1,
   link,
   facts: null,
@@ -69,6 +70,21 @@ test("what an offline machine last said isn't counted", () => {
   const failed = { ...units[0]!, state: state("failed", "failed") };
   expect(isTrouble(machine("a", [], online), failed)).toBe(true);
   expect(isTrouble(machine("b", [], offline), failed)).toBe(false);
+});
+
+test("what a machine needs", () => {
+  const facts = { hostname: "nas", user: "me", system: "", podman: "5.4.2", systemd: "257", generator: true, linger: true, selinux: false };
+  const wrong = (more: object) => health({ ...facts, ...more }).filter(({ ok }) => !ok);
+  expect(wrong({})).toEqual([]);
+  expect(wrong({ linger: false })).toMatchObject([{ word: "Off", can: "linger" }]);
+  expect(wrong({ podman: null, generator: false }).map(({ word }) => word)).toEqual(["Not installed", "Missing"]);
+});
+
+test("what runs on a machine", () => {
+  const units = [unit("a.container", ""), { ...unit("b.container", ""), state: state("inactive", "dead") }];
+  expect(running(machine("a", units, online))).toBe("1 of 2 running");
+  expect(running(machine("a", units, offline))).toBe("2 containers");
+  expect(running(machine("a", [unit("a.volume", "", "volume")], online))).toBe("No containers");
 });
 
 test("how long ago", () => {

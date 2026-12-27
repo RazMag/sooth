@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use host::files::{FilePath, Files, Revision, WriteError};
 use host::model::LinkState;
 use host::systemd::{Action, Active, Change, Systemd};
-use host::{ChangeError, Cmd, Error, Follower, Machine, SshHost, SshProblem, Transport};
+use host::{ChangeError, Cmd, Error, Follower, HostKey, Machine, SshHost, SshProblem, Transport};
 use quadlet::ServiceName;
 
 fn machine() -> Transport {
@@ -825,4 +825,18 @@ async fn nobody_answers() {
     assert!(is_right(&error), "{error:?}");
     let error = nobody.bus().await.unwrap_err();
     assert!(is_right(&error), "{error:?}");
+}
+
+/// Over SSH only. Nothing is written: a key that is known stays as it is.
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn the_machines_key() {
+    let host = std::env::var("SOOTH_TEST_HOST").unwrap_or_default();
+    let Some(host) = SshHost::parse(&host) else {
+        return println!("skipped: SOOTH_TEST_HOST isn't set");
+    };
+    let key = HostKey::of(&host).await.unwrap();
+    println!("{key:?}");
+    assert!(key.fingerprint.starts_with("SHA256:"));
+    HostKey::trust(&host, &key.fingerprint).await.unwrap();
 }
