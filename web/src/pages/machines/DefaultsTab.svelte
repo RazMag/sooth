@@ -1,8 +1,9 @@
 <script lang="ts">
   import { checkFile, machineDefaults, removeFile } from "../../api/client.ts";
   import type { Kind, Machine, MachineDefault } from "../../api/types.ts";
-  import { audience, defaultPath, inOrder, later, reach, reached } from "../../defaults.ts";
+  import { audience, defaultPath, inOrder, isAlert, later, reach, reached } from "../../defaults.ts";
   import { edit } from "../../state/edit.svelte.ts";
+  import { machineHref } from "../../router.svelte.ts";
   import { KINDS, SECTION } from "../../templates.ts";
   import Button from "../../ui/Button.svelte";
   import ErrorText from "../../ui/ErrorText.svelte";
@@ -21,6 +22,8 @@
   type About = Pick<MachineDefault, "path" | "kind" | "beginning">;
 
   let all = $state.raw<MachineDefault[]>();
+  /** Whether there are some that belong to alerts. Those have a tab of their own. */
+  let alerts = $state(false);
   let failed = $state.raw<Error>();
   let attempt = $state(0);
   let removing = $state.raw<MachineDefault>();
@@ -62,7 +65,8 @@
   });
 
   function show(now: MachineDefault[]) {
-    [all, failed] = [inOrder(now), undefined];
+    [all, failed] = [inOrder(now.filter((one) => !isAlert(one))), undefined];
+    alerts = now.some(isAlert);
     if (open) edit.seen(now.find((one) => one.path === open.path) ?? null);
   }
 
@@ -146,6 +150,11 @@
     {:else}
       {#if !making && !naming}<p class="text-muted">There are none so far.</p>{/if}
     {/each}
+    {#if alerts}
+      <p class="text-label text-muted">
+        Those for alerts are under <a href={machineHref(machine.id, "alerts")} class="font-medium text-accent hover:underline">Alerts</a>.
+      </p>
+    {/if}
     {#if making}
       <section class="flex flex-col gap-2">
         <p class="font-medium">For {audience(making)}</p>

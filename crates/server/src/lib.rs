@@ -4,6 +4,7 @@
 //! reads those and never waits for a machine. A library as well as the
 //! program, so that tests can call the [`router`].
 
+mod alerts;
 mod api;
 mod auth;
 mod beside;

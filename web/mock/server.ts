@@ -7,11 +7,11 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type {
-  Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, Answers, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
+  Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, Alerts, Answers, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
   Event, FileText, HostKey, Link, LinkProblem, LogEvent, LogLine, LogOut, Machine, MachineDefault, Move, Named, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder,
-  RegistryLogin, RenameFolder, Save, SaveFile, SetValue, SshAddress, Suggestion, Supplies, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, Usage,
+  RegistryLogin, RenameFolder, Save, SaveFile, SetAlerts, SetValue, SshAddress, Suggestion, Supplies, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, Usage,
 } from "../src/api/types.ts";
-import { about, facts, offline, type MockMachine, type MockSupplies, type MockUnit, portsOf, type Scenario, SCENARIOS, unit as newUnit } from "./data.ts";
+import { about, alertFiles, facts, offline, type MockMachine, type MockSupplies, type MockUnit, portsOf, type Scenario, SCENARIOS, unit as newUnit } from "./data.ts";
 
 const HOUR = 3_600_000;
 const BEGAN = Date.now();
@@ -723,6 +723,33 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
       if (isSecret) supplies.secrets = [...others(secrets), ...(gone ? [] : [{ name, value, changed: new Date().toISOString() }])];
       else supplies.variables = [...others(variables), ...(gone ? [] : [{ name, value, file: "50-sooth.conf", ours: true }])];
     });
+    return response.writeHead(204).end();
+  }
+
+  const alerts = /^(GET|PUT|DELETE|POST) \/api\/machines\/([^/]+)\/alerts(\/test)?$/.exec(route);
+  if (alerts) {
+    const machine = mock.machine(decodeURIComponent(alerts[2]!));
+    if (machine?.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    const off: Alerts = { state: "off", to: null, curl: true };
+    const now = machine.alerts ?? off;
+    if (alerts[1] === "GET") return json(response, 200, now);
+    const body = alerts[1] === "PUT" ? (JSON.parse(await read(request)) as SetAlerts) : undefined;
+    await new Promise((done) => setTimeout(done, 700));
+    if (alerts[3] && now.to?.host.includes("wrong")) {
+      return refuse(response, 500, "machine", "sending a test failed: curl: (22) The requested URL returned error: 403");
+    }
+    if (alerts[1] === "DELETE") {
+      for (const path of Object.keys(alertFiles())) mock.write(machine.id, path, null);
+      machine.alerts = off;
+    }
+    if (body) {
+      const to = body.to;
+      const [, host, topic] = /^https?:\/\/([^/\s]+)(?:\/(\S+))?$/.exec(to?.url.trim() ?? "") ?? [];
+      if (to && !host) return refuse(response, 400, "badRequest", "the address has to begin with https:// or http://, and have no spaces or quotes");
+      if (to?.kind === "ntfy" && !topic) return refuse(response, 400, "badRequest", "the address has to end in a topic, such as https://ntfy.sh/my-topic");
+      for (const [path, text] of Object.entries(alertFiles())) mock.write(machine.id, path, text);
+      machine.alerts = { ...now, state: "on", to: to ? { kind: to.kind, host: host!, token: !!to.token } : now.to };
+    }
     return response.writeHead(204).end();
   }
 

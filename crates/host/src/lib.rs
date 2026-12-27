@@ -18,6 +18,7 @@ mod ssh;
 mod transport;
 mod watch;
 
+pub mod alerts;
 pub mod check;
 pub mod env;
 pub mod facts;

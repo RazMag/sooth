@@ -13,6 +13,7 @@ use axum::routing::{delete, get, post, put};
 use tokio_util::sync::CancellationToken;
 use tower_http::trace::TraceLayer;
 
+use crate::alerts;
 use crate::auth::{Attempts, Sessions, is_password};
 use crate::beside;
 use crate::error::ApiError;
@@ -122,6 +123,11 @@ pub fn router(app: Arc<App>) -> Router {
             "/api/machines/{machine}/files",
             put(beside::save).delete(beside::remove),
         )
+        .route(
+            "/api/machines/{machine}/alerts",
+            get(alerts::read).put(alerts::set).delete(alerts::remove),
+        )
+        .route("/api/machines/{machine}/alerts/test", post(alerts::test))
         .route("/api/machines/{machine}/defaults", get(beside::defaults))
         .route("/api/machines/{machine}/files/check", post(beside::check))
         .route("/api/machines/{machine}/folders", delete(folders::remove))

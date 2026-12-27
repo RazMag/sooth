@@ -206,6 +206,8 @@ fails if the generated file is out of date.
 | `POST .../units/{file}/move` | Put it into another folder, with the files that are only about it. What runs isn't touched |
 | `DELETE .../units/{file}` | With the hash: stop the service, remove the file, reload. `own` also removes the files that are only about it. `inUse` if another quadlet refers to it. 202 if it takes longer than 45 s |
 | `GET`, `POST`, `DELETE .../units/{file}/env` | The env files of a container with their text, never kept by the browser; create the first one, with its line in the quadlet; take one out, and remove the file if no other container uses it |
+| `GET`, `PUT`, `DELETE /api/machines/{m}/alerts` | Whether the machine sends alerts and to which host, turning them on or sending them elsewhere, and turning them off. The address and the token never come back |
+| `POST /api/machines/{m}/alerts/test` | Send a message now. An error is what `curl` said |
 | `GET /api/machines/{m}/defaults` | The drop-ins that are about many quadlets, with their text. They are written like any other |
 | `PUT`, `DELETE /api/machines/{m}/files`, `POST .../files/check` | The same for a drop-in or an env file as for a quadlet. Only drop-ins and env files that a container names, never another file |
 | `POST /api/machines/{m}/folders/check`, `.../folders/move` | What another name or place for a folder would do; rename it. What runs isn't touched |
@@ -447,7 +449,12 @@ rows, and only while the page is open.
 ### 5.5 More from systemd
 
 - **Alerts without sooth:** a `sooth-alert@.service` that posts to a webhook or
-  ntfy, connected through `OnFailure=` in a `container.d/` drop-in.
+  ntfy, connected through `OnFailure=` in a drop-in for each kind, such as
+  `container.d/50-sooth-alert.conf`. It runs a small script, which needs only `curl`.
+  With `Restart=`, some versions of systemd (255, for one) start it at every failure and
+  not only at the last. So the script goes on running until the service has been up
+  for ten minutes, because systemd doesn't start it a second time meanwhile. It says
+  nothing if someone stopped the service.
 - **Machine defaults:** edit `container.d/` drop-ins as "applies to every
   container on this machine".
 - **sooth's own tokens:** `systemd-creds` user credentials.
@@ -607,7 +614,10 @@ or updates.
 - [x] Machine defaults: a tab on each machine, for the drop-ins that are about all of a
       kind. Podman adds them after the quadlet, so they win over it. The page says so,
       and who has another file in their place. Tried on this machine and over SSH.
-- [ ] Timers; alerts.
+- [x] Alerts: a tab on each machine, to ntfy or a webhook, with a test. The machine sends
+      them itself. Tried with a real ntfy server while sooth was stopped, with a container
+      that can't start, one that fails over and over, and one that systemd gives up on.
+- [ ] Timers.
 
 **Done when** v1's host pages work for every machine.
 

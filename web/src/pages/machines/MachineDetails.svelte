@@ -29,12 +29,17 @@
       : []),
   ]);
 
-  const tab = $derived(router.query.get("tab") === "defaults" ? "defaults" : undefined);
   /** Not with the first load, which would be too big. */
-  const defaults = $derived(tab ? import("./DefaultsTab.svelte") : undefined);
+  const TABS = {
+    defaults: () => import("./DefaultsTab.svelte"),
+    alerts: () => import("./AlertsTab.svelte"),
+  };
+  const tab = $derived((["defaults", "alerts"] as const).find((tab) => tab === router.query.get("tab")));
+  const page = $derived(tab && TABS[tab]());
   const tabs = $derived([
     { label: "Overview", href: machineHref(machine.id), current: !tab },
     { label: "Defaults", href: machineHref(machine.id, "defaults"), current: tab === "defaults" },
+    { label: "Alerts", href: machineHref(machine.id, "alerts"), current: tab === "alerts" },
   ]);
 
   let removing = $state(false);
@@ -88,8 +93,8 @@
   {#if machine.facts}<Tabs label="About {machine.id}" {tabs} />{/if}
   <MachineNotice {machine} />
   {#if tab && machine.facts}
-    {#await defaults then page}
-      {#if page}<page.default {machine} {old} />{/if}
+    {#await page then page}
+      {#if page}{#key machine.id}<page.default {machine} {old} />{/key}{/if}
     {:catch}
       <p>Can't load this page. Sooth may have been updated: load it anew.</p>
     {/await}

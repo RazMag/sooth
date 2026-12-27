@@ -420,6 +420,44 @@ text: string,
 hash: string, problems: Array<Problem>, };
 
 /**
+ * Whether a machine tells someone when a quadlet's service fails.
+ */
+export type Alerts = { state: AlertState, 
+/**
+ * Null if nobody has said, or it can't be read.
+ */
+to: AlertsTo | null, 
+/**
+ * Whether `curl` is there, which sends them.
+ */
+curl: boolean, };
+
+export type AlertState = "off" | "on" | "incomplete";
+
+/**
+ * Where alerts go, without what can be a secret: whoever knows all of the address
+ * can often send there or read along.
+ */
+export type AlertsTo = { kind: AlertKind, host: string, 
+/**
+ * Whether there is one.
+ */
+token: boolean, };
+
+/**
+ * `PUT /api/machines/{machine}/alerts`.
+ */
+export type SetAlerts = { 
+/**
+ * Null to leave that as it is, and only write the rest anew.
+ */
+to: AlertTarget | null, };
+
+export type AlertTarget = { kind: AlertKind, url: string, token: string | null, };
+
+export type AlertKind = "ntfy" | "webhook";
+
+/**
  * The env files of a container.
  */
 export type EnvFiles = { files: Array<EnvFile>, 

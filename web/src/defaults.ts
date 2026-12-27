@@ -11,6 +11,10 @@ const fileOf = (path: string) => path.split("/").at(-1)!;
 /** Podman's name for a new one that is for all of a kind. */
 export const defaultPath = (kind: Kind, name: string) => `${kind}.d/${name.trim().replace(/\.conf$/, "")}.conf`;
 
+/** One of those that turn alerts on, as in `crates/host/src/alerts.rs`. */
+export const ALERT = "50-sooth-alert.conf";
+export const isAlert = ({ path }: Pick<MachineDefault, "path">) => /^[a-z]+\.d\/[^/]+$/.test(path) && path.endsWith(`/${ALERT}`);
+
 /** Grouped by kind, and then in the order podman adds them. */
 export function inOrder(all: MachineDefault[]): MachineDefault[] {
   const rank = ({ kind }: About) => KINDS.findIndex((one) => one.kind === kind);
