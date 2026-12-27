@@ -246,6 +246,9 @@ breaks no link.
 - Text and Problems open all groups while they're on, so nothing found stays hidden.
 - Folders, pods and machines can be collapsed. All start open, and the browser
   remembers what was closed. A closed one still shows its count and anything failed.
+- An empty folder is listed too, when grouped by folder and nothing is filtered.
+- Folder rows have a ⋯ menu: **Rename**, which can also put it into another folder, and
+  **Remove**, only when nothing at all is in it. What can't be chosen says why.
 - Rows have a checkbox, a restart button and ⋯. Selecting some shows a bar with
   start, stop, restart, update and move. Each button says how many it applies to. The
   bar counts the results, and what failed is said at its row. Update and ⋯ come later.
@@ -287,6 +290,20 @@ open a dialog. A quadlet that others use can't be deleted: the dialog links to t
 Moving warns if the file has paths that are relative to its folder.
 
 A menu item that changes the file, such as start at boot, goes straight to step 3.
+
+**Files beside the quadlet** are edited the same way, one file at a time.
+
+- **Env file** shows the files a container names. **Create an env file** makes
+  `<name>.env` next to the quadlet and adds the line for it. **Remove** takes the line out
+  and deletes the file, unless another container uses it. A missing one is said in red,
+  because the container can't start. Files outside the quadlet folder are only named.
+- An env file line without a name before the `=` can't be saved: podman stops there.
+  Nothing else is wrong to podman, which takes values as they are, quotes included.
+- **Drop-ins** shows all that apply, in podman's order. Those that are also about other
+  quadlets say so before one edits or removes them. New ones are only for this quadlet;
+  those for all of a kind are the machine's defaults.
+- Moving a quadlet takes along its own drop-ins and the env files only it uses. Deleting
+  it offers to delete them too, and names them; the box starts unticked.
 
 ### 4.4 Resources
 

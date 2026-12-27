@@ -6,7 +6,7 @@ const unit = (path: string, more: Partial<Unit> = {}): Unit => {
   const [file, folder = ""] = path.split("/").reverse() as [string, string?];
   const state = { loaded: true, active: "active", sub: "running" } as const;
   const kind = file.split(".").pop() as Kind;
-  return { file, folder, kind, service: "", image: null, pod: null, ports: [], state, ...more };
+  return { file, folder, kind, service: "", image: null, pod: null, ports: [], dropIns: [], state, ...more };
 };
 
 const machine = (id: string, units: Unit[]): Machine => ({
@@ -15,7 +15,7 @@ const machine = (id: string, units: Unit[]): Machine => ({
   link: { state: "online" },
   facts: null,
   units,
-  folder: { folders: [], dropIns: [], notText: [], ignored: [] },
+  folder: { folders: [], empty: [], dropIns: [], notText: [], ignored: [] },
 });
 
 const plain: Filter = { q: "", machine: "", show: "containers", trouble: false, by: "folder" };
@@ -40,6 +40,16 @@ test("folders by name, then machine, and those in none last", () => {
     "nas nas: b9.container b10.container x.container",
   ]);
   expect(shown(all, { show: "volumes" })).toEqual(["local data: a.volume"]);
+});
+
+test("an empty folder is shown by its folder, unless something is looked for", () => {
+  const nas = machine("nas", [unit("media/a.container")]);
+  nas.folder.empty = ["archive"];
+  expect(shown([nas])).toEqual(["nas archive: ", "nas media: a.container"]);
+  expect(shown([nas], { by: "machine" })).toEqual(["nas nas: a.container"]);
+  expect(shown([nas], { q: "a" })).toEqual(["nas media: a.container"]);
+  expect(shown([nas], { trouble: true })).toEqual([]);
+  expect(shown([nas], { machine: "local" })).toEqual([]);
 });
 
 test("a name comes before longer ones that begin with it", () => {

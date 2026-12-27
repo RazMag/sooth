@@ -189,6 +189,8 @@ async fn reading_and_writing() {
     assert_eq!(tree.units[2].file.to_string(), one);
     let folders: Vec<_> = tree.folders.iter().map(|f| f.as_str()).collect();
     assert_eq!(folders, ["empty", "env", "linked", "media"]);
+    let empty: Vec<_> = tree.empty.iter().map(|f| f.as_str()).collect();
+    assert_eq!(empty, ["empty"]);
     assert_eq!(tree.drop_ins.keys().collect::<Vec<_>>(), [&conf]);
     assert_eq!(tree.not_text, [path("bad.volume")]);
     assert_eq!(files.stamp().await.unwrap(), tree.stamp);
@@ -213,11 +215,14 @@ async fn reading_and_writing() {
             "{refused:?}"
         );
     }
-    let refused = files.remove(&web, &Revision::of(one)).await.unwrap_err();
+    let refused = files
+        .remove(&web, &Revision::of(one), &[])
+        .await
+        .unwrap_err();
     assert!(matches!(refused, WriteError::Conflict { .. }));
     assert_eq!(files.read(&web).await.unwrap().as_deref(), Some(two));
 
-    files.remove(&web, &Revision::of(two)).await.unwrap();
+    files.remove(&web, &Revision::of(two), &[]).await.unwrap();
     let refused = files
         .write(&web, "x", Some(&Revision::of(two)))
         .await
@@ -243,26 +248,156 @@ async fn reading_and_writing() {
         files.write(&path(file), text, None).await.unwrap();
     }
     let (from, to) = (path("m.volume"), path("new/er/m.volume"));
-    let refused = files.rename(&from, &path("there/m.volume"), &rev).await;
+    let refused = files
+        .rename(&from, &path("there/m.volume"), &rev, &[])
+        .await;
     assert!(matches!(refused, Err(WriteError::Other(_))), "{refused:?}");
-    let refused = files.rename(&from, &to, &old).await;
+    let refused = files.rename(&from, &to, &old, &[]).await;
     assert!(matches!(
         refused,
         Err(WriteError::Conflict { current: Some(_) })
     ));
-    files.rename(&from, &to, &rev).await.unwrap();
+    files.rename(&from, &to, &rev, &[]).await.unwrap();
     assert_eq!(files.read(&from).await.unwrap(), None);
     assert_eq!(files.read(&to).await.unwrap().as_deref(), Some(text));
 
     // Of a link, only the link is moved or removed.
     let (from, to) = (path("l.volume"), path("new/l.volume"));
     let rev = Revision::of("new");
-    files.rename(&from, &to, &rev).await.unwrap();
+    files.rename(&from, &to, &rev, &[]).await.unwrap();
     assert_eq!(files.read(&to).await.unwrap().as_deref(), Some("new"));
-    files.remove(&to, &rev).await.unwrap();
+    files.remove(&to, &rev, &[]).await.unwrap();
     assert_eq!(files.read(&to).await.unwrap(), None);
     assert_eq!(t.sh("test -L l.volume || cat ../real").await, "new");
     assert_eq!(t.sh("find .. -name '.sooth-*'").await, "");
+    t.remove().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn what_goes_along() {
+    let t = Folder::new().await;
+    let files = &t.files;
+    let unit = "[Container]\nEnvironmentFile=./web.env\n";
+    let rev = Revision::of(unit);
+    let web = path("media/web.container");
+    let env = path("media/web.env");
+    let conf = path("media/web.container.d/10-a.conf");
+    for (path, text) in [(&web, unit), (&env, "A=1\n"), (&conf, "[Container]\n")] {
+        files.write(path, text, None).await.unwrap();
+    }
+    let modes = "stat -c %a media/web.env media/web.container.d/10-a.conf";
+    assert_eq!(t.sh(modes).await, "600\n644");
+
+    // Nothing moves if one of them can't.
+    let to = path("tv/web.container");
+    let along = [
+        (env.clone(), path("tv/web.env")),
+        (conf.clone(), path("tv/web.container.d/10-a.conf")),
+        (path("media/gone.env"), path("tv/gone.env")),
+    ];
+    files.write(&along[0].1, "B=2\n", None).await.unwrap();
+    let refused = files.rename(&web, &to, &rev, &along).await.unwrap_err();
+    assert!(refused.to_string().contains("tv/web.env"), "{refused}");
+    assert!(files.read(&web).await.unwrap().is_some());
+    t.sh("rm tv/web.env").await;
+    files.rename(&web, &to, &rev, &along).await.unwrap();
+    let there = "find media tv -type f | sort; ls media";
+    let expected = "tv/web.container\ntv/web.container.d/10-a.conf\ntv/web.env";
+    assert_eq!(t.sh(there).await, expected);
+
+    // A folder that isn't empty says why it stays.
+    let folder = |p: &str| quadlet::FolderPath::parse(p).unwrap();
+    let refused = files.remove_folder(&folder("tv")).await.unwrap_err();
+    assert!(refused.to_string().contains("web.env"), "{refused}");
+    let refused = files.rename_folder(&folder("tv"), &folder("media")).await;
+    assert!(refused.is_err());
+    files.remove_folder(&folder("media")).await.unwrap();
+    files
+        .rename_folder(&folder("tv"), &folder("a/b"))
+        .await
+        .unwrap();
+    assert_eq!(
+        t.sh("ls; ls a/b").await,
+        "a\nweb.container\nweb.container.d\nweb.env"
+    );
+
+    let all = [path("a/b/web.env"), path("a/b/web.container.d/10-a.conf")];
+    files
+        .remove(&path("a/b/web.container"), &rev, &all)
+        .await
+        .unwrap();
+    assert_eq!(t.sh("find . -type f; ls a/b").await, "");
+
+    // Of a link only the link.
+    t.sh("mkdir ../far; echo > ../far/x; ln -s ../far near")
+        .await;
+    files
+        .rename_folder(&folder("near"), &folder("a/near"))
+        .await
+        .unwrap();
+    assert_eq!(t.sh("ls a/near").await, "x");
+    files.remove_folder(&folder("a/near")).await.unwrap();
+    assert_eq!(t.sh("ls ../far").await, "x");
+    t.remove().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn env_files() {
+    use host::env::{Content, EnvFile};
+    let t = Folder::new().await;
+    let one = "A=1\n\nB=\"é\"";
+    for (file, text) in [("media/web.env", one), ("env/old.env", "C=1\n")] {
+        t.files.write(&path(file), text, None).await.unwrap();
+    }
+    t.sh(
+        "printf 'a\\000b' > media/zero.env; printf 'a\\377' > media/odd.env
+          mkdir ../far; echo D=1 > ../far/far.env; echo E=1 > ../up.env; ln -s ../far near",
+    )
+    .await;
+    let q = t.sh("pwd -P").await;
+    let up = q.strip_suffix("/q").unwrap();
+    let full = format!("{q}/env/old.env");
+    let asked = [
+        ("media", "./web.env", Some("media/web.env"), Some(one)),
+        (
+            "media",
+            "../env/old.env",
+            Some("env/old.env"),
+            Some("C=1\n"),
+        ),
+        ("", &full, Some("env/old.env"), Some("C=1\n")),
+        ("near", "far.env", Some("near/far.env"), Some("D=1\n")),
+        // From where the link leads.
+        ("near", "../up.env", None, None),
+        ("media", "zero.env", Some("media/zero.env"), None),
+        ("media", "odd.env", Some("media/odd.env"), None),
+        ("media", "%t/x.env", None, None),
+        ("media", "%h/no-such.env", None, None),
+    ];
+    let all: Vec<_> = asked
+        .iter()
+        .map(|(folder, file, ..)| {
+            let folder = quadlet::FolderPath::parse(folder).unwrap();
+            (folder, file.to_string())
+        })
+        .collect();
+    let found = t.files.env_files(&all).await.unwrap();
+    for ((_, file, at, text), found) in asked.iter().zip(&found) {
+        assert_eq!(found.path, at.map(path), "{file}: {found:?}");
+        let content = text.map_or(Content::Other, |text| Content::Text(text.to_string()));
+        assert_eq!(found.content, content, "{file}");
+    }
+    assert_eq!(found[4].place, format!("{up}/up.env"));
+    assert_eq!(found[7].place, "%t/x.env");
+    let gone = (quadlet::FolderPath::default(), "gone.env".to_string());
+    let expected = EnvFile {
+        path: Some(path("gone.env")),
+        place: format!("{q}/gone.env"),
+        content: Content::Missing,
+    };
+    assert_eq!(t.files.env_files(&[gone]).await.unwrap(), [expected]);
     t.remove().await;
 }
 
@@ -322,6 +457,14 @@ async fn checking_a_change() {
     let old = Revision::of(good);
     t.files.write(&change, &relative, Some(&old)).await.unwrap();
     assert_eq!(moved(&relative).await.changed, [service("a.service")]);
+    // Unless what they lead to moves too.
+    let changes = [
+        (path("a.container"), None),
+        (path("new/a.container"), Some(relative.clone())),
+    ];
+    let along = [("a.env".to_string(), "new/a.env".to_string())];
+    let together = t.files.check_moved(&changes, &along).await.unwrap();
+    assert!(together.changed.is_empty(), "{together:?}");
     let old = Revision::of(&relative);
     t.files.write(&change, good, Some(&old)).await.unwrap();
     let before = t.files.stamp().await.unwrap();
@@ -333,6 +476,7 @@ async fn checking_a_change() {
     )
     .await;
     assert!(drop_in.generated[&service("a.service")].contains("quay.io/a/c:2"));
+    assert_eq!(drop_in.errors, Vec::<String>::new());
 
     assert_eq!(t.files.stamp().await.unwrap(), before);
     let left = "ls -d \"$XDG_RUNTIME_DIR\"/sooth-check-* 2>/dev/null || true";
@@ -520,15 +664,51 @@ async fn following_a_machine() {
 
     let there = path("sub/new.volume");
     let old = Revision::of(text);
-    machine.move_to(&new, &there, &old).await.unwrap();
+    machine.move_to(&new, &there, &old, &[]).await.unwrap();
     let units = machine.snapshot().units.clone();
     assert!(units.values().any(|u| FilePath::of(&u.unit) == there));
+
+    // Drop-ins, env files and folders.
+    let conf = path("sub/new.volume.d/own.conf");
+    let label = "[Volume]\nVolumeName=own\n";
+    machine.save(&conf, label, None).await.unwrap();
+    let volume = |m: &Machine| {
+        let units = &m.snapshot().units;
+        units[&quadlet::FileName::parse("new.volume").unwrap()].clone()
+    };
+    assert_eq!(volume(&machine).whole.podman_name().as_deref(), Some("own"));
+    assert_eq!(volume(&machine).drop_ins, std::slice::from_ref(&conf));
+    let folder = |p: &str| quadlet::FolderPath::parse(p).unwrap();
+    machine
+        .rename_folder(&folder("sub"), &folder("sub2"))
+        .await
+        .unwrap();
+    assert_eq!(volume(&machine).unit.folder, folder("sub2"));
+    let conf = path("sub2/new.volume.d/own.conf");
+    machine
+        .remove_beside(&conf, &Revision::of(label))
+        .await
+        .unwrap();
+    assert!(volume(&machine).drop_ins.is_empty());
+    let env = path("sub2/new.env");
+    machine.save(&env, "A=1\n", None).await.unwrap();
+    machine
+        .remove_beside(&env, &Revision::of("A=1\n"))
+        .await
+        .unwrap();
+    t.sh("mkdir empty").await;
+    until(&mut follower, "a new folder", |f| {
+        f.snapshot().folder.folders.contains(&folder("empty"))
+    })
+    .await;
+    machine.remove_folder(&folder("empty")).await.unwrap();
+    assert!(!machine.snapshot().folder.folders.contains(&folder("empty")));
 
     // Removing stops the service first, unless the file has changed.
     systemd.act(&unit.service, Action::Start).await.unwrap();
     until(&mut follower, "started again", is(true, Active::Active)).await;
     let live = machine.snapshot().units[&name].clone();
-    let refused = machine.remove(&live, &old).await.unwrap_err();
+    let refused = machine.remove(&live, &old, &[]).await.unwrap_err();
     assert!(matches!(
         refused,
         ChangeError::Write(WriteError::Conflict { .. })
@@ -536,7 +716,7 @@ async fn following_a_machine() {
     let state = async || systemd.state(&unit.service).await.unwrap().active;
     assert_eq!(state().await, Active::Active);
     let old = Revision::of("[Container]\nImage=one\n");
-    machine.remove(&live, &old).await.unwrap();
+    machine.remove(&live, &old, &[]).await.unwrap();
     assert_eq!(state().await, Active::Inactive);
     assert!(!machine.snapshot().units.contains_key(&name));
     assert_eq!(t.files.read(&file).await.unwrap(), None);

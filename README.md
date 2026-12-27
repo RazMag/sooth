@@ -248,6 +248,8 @@ prebuilt release, or `just`-driven workflows — see
 - **[`just`](https://github.com/casey/just)** is optional — a `justfile` at
   the repo root wraps the commands below for local development. See
   [Development](#development).
+- **[mise](https://mise.jdx.dev)** is optional too — `mise install` gets Rust,
+  Node, `just` and `shellcheck` in the versions `mise.toml` names.
 
 ### Build from source
 

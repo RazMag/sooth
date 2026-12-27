@@ -6,11 +6,15 @@
 
 mod api;
 mod auth;
+mod beside;
 mod config;
 mod error;
 mod events;
+mod folders;
 mod machines;
 mod run;
+#[cfg(test)]
+mod testing;
 mod types;
 mod units;
 mod web;

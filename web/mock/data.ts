@@ -4,8 +4,10 @@
 import type {
   ActiveState, Facts, Kind, Link, LinkProblem, Problem, Unit, UnitState,
 } from "../src/api/types.ts";
+import { SECTION } from "../src/templates.ts";
 
-export interface MockUnit extends Unit {
+/** Which drop-ins it has is worked out from the files. */
+export interface MockUnit extends Omit<Unit, "dropIns"> {
   text: string;
   problems: Problem[];
   log: Log;
@@ -21,6 +23,8 @@ export interface MockMachine {
   units: MockUnit[];
   /** Folders without a quadlet, besides those that have one. */
   emptyFolders?: string[];
+  /** Drop-ins and env files, by their path. */
+  files?: Record<string, string>;
   /** Goes offline and comes back, over and over. */
   drops?: boolean;
   /** What is found when it's tried by hand for the second time. */
@@ -52,16 +56,6 @@ const state = (active: ActiveState, sub: string, loaded = true): UnitState => ({
 const RUNNING = state("active", "running");
 const STOPPED = state("inactive", "dead");
 const FAILED = state("failed", "failed");
-
-const SECTION: Record<Kind, string> = {
-  container: "Container",
-  volume: "Volume",
-  network: "Network",
-  pod: "Pod",
-  kube: "Kube",
-  build: "Build",
-  image: "Image",
-};
 
 interface More {
   state?: UnitState | null;
@@ -127,6 +121,7 @@ PublishPort=8096:8096
 Volume=jellyfin-config.volume:/config
 Volume=/srv/storage/media/films-and-series/with-a-rather-long-path/library:/media:ro,rslave
 Environment=TZ=Europe/Berlin
+EnvironmentFile=./jellyfin.env
 Environment=JELLYFIN_PublishedServerUrl=https://films.example.org
 Secret=jellyfin-api-key,type=env,target=API_KEY
 HealthCmd=curl --fail \\
@@ -164,6 +159,14 @@ function nas(): MockMachine {
     link: { state: "online" },
     facts: facts("nas"),
     emptyFolders: ["archive"],
+    files: {
+      "media/jellyfin.env": "# Asked for once, by the setup.\nJELLYFIN_ADMIN=me\nJELLYFIN_PASSWORD=not a real one = really\n",
+      "media/jellyfin.container.d/gpu.conf": "# The graphics card, for converting films.\n[Container]\nAddDevice=/dev/dri/renderD128\n",
+      "container.d/50-limits.conf": "[Service]\nMemoryMax=4G\n",
+      "cloud/nextcloud-.container.d/log.conf": "[Container]\nLogDriver=journald\n",
+      "cloud/db.env": "POSTGRES_USER=nextcloud\nPOSTGRES_PASSWORD=made-up\n",
+      "cloud/redis.env": "REDIS_PASSWORD=made-up\n=nothing\n",
+    },
     units: [
       unit("media/jellyfin.container", "docker.io/jellyfin/jellyfin:10", { text: JELLYFIN, log: "chatty" }),
       unit("media/sonarr.container", "lscr.io/linuxserver/sonarr:4", { state: state("activating", "start") }),
@@ -195,11 +198,12 @@ function nas(): MockMachine {
         text: "[Pod]\nPublishPort=8443:443\nNetwork=cloud.network\n\n[Install]\nWantedBy=default.target\n",
       }),
       ...[
-        ["nextcloud", "docker.io/library/nextcloud:31-apache"],
-        ["nextcloud-db", "docker.io/library/postgres:16"],
-        ["nextcloud-redis", "docker.io/library/redis:7-alpine"],
-      ].map(([name, image]) =>
-        unit(`cloud/${name}.container`, image!, { text: having(image!, "Pod=nextcloud.pod"), log: "chatty" }),
+        ["nextcloud", "docker.io/library/nextcloud:31-apache", "./db.env"],
+        ["nextcloud-db", "docker.io/library/postgres:16", "./db.env"],
+        // It has a line podman can't read.
+        ["nextcloud-redis", "docker.io/library/redis:7-alpine", "./redis.env"],
+      ].map(([name, image, file]) =>
+        unit(`cloud/${name}.container`, image!, { text: having(image!, `Pod=nextcloud.pod\nEnvironmentFile=${file}`), log: "chatty" }),
       ),
       unit("cloud/cloud.network", null),
       unit("cloud/office.kube", null, {
@@ -212,7 +216,7 @@ function nas(): MockMachine {
       ),
       unit("caddy.container", "docker.io/library/caddy:2", { log: "chatty" }),
       unit("dns.container", "docker.io/pihole/pihole:latest", {
-        text: having("docker.io/pihole/pihole:latest", "PublishPort=53:53\nPublishPort=53:53/udp\nPublishPort=8053:80"),
+        text: having("docker.io/pihole/pihole:latest", "PublishPort=53:53\nPublishPort=53:53/udp\nPublishPort=8053:80\nEnvironmentFile=./dns.env\nEnvironmentFile=/etc/dns.env %t/dns.env"),
       }),
       unit("backup.container", "docker.io/restic/restic:0.18", { state: STOPPED, log: "unreadable" }),
     ],

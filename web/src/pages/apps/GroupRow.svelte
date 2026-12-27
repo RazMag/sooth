@@ -4,6 +4,7 @@
   import Checkbox from "../../ui/Checkbox.svelte";
   import Status from "../../ui/Status.svelte";
   import { filters } from "./filters.svelte.ts";
+  import FolderMenu from "./FolderMenu.svelte";
   import type { Group } from "./groups.ts";
   import { closed, selection } from "./rows.svelte.ts";
 
@@ -34,13 +35,13 @@
       label="Select all in {group.name} on {group.machine.id}"
       checked={chosen > 0 && chosen === units.length}
       some={chosen > 0}
-      disabled={old}
+      disabled={old || units.length === 0}
       change={(on) => selection.set(units, on)}
     />
   </td>
   <th colspan={span - 1} scope="rowgroup" class="pr-4 font-normal">
     <div class="flex items-center gap-4">
-      {#if open === undefined}
+      {#if open === undefined || units.length === 0}
         <span class="flex min-w-0 items-center gap-2">{@render title()}</span>
       {:else}
         <button
@@ -53,7 +54,9 @@
           <ChevronDown size={16} class={["shrink-0 text-muted", !open && "-rotate-90"]} aria-hidden="true" />
         </button>
       {/if}
-      {#if open === false}
+      {#if units.length === 0}
+        <span class="whitespace-nowrap text-muted">Empty</span>
+      {:else if open === false}
         <span class="whitespace-nowrap text-muted">{units.length}</span>
         {#if trouble > 0}<Status word={plural(trouble, "problem")} tone="bad" />{/if}
       {/if}
@@ -68,6 +71,9 @@
             Pod
           </a>
         </span>
+      {/if}
+      {#if group.folder}
+        <span class="ml-auto"><FolderMenu machine={group.machine} folder={group.folder} {old} /></span>
       {/if}
     </div>
   </th>

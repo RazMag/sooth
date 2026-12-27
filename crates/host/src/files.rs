@@ -41,6 +41,20 @@ conflict() { if [ -e "$f" ]; then cat -- "$f"; exit 3; else exit 4; fi; }
 [ "$(now)" = "$want" ] || conflict
 "#;
 
+/// For changes to more than one file or folder.
+const MOVING: &str = r#"
+taken() { [ -e "$q/$1" ] || [ -L "$q/$1" ]; }
+free() { if taken "$1"; then echo "there is already something called $1" >&2; exit 1; fi; }
+move() {
+  mkdir -p -- "$(dirname -- "$q/$2")" || return 1
+  if [ -L "$q/$1" ]; then ln -sT -- "$(readlink -f -- "$q/$1")" "$q/$2" && rm -- "$q/$1"
+  else mv -nT -- "$q/$1" "$q/$2" && ! taken "$1"
+  fi
+}
+# A folder for drop-ins without any is only in the way.
+tidy() { case $(dirname -- "$1") in *.d) rmdir -- "$(dirname -- "$q/$1")" 2>/dev/null ;; esac; true; }
+"#;
+
 const CONFLICT: i32 = 3;
 const NO_FILE: i32 = 4;
 
@@ -61,6 +75,23 @@ impl FilePath {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Empty for the quadlet folder itself.
+    pub fn folder(&self) -> &str {
+        self.0.rsplit_once('/').map_or("", |(folder, _)| folder)
+    }
+
+    pub fn name(&self) -> &str {
+        self.0.rsplit_once('/').map_or(&self.0, |(_, name)| name)
+    }
+
+    pub fn is_quadlet(&self) -> bool {
+        !in_drop_ins(self.folder()) && FileName::parse(self.name()).is_ok()
+    }
+
+    pub fn is_drop_in(&self) -> bool {
+        in_drop_ins(self.folder()) && self.name().ends_with(".conf")
     }
 }
 
@@ -106,6 +137,8 @@ pub struct Tree {
     pub drop_ins: BTreeMap<FilePath, String>,
     /// Folders for quadlets, empty ones included.
     pub folders: Vec<FolderPath>,
+    /// Those with nothing in them at all.
+    pub empty: Vec<FolderPath>,
     /// Quadlets and drop-ins that aren't text.
     pub not_text: Vec<FilePath>,
     pub stamp: Stamp,
@@ -167,19 +200,29 @@ impl Files {
         // is found the next time.
         let cmd = self.script(
             "reading the quadlets",
-            "cd \"$q\" 2>/dev/null || { printf '\\0'; exit 0; }\n\
+            "cd \"$q\" 2>/dev/null || { printf '\\0\\0'; exit 0; }\n\
              list -printf '%P\\t%i\\t%s\\t%T@\\n' | sort\n\
+             printf '\\0'\n\
+             list -type d -empty -printf '%P\\n'\n\
              printf '\\0'\n\
              pack\n\
              exit 0",
         );
         let out = self.transport.run(cmd).await?.stdout;
-        let end = out.iter().position(|b| *b == 0);
-        let (stamp, archive) = end.map(|i| (&out[..i], &out[i + 1..])).ok_or_else(|| {
-            let detail = "the list of files is cut off".to_string();
-            unexpected(detail)
-        })?;
-        unpack(archive, Stamp(stamp.to_vec())).map_err(|e| unexpected(e.to_string()))
+        let mut parts = out.splitn(3, |b| *b == 0);
+        let (Some(stamp), Some(empty), Some(archive)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(unexpected("the list of files is cut off".to_string()));
+        };
+        let mut tree =
+            unpack(archive, Stamp(stamp.to_vec())).map_err(|e| unexpected(e.to_string()))?;
+        let empty = String::from_utf8_lossy(empty);
+        let empty = empty
+            .lines()
+            .filter_map(|path| FolderPath::parse(path).ok());
+        tree.empty = empty.filter(|path| tree.folders.contains(path)).collect();
+        tree.empty.sort();
+        Ok(tree)
     }
 
     /// To find out whether [`read_tree`](Self::read_tree) is worth repeating.
@@ -212,18 +255,17 @@ impl Files {
 
     /// Writes a file in one step: anyone reading it sees the old text or the
     /// new one. `based_on` is the version that was edited, or `None` for a new
-    /// file. A new one is readable by others only if it's a quadlet: an env
-    /// file can hold passwords.
+    /// file. A new one is readable by others only if it's a quadlet or a
+    /// drop-in: an env file can hold passwords.
     pub async fn write(
         &self,
         path: &FilePath,
         text: &str,
         based_on: Option<&Revision>,
     ) -> Result<(), WriteError> {
-        let name = path.as_str().rsplit('/').next().unwrap_or_default();
-        let mode = match FileName::parse(name) {
-            Ok(_) => "644",
-            Err(_) => "600",
+        let mode = match path.is_quadlet() || path.is_drop_in() {
+            true => "644",
+            false => "600",
         };
         let script = r#"
 d=$(dirname -- "$f")
@@ -247,36 +289,86 @@ sync -- "$d"
         .await
     }
 
-    /// Puts a file into another folder, if it's still this version. Never
-    /// replaces one. A link is moved, and not what it leads to.
+    /// Puts a file into another folder, if it's still this version, and then
+    /// those that go `along`, as far as they exist. Never replaces one: if
+    /// there is one in the way of any, nothing is moved. A link is moved, and
+    /// not what it leads to.
     pub async fn rename(
         &self,
         path: &FilePath,
         to: &FilePath,
         based_on: &Revision,
+        along: &[(FilePath, FilePath)],
     ) -> Result<(), WriteError> {
         let script = r#"
-old=$q/$1 new=$q/$3
-if [ -e "$new" ] || [ -L "$new" ]; then echo "there is already a file called $3" >&2; exit 1; fi
-mkdir -p -- "$(dirname -- "$new")" || exit 1
-if [ -L "$old" ]; then
-  ln -sT -- "$f" "$new" && rm -- "$old"
-else
-  mv -nT -- "$old" "$new" && [ ! -e "$old" ]
-fi
+from=$1 to=$3
+shift 3
+check() { while [ $# -gt 0 ]; do if taken "$1"; then free "$2"; fi; shift 2; done; }
+check "$from" "$to" "$@"
+move "$from" "$to" || exit 1
+while [ $# -gt 0 ]; do
+  if taken "$1"; then move "$1" "$2" || exit 1; tidy "$1"; fi
+  shift 2
+done
 "#;
-        self.change("moving a file", script, path, Some(based_on), |cmd| {
-            cmd.arg(to.as_str())
+        let script = format!("{MOVING}{script}");
+        self.change("moving a file", &script, path, Some(based_on), |cmd| {
+            let paths = along.iter().flat_map(|(from, to)| [from, to]);
+            paths.fold(cmd.arg(to.as_str()), |cmd, path| cmd.arg(path.as_str()))
         })
         .await
     }
 
-    /// Removes a file, if it's still this version. Of a link only the link:
-    /// what it leads to isn't sooth's.
-    pub async fn remove(&self, path: &FilePath, based_on: &Revision) -> Result<(), WriteError> {
-        let script = "rm -- \"$q/$1\"";
-        self.change("removing a file", script, path, Some(based_on), |c| c)
+    /// Removes a file, if it's still this version, and then those that go
+    /// `along`. Of a link only the link: what it leads to isn't sooth's.
+    pub async fn remove(
+        &self,
+        path: &FilePath,
+        based_on: &Revision,
+        along: &[FilePath],
+    ) -> Result<(), WriteError> {
+        let script = r#"
+rm -- "$q/$1" && tidy "$1" || exit 1
+shift 2
+for p; do rm -f -- "$q/$p" && tidy "$p" || exit 1; done
+"#;
+        let script = format!("{MOVING}{script}");
+        self.change("removing a file", &script, path, Some(based_on), |cmd| {
+            along.iter().fold(cmd, |cmd, path| cmd.arg(path.as_str()))
+        })
+        .await
+    }
+
+    /// Renames a folder with everything in it. Never replaces one. Of a link
+    /// only the link gets the new name.
+    pub async fn rename_folder(&self, folder: &FolderPath, to: &FolderPath) -> Result<()> {
+        let script = r#"
+[ -d "$q/$1" ] || { echo "there is no folder called $1" >&2; exit 1; }
+free "$2"
+move "$1" "$2"
+"#;
+        let cmd = self.script("renaming the folder", &format!("{MOVING}{script}"));
+        let cmd = cmd.arg(folder.as_str()).arg(to.as_str());
+        self.transport.run(cmd).await.map(|_| ())
+    }
+
+    /// Removes a folder, but only if nothing is in it. Of a link only the link.
+    pub async fn remove_folder(&self, folder: &FolderPath) -> Result<()> {
+        let script = r#"
+d=$q/$1
+if [ -L "$d" ]; then exec rm -- "$d"; fi
+[ -d "$d" ] || exit 0
+rmdir -- "$d" 2>/dev/null && exit 0
+n=$(ls -A -- "$d" | wc -l)
+printf '%s still has %s\n' "$1" "$(ls -A -- "$d" | head -n 3 | paste -sd ' ')" >&2
+[ "$n" -le 3 ] || echo "and $((n - 3)) more" >&2
+exit 1
+"#;
+        let cmd = self.script("removing the folder", script);
+        self.transport
+            .run(cmd.arg(folder.as_str()))
             .await
+            .map(|_| ())
     }
 
     async fn change(
@@ -323,6 +415,7 @@ fn unpack(archive: &[u8], stamp: Stamp) -> std::io::Result<Tree> {
         units: Vec::new(),
         drop_ins: BTreeMap::new(),
         folders: Vec::new(),
+        empty: Vec::new(),
         not_text: Vec::new(),
         stamp,
     };

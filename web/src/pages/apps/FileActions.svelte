@@ -16,7 +16,7 @@
   let { address, machine, unit, away }: Props = $props();
 
   let open = $state<"move" | "delete">();
-  const editing = $derived(edit.is(address));
+  const editing = $derived(edit.isOf(address));
   const why = $derived(away ?? (editing ? "Finish or cancel your edit first." : undefined));
   const close = () => (open = undefined);
 </script>
@@ -28,5 +28,5 @@
 {#if open === "move"}
   <MoveDialog what={[{ machine, unit }]} {close} />
 {:else if open === "delete"}
-  <DeleteDialog {address} {machine} {unit} {close} />
+  <DeleteDialog {address} {unit} {close} />
 {/if}

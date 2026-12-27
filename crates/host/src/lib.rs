@@ -17,6 +17,7 @@ mod transport;
 mod watch;
 
 pub mod check;
+pub mod env;
 pub mod facts;
 pub mod files;
 pub mod journal;

@@ -47,6 +47,7 @@ const unit = (file: string, folder: string, kind: Unit["kind"] = "container"): U
   image: null,
   pod: null,
   ports: [],
+  dropIns: [],
   state: state("active", "running"),
 });
 
@@ -56,7 +57,7 @@ const machine = (id: string, units: Unit[], link: Machine["link"]): Machine => (
   link,
   facts: null,
   units,
-  folder: { folders: [], dropIns: [], notText: [], ignored: [] },
+  folder: { folders: [], empty: [], dropIns: [], notText: [], ignored: [] },
 });
 
 const online = { state: "online" } as const;

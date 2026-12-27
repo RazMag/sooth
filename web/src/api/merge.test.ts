@@ -8,6 +8,7 @@ const unit = (file: string, sub: string): Unit => ({
   kind: "container",
   service: file.replace(".container", ".service"),
   image: null, pod: null, ports: [],
+  dropIns: [],
   state: { loaded: true, active: "active", sub },
 });
 
@@ -17,7 +18,7 @@ const machine: Machine = {
   link: { state: "online" },
   facts: null,
   units: [unit("a.container", "running"), unit("b.container", "running")],
-  folder: { folders: [], dropIns: [], notText: [], ignored: [] },
+  folder: { folders: [], empty: [], dropIns: [], notText: [], ignored: [] },
 };
 
 const update: Update = { machine: "local", since: 4, rev: 5, units: [], removed: [] };

@@ -9,10 +9,10 @@
   import { fileName, HAS_IMAGE, KINDS, STARTS, template } from "../../templates.ts";
   import Button from "../../ui/Button.svelte";
   import Field from "../../ui/Field.svelte";
+  import FileEditor from "./FileEditor.svelte";
   import { filters } from "./filters.svelte.ts";
   import FolderField from "./FolderField.svelte";
   import ProblemNotice from "./ProblemNotice.svelte";
-  import QuadletEditor from "./QuadletEditor.svelte";
 
   let chosen = $state(filters.machine);
   let kind = $state<Kind>("container");
@@ -71,9 +71,9 @@
   </a>
   <h2 class="text-panel tracking-[-0.015em] outline-none" tabindex="-1" data-title>New quadlet</h2>
   <div class="-mx-1 min-h-0 flex-1 px-1 pt-4 mid:overflow-y-auto">
-    {#if edit.isNew && edit.at}
+    {#if edit.folder !== undefined && edit.at}
       {const { machine, file } = $derived(edit.at)}
-      <QuadletEditor
+      <FileEditor
         {machine}
         path={edit.folder ? `${edit.folder}/${file}` : file}
         then={canStart(file) ? "start" : undefined}

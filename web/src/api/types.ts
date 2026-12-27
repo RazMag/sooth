@@ -128,7 +128,11 @@ linger: boolean, selinux: boolean, };
 /**
  * What the quadlet folder has besides quadlets.
  */
-export type Folder = { folders: Array<string>, dropIns: Array<string>, 
+export type Folder = { folders: Array<string>, 
+/**
+ * Those with nothing in them at all.
+ */
+empty: Array<string>, dropIns: Array<string>, 
 /**
  * Files that aren't text, so nobody can read them.
  */
@@ -163,6 +167,10 @@ pod: string | null,
  * Where it can be reached.
  */
 ports: Array<Port>, 
+/**
+ * The drop-ins that apply to it, in the order podman adds them.
+ */
+dropIns: Array<string>, 
 /**
  * Null if systemd can't say, as for a template.
  */
@@ -206,6 +214,15 @@ uses: Array<string>,
  */
 usedBy: Array<string>, 
 /**
+ * Those that apply to it, in the order podman adds them.
+ */
+dropIns: Array<DropIn>, 
+/**
+ * Files beside it that are only about it: its own drop-ins, and env files
+ * nothing else uses. They move with it.
+ */
+own: Array<string>, 
+/**
  * The whole file.
  */
 text: string, 
@@ -213,6 +230,87 @@ text: string,
  * Which text it is. To be sent along when saving another.
  */
 hash: string, problems: Array<Problem>, };
+
+export type DropIn = { path: string, 
+/**
+ * Whether it's in a folder that is also about other quadlets.
+ */
+shared: boolean, 
+/**
+ * The whole file.
+ */
+text: string, 
+/**
+ * Which text it is. To be sent along when saving another.
+ */
+hash: string, problems: Array<Problem>, };
+
+/**
+ * The env files of a container.
+ */
+export type EnvFiles = { files: Array<EnvFile>, 
+/**
+ * The hash of the quadlet, which names them.
+ */
+quadlet: string, 
+/**
+ * Where a new one would be. Null if the quadlet can't get or lose a line
+ * before it's fixed.
+ */
+new: string | null, 
+/**
+ * Whether there is a file at that place already.
+ */
+there: boolean, };
+
+export type EnvFile = { 
+/**
+ * What `EnvironmentFile=` says.
+ */
+written: string, 
+/**
+ * Null if it's outside the quadlet folder, or only systemd knows.
+ */
+path: string | null, 
+/**
+ * The full path on the machine, as far as that is known.
+ */
+place: string, 
+/**
+ * Null if it's missing, outside, not text or not readable.
+ */
+file: FileText | null, missing: boolean, 
+/**
+ * Other containers that use it.
+ */
+usedBy: Array<string>, 
+/**
+ * Whether the quadlet itself names it, and not a drop-in.
+ */
+inQuadlet: boolean, };
+
+/**
+ * A first env file for a container.
+ */
+export type AddEnv = { text: string, 
+/**
+ * Of the quadlet, which gets a line for it.
+ */
+hash: string, };
+
+export type RemoveEnv = { 
+/**
+ * What `EnvironmentFile=` says.
+ */
+written: string, 
+/**
+ * Of the env file. Null if there is none to remove.
+ */
+hash: string | null, 
+/**
+ * Of the quadlet, which loses the line for it.
+ */
+quadlet: string, };
 
 export type FileText = { 
 /**
@@ -297,7 +395,36 @@ export type Move = {
  */
 folder: string, hash: string, };
 
-export type Remove = { hash: string, };
+export type Remove = { hash: string, 
+/**
+ * Whether to remove what is only about it too: [`UnitDetails::own`].
+ */
+own: boolean, };
+
+/**
+ * A drop-in or an env file to try out. Its path is inside the quadlet folder.
+ */
+export type CheckFile = { path: string, text: string, 
+/**
+ * Whether there should be none yet.
+ */
+new: boolean, };
+
+export type SaveFile = { path: string, text: string, 
+/**
+ * The [`hash`](FileText::hash) of the text it's based on, or null for a
+ * new file.
+ */
+hash: string | null, };
+
+export type RemoveFile = { path: string, hash: string, };
+
+/**
+ * Another name or place for a folder, or for trying that out.
+ */
+export type RenameFolder = { folder: string, to: string, };
+
+export type RemoveFolder = { folder: string, };
 
 /**
  * More about [`ErrorCode::Conflict`].

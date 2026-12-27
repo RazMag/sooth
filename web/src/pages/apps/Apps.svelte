@@ -111,6 +111,15 @@
 
 <svelte:window onkeydown={key} />
 
+{#snippet none()}
+  {#if filters.show !== "containers"}
+    <Toolbar {trouble} />
+    <p>There are no {SHOW[filters.show].one}s yet.</p>
+  {:else if machines.link === "open" && machines.all.some((m) => m.facts)}
+    <p>There are no containers yet. Create one here, or add a quadlet to a machine.</p>
+  {/if}
+{/snippet}
+
 <div class="mid:flex mid:h-full">
   <div
     bind:this={page}
@@ -142,7 +151,8 @@
     {#if total > 0}
       <Toolbar {trouble} />
     {/if}
-    {#if shown.length > 0}
+    {#if groups.length > 0}
+      {#if total === 0 && !waiting}{@render none()}{/if}
       <div class="overflow-hidden rounded-box border border-line-strong bg-surface">
         <table class="w-full table-fixed border-collapse text-left">
           <!-- Here, because a phone shows no header that could say it. -->
@@ -205,11 +215,8 @@
         <p>Nothing matches.</p>
         <Button onclick={() => filters.clear()}>Clear the filter</Button>
       </div>
-    {:else if filters.show !== "containers" && !waiting}
-      <Toolbar {trouble} />
-      <p>There are no {SHOW[filters.show].one}s yet.</p>
-    {:else if !waiting && machines.link === "open" && machines.all.some((m) => m.facts)}
-      <p>There are no containers yet. Create one here, or add a quadlet to a machine.</p>
+    {:else if !waiting}
+      {@render none()}
     {/if}
     <SelectionBar {chosen} />
   </div>

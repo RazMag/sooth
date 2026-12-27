@@ -28,8 +28,8 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, the live model |
 | `crates/sync` | Empty | Git update and applying it |
-| `crates/server` | Config, login, errors, event stream, a unit's text, editing, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, and a side panel with start, stop, restart, edit, new, move and delete, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `crates/server` | Config, login, errors, event stream, a unit's text, editing, env files, drop-ins, folders, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
+| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit, env files, drop-ins, new, move and delete, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -48,6 +48,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   the file name alone.
 - `refs` covers `Mount=`, `.kube` and `.build` too, so "used by nothing" can be
   trusted when offering to delete.
+- `dropins` says which drop-ins apply and in which order, `env` what podman makes of an env
+  file. Both follow podman, not systemd: an env file's values are literal, quotes included.
 - `tests/properties.rs` checks any file round-trips and an edit changes only its
   line. `just test-podman` compares the crate with the installed podman.
 
@@ -63,6 +65,12 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   still has the text the edit was based on (`Revision`). `check` runs podman's
   generator on a copy, before and after a change, and reports only what's new,
   including services that would disappear.
+- `LiveUnit::unit` is the quadlet's own file, for showing and editing. `whole` is what podman
+  goes by, with the drop-ins added: use that for everything the unit *does*.
+- Env files aren't in the snapshot, because they can hold passwords. `Files::env_files` reads
+  them when asked for. Nothing notices when one changes; saving compares the text.
+- `move_to` and `remove` take a list of files to go `along`. Nothing is moved if something is
+  in the way of any of them.
 - `LiveUnit.ports` is worked out from all files of a machine, because a pod's ports are
   also those of its members.
 - `Systemd::usage` asks for three properties of each unit, so ask only for units someone
@@ -122,6 +130,9 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `units::save` writes what podman rejects, because that costs only this one unit and
   the review says so. It refuses what podman can't read: that would take every quadlet
   in the folder down. It never restarts anything.
+- `beside::own` decides which files are only about one quadlet, and so move and go with it.
+  In doubt a file isn't its own. `beside` writes only drop-ins and env files that a container
+  names: anything else in the folder may be config or data.
 - All changes to files go through `units::change`, which finishes them even if the browser
   goes away. Names for new files and folders are checked by `new_unit` and `folder_for`.
 - `types.rs` is all JSON that goes in or out. After a change run `just types`;
@@ -159,10 +170,12 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   `groups.ts` applies them, without Svelte. Actions on several units apply only to rows
   that are ticked **and** listed.
 - `state/edit.svelte.ts` is the one unlocked file. It's the `router.guard`, so all
-  navigation has to go through `router`, or unsaved text is lost. It compares hashes to
+  navigation has to go through `router`, or unsaved text is lost. `beside` says if it's an
+  env file or a drop-in; `finish` in `pages/apps/saving.ts` saves and locks any of them. It compares hashes to
   notice that the file has changed; `rebase` is the only way to go on after that. A new
   file is one too, with `isNew`.
 - `ui/Dialog.svelte` is the browser's own `<dialog>`. Render it only while it's open.
+- `ui/Menu.svelte` is a ⋯ button with a list. An item that can't be chosen now says `why`.
 - `ui/Combobox.svelte` is a text field with a list to choose from, for when something new can
   be typed too. Its list is a popover, or a dialog would cut it off.
 - `editor/` holds CodeMirror and is loaded with `import()` on the first Edit. Import

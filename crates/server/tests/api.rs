@@ -197,7 +197,9 @@ async fn changing_a_unit() {
             r#"{"text":""}"#,
         ),
         ("POST", "/move", r#"{"folder":"a","hash":""}"#, "{}"),
-        ("DELETE", "", r#"{"hash":""}"#, "{}"),
+        ("POST", "/env", r#"{"text":"","hash":""}"#, r#"{"text":""}"#),
+        ("DELETE", "/env", r#"{"written":"a","quadlet":""}"#, "{}"),
+        ("DELETE", "", r#"{"hash":"","own":false}"#, r#"{"hash":""}"#),
         ("PUT", "", r#"{"text":"","hash":""}"#, r#"{"text":""}"#),
     ] {
         let ask = |cookie: &str, csrf: bool, body: &str| {
@@ -393,4 +395,45 @@ async fn a_new_unit_needs_a_good_name() {
     }
     let refused = error(create("a.volume", "", "nonsense").await).await;
     assert_eq!(refused, is(422, "unreadable"));
+}
+
+#[tokio::test]
+async fn files_and_folders_stay_inside() {
+    let server = Server::start();
+    let cookie = server.cookie().await;
+    let ask = |method: &str, path: &str, cookie: &str, body: Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/api/machines/local/{path}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, cookie)
+            .header("x-sooth-csrf", "1");
+        server.ask(request.body(Body::from(body.to_string())).unwrap())
+    };
+    let hash = "0".repeat(64);
+    let file = |path: &str| json!({ "path": path, "text": "", "hash": hash });
+    let refused = error(ask("PUT", "files", "", file("a.env")).await).await;
+    assert_eq!(refused, is(401, "notLoggedIn"));
+    for path in ["../a.env", "/etc/a.env", "a.container", ""] {
+        let refused = error(ask("PUT", "files", &cookie, file(path)).await).await;
+        assert_eq!(refused, is(400, "badRequest"), "{path}");
+    }
+    // An env file only goes together with the line for it.
+    let refused = error(ask("DELETE", "files", &cookie, file("a.env")).await).await;
+    assert_eq!(refused, is(400, "badRequest"));
+    let wrong = json!({ "path": "a.env", "text": "A=1\n=2\n", "hash": hash });
+    let refused = error(ask("PUT", "files", &cookie, wrong).await).await;
+    assert_eq!(refused, is(422, "unreadable"));
+
+    let rename = json!({ "folder": "media", "to": "films" });
+    for (method, path) in [("POST", "folders/move"), ("DELETE", "folders")] {
+        let refused = error(ask(method, path, &cookie, rename.clone()).await).await;
+        assert_eq!(refused, is(404, "notFound"), "{path}");
+    }
+    let refused = error(
+        server
+            .get("/api/machines/local/units/a.container/env", &cookie)
+            .await,
+    );
+    assert_eq!(refused.await, is(404, "notFound"));
 }
