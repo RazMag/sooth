@@ -361,14 +361,19 @@ an `EnvironmentFile=`, isn't said to be missing.
   networks. For a pod, which containers join it.
 - **Updates:** decisions on top, each with release notes and **Review switch**,
   which offers a volume backup and shows the diff. Then a switch and **Run now** per
-  machine, then a table of what each container follows and runs. Built so far, without the
-  decisions: a card for each machine with its switch, schedule, last run and what has a new
+  machine, then a table of what each container follows and runs. Built, without the
+  backup: decisions, one for each image with all containers it's about, on any machine.
+  **Review switch** is a dialog with the versions to choose from, a box to tick and a diff
+  for each container, and a reminder that Sooth makes no backup. How far each one is
+  stands at the top of the page, also after going to another page and back. A card for each machine with its switch, schedule, last run and what has a new
   image. **Update now** says first what restarts. If podman went back to an old image, the
   card says that it will try again each time. Below, the containers in four groups: those
   that stay on one version though there is a tag that moves on, those that could update by
   themselves, those that do, and others with the reason. **Follow** shows the series to
   choose from, and whether that tag is kept up to date. Like **Turn on** and **Turn off** it
-  opens the quadlet as a review, so nothing is written without one.
+  opens the quadlet as a review, so nothing is written without one. Each container says
+  which version it runs. Those that update by themselves say if podman couldn't notice that
+  a new version doesn't work, and **Wait for it** adds `Notify=healthy` if there is a check.
 - **Machines:** the list on the left with "8 of 9 running". Built so far: the
   overview of each at `/machines/nas` with its connection, versions and health. With
   room for both, `/machines` shows the first one. **Add machine** is a dialog: the SSH

@@ -786,7 +786,11 @@ problem: string | null,
 /**
  * Those of the containers with a version in their tag, as far as they are known.
  */
-tags: Array<ContainerTag>, };
+tags: Array<ContainerTag>, 
+/**
+ * All containers.
+ */
+images: Array<ContainerImage>, };
 
 export type UpdateRun = { at: number, updates: Array<ImageUpdate>, problem: string | null, };
 
@@ -800,6 +804,10 @@ export type UpdateDone = "nothing" | "waiting" | "updated" | "rolledBack" | "fai
 
 export type ContainerTag = { file: string, 
 /**
+ * The image without its tag: `docker.io/library/postgres`.
+ */
+image: string, 
+/**
  * Whether the tag moves on to new versions, as `16` does to each 16.x.
  */
 moves: boolean, 
@@ -807,6 +815,11 @@ moves: boolean,
  * Tags that do, which it could have instead. The narrowest comes first.
  */
 follow: Array<Series>, 
+/**
+ * Later versions, which it only gets if someone changes the tag. The latest comes
+ * first, with the best tag for it before others.
+ */
+upgrades: Array<Upgrade>, 
 /**
  * Why the registry's tags aren't known.
  */
@@ -817,6 +830,68 @@ export type Series = { tag: string,
  * The newest version it covers.
  */
 newest: string, };
+
+export type Upgrade = { tag: string, 
+/**
+ * The version that is now: the tag itself, unless it moves on.
+ */
+newest: string, moves: boolean, };
+
+/**
+ * What a container has now, which can be older than its tag.
+ */
+export type ContainerImage = { file: string, 
+/**
+ * Null if it isn't running, or if that can't be told for sure.
+ */
+version: string | null, page: ImagePage | null, 
+/**
+ * Null if it isn't running, and the quadlet has no check.
+ */
+health: HealthCheck | null, };
+
+/**
+ * Where to read about an image.
+ */
+export type ImagePage = { url: string, 
+/**
+ * Whether it lists what is new in each version.
+ */
+releases: boolean, };
+
+/**
+ * Whether podman notices that an app starts but doesn't work.
+ */
+export type HealthCheck = "none" | "ignored" | "waits";
+
+/**
+ * Containers to switch to another version.
+ */
+export type SwitchRequest = { switches: Array<Switch>, };
+
+/**
+ * If the tag is in an `.image`, this is for all who use that.
+ */
+export type Switch = { machine: string, 
+/**
+ * The container's.
+ */
+file: string, tag: string, 
+/**
+ * From the [`UpdateSuggestion`] that was looked at.
+ */
+hash: string, };
+
+/**
+ * How far one of them is.
+ */
+export type SwitchEvent = { machine: string, file: string, step: SwitchStep, 
+/**
+ * Why it didn't get any further. Nothing more comes about it then.
+ */
+problem: ApiError | null, };
+
+export type SwitchStep = "downloading" | "saving" | "restarting" | "done";
 
 export type SeriesCheck = { newest: string, 
 /**
@@ -829,7 +904,11 @@ export type SetUpdateTimer = { on: boolean, };
 /**
  * What is null stays as it is.
  */
-export type WantedUpdates = { tag: string | null, auto: boolean | null, };
+export type WantedUpdates = { tag: string | null, auto: boolean | null, 
+/**
+ * Whether podman should wait for the health check.
+ */
+wait: boolean, };
 
 /**
  * Like [`Suggestion`], but for this file, which can be that of an `.image`.

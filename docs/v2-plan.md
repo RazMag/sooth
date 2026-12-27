@@ -225,11 +225,11 @@ fails if the generated file is out of date.
 | `POST`, `PUT`, `DELETE /api/machines/{m}/variables` | The same for a variable that sooth sets in `environment.d/50-sooth.conf`, never another one |
 | `POST`, `DELETE /api/machines/{m}/registries` | Sign in to a registry, kept after a restart; sign out |
 | `GET .../units/{file}/logs` | Log stream: the last 500 lines, then new ones. Says in the stream why it failed |
-| `GET /api/machines/{m}/updates` | Podman's update timer, what its last run did, which containers have a new image, and which series each could follow. Never waits for a registry: `checking` says that there is more to come |
+| `GET /api/machines/{m}/updates` | Podman's update timer, what its last run did, which containers have a new image, which series each could follow, which later versions there are, and what each runs now. Never waits for a registry: `checking` says that there is more to come |
 | `PUT /api/machines/{m}/updates/timer`, `POST .../updates/check`, `POST .../updates/run` | Turn podman's timer on or off; ask the registries again; update now. The last two go on in the background |
 | `GET .../units/{file}/series?tag=…` | Whether that tag is the same image as the newest version it covers |
 | `POST .../units/{file}/updates` | What a container's quadlet, or its `.image`, would be with another tag, or with automatic updates on or off. For the editor: writes nothing |
-| `POST /api/updates/switch` | Later: change a major version on several machines |
+| `POST /api/updates/switch` | Another tag for containers on several machines: downloads the image, writes the file, restarts. An event stream says how far each one is |
 | `.../machines/{m}/syncs` | Git syncs |
 
 Errors share one shape: `{ code, message, details }`. State-changing requests
@@ -403,7 +403,16 @@ user, so the guide says to protect the branch it follows.
   running. If the timer is on for every user of a machine, turning it off takes a mask.
 - **Major versions** appear on the Updates page, grouped by image across
   machines, with a release link when the image provides one. **Switch** edits the
-  tag through section 4.4, and pulls the new image before restarting.
+  tag through section 4.4, and pulls the new image before restarting. Seen while
+  building it:
+  - Offered is the newest of each later major version, and always the next one, since some
+    apps can't skip any. The same number of parts and the same ending as the tag has now
+    are needed, so tags like `20261227` don't count as versions after `3`.
+  - A tag that no series goes on from also gets the later versions of its own major one.
+  - Containers on several machines are switched at the same time, those of one machine
+    one after the other. If the download fails nothing is changed.
+  - Labels can hold any address, so only repositories on known sites become a link to
+    their releases. Otherwise the link goes to the image's page at its registry.
 - **Volume backup** is offered before a major switch, and available for any volume at
   any time. It stops every running container that uses the volume, runs `podman volume
   export`, and starts them again.
@@ -433,7 +442,8 @@ user, so the guide says to protect the branch it follows.
   - `podman-auto-update.service` succeeds even when it rolled something back. Alerts must
     come from the container's own unit, and the last results from the service's log.
 - Show the version actually running, from the image's labels or by matching its
-  digest. Say "unknown" rather than guess.
+  digest. Say "unknown" rather than guess. Labels are handed down from the image an
+  image is built on, so one counts only if it fits the tag.
 - Images with no series tag stay pinned and get manual suggestions. `latest` gets
   a warning that major versions arrive unattended.
 - Each tag check runs on a machine that uses the image, since that is where the
@@ -643,7 +653,9 @@ or updates.
 - [x] Series suggestions, auto-update timer control, pending and last results: on the
       Updates page, for each machine and container. Tried with real podman and a registry
       of its own: following a series, an update that worked, and one that podman took back.
-- [ ] Major versions to decide on, Switch, running version, health check hint.
+- [x] Major versions to decide on, Switch, running version, health check hint. Tried with
+      real podman, locally and over SSH at once: a switch that worked, one of an `.image`,
+      one that didn't start, and one of a file that had changed meanwhile.
 - [ ] Volume backup and restore, with a backup folder per machine.
 
 **Done when** a patch update arrives with sooth stopped, and a major switch works

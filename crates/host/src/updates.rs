@@ -2,7 +2,7 @@
 //! a timer of its own); this looks at what it did and would do, and asks registries
 //! which tags there are.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use quadlet::ServiceName;
@@ -55,8 +55,24 @@ pub struct LastRun {
     pub updates: Updates,
 }
 
+/// The image a container has now. That can be an older one than its tag stands for, and
+/// another than its quadlet asks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunningImage {
+    /// As the container was made with.
+    pub name: String,
+    pub id: String,
+    /// Of what the registry had: the whole and the part for this kind of machine.
+    pub digests: Vec<String>,
+    pub labels: BTreeMap<String, String>,
+    /// Whether the image comes with a health check.
+    pub has_check: bool,
+}
+
 /// So many lines of the log surely have a whole run in them.
 const LINES: u32 = 1000;
+/// This is only on the machine.
+const READING: Duration = Duration::from_secs(60);
 /// Podman asks one registry after the other.
 const LOOKING: Duration = Duration::from_secs(5 * 60);
 /// Some images have thousands of tags, which come in pages.
@@ -194,6 +210,36 @@ exit 0
         Ok(one == other)
     }
 
+    /// The images of all containers that are up, by the name of their service.
+    pub async fn running_images(&self) -> Result<BTreeMap<String, RunningImage>> {
+        let what = "podman ps";
+        let cmd = Cmd::script(what, "exec podman ps --format json").timeout(READING);
+        let containers: Vec<Container> = read(what, &self.run(cmd).await?.text())?;
+        let ids: BTreeSet<&str> = containers.iter().map(|c| c.image_id.as_str()).collect();
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let what = "podman image inspect";
+        let cmd = Cmd::script(what, "podman image inspect -- \"$@\"; exit 0").timeout(READING);
+        let cmd = ids.iter().fold(cmd, |cmd, id| cmd.arg(*id));
+        let images: Vec<Inspected> = read(what, &self.run(cmd).await?.text())?;
+        let images: BTreeMap<&str, &Inspected> = images
+            .iter()
+            .map(|image| (image.id.as_str(), image))
+            .collect();
+        let found = containers.iter().filter_map(|container| {
+            let service = container.labels.as_ref()?.get("PODMAN_SYSTEMD_UNIT")?;
+            let image = images.get(container.image_id.as_str())?;
+            Some((service.clone(), image.running(&container.image)))
+        });
+        Ok(found.collect())
+    }
+
+    /// Whether this tag stands for the image now. Nothing is downloaded.
+    pub async fn is_image(&self, tag: &ImageRef, image: &RunningImage) -> Result<bool> {
+        Ok(is_in(&self.manifest(tag).await?, image))
+    }
+
     async fn manifest(&self, image: &ImageRef) -> Result<String> {
         let what = "podman manifest inspect";
         let image = image.to_string();
@@ -266,6 +312,68 @@ fn tidy(error: Error) -> Error {
             message: without_prefix(&message),
         },
         error => error,
+    }
+}
+
+/// A manifest names the images for each kind of machine, or if there is only one, what
+/// podman takes as its id.
+fn is_in(manifest: &str, image: &RunningImage) -> bool {
+    let digests = image
+        .digests
+        .iter()
+        .filter_map(|d| d.rsplit_once("sha256:"));
+    let mut names = digests.map(|(_, hash)| hash).chain([image.id.as_str()]);
+    names.any(|hash| hash.len() == 64 && manifest.contains(hash))
+}
+
+fn read<T: serde::de::DeserializeOwned>(what: &str, text: &str) -> Result<T> {
+    let text = if text.trim().is_empty() { "[]" } else { text };
+    serde_json::from_str(text).map_err(|e| Error::Unexpected {
+        what: what.to_string(),
+        detail: e.to_string(),
+    })
+}
+
+/// From `podman ps`.
+#[derive(Debug, Deserialize)]
+struct Container {
+    #[serde(rename = "Image", default)]
+    image: String,
+    #[serde(rename = "ImageID", default)]
+    image_id: String,
+    #[serde(rename = "Labels")]
+    labels: Option<BTreeMap<String, String>>,
+}
+
+/// From `podman image inspect`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Inspected {
+    id: String,
+    repo_digests: Option<Vec<String>>,
+    labels: Option<BTreeMap<String, String>>,
+    healthcheck: Option<Healthcheck>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Healthcheck {
+    test: Option<Vec<String>>,
+}
+
+impl Inspected {
+    fn running(&self, name: &str) -> RunningImage {
+        let test = self
+            .healthcheck
+            .as_ref()
+            .and_then(|check| check.test.as_ref());
+        RunningImage {
+            name: name.to_string(),
+            id: self.id.clone(),
+            digests: self.repo_digests.clone().unwrap_or_default(),
+            labels: self.labels.clone().unwrap_or_default(),
+            has_check: test.is_some_and(|test| test.first().is_some_and(|how| how != "NONE")),
+        }
     }
 }
 
@@ -379,6 +487,25 @@ mod tests {
             run.updates.problem.as_deref(),
             Some("2 errors occurred:\n\t* manifest unknown")
         );
+    }
+
+    #[test]
+    fn what_a_tag_stands_for() {
+        let [whole, part, id] = ["a", "b", "c"].map(|c| c.repeat(64));
+        let image = RunningImage {
+            id: id.clone(),
+            digests: vec![
+                format!("x.io/a@sha256:{whole}"),
+                format!("x.io/a@sha256:{part}"),
+            ],
+            ..RunningImage::default()
+        };
+        let several = format!(r#"{{"manifests": [{{"digest": "sha256:{part}"}}]}}"#);
+        assert!(is_in(&several, &image));
+        let single = format!(r#"{{"config": {{"digest": "sha256:{id}"}}}}"#);
+        assert!(is_in(&single, &image));
+        assert!(!is_in(&several.replace('b', "d"), &image));
+        assert!(!is_in("{}", &RunningImage::default()));
     }
 
     #[test]

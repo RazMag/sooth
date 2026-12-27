@@ -13,10 +13,12 @@ mod config_file;
 mod error;
 mod events;
 mod folders;
+mod images;
 mod machines;
 mod run;
 mod ssh;
 mod supplies;
+mod switch;
 #[cfg(test)]
 mod testing;
 mod timers;

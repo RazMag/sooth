@@ -3,7 +3,7 @@
 import type {
   Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, AddMachine, Alerts, AlertTarget, Answers, ApiError, Check, CheckFile, CheckRequest, Create, EnvFiles,
   ErrorCode, HostKey, ImageUpdates, LogOut, MachineDefault, Move, Named, Place, RegistryLogin, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Save,
-  SaveFile, SecretValue, SeriesCheck, SetAlerts, SetUpdateTimer, SetValue, SshAddress, Suggestion, Tested, Timer, TrustKey, UnitDetails, UnitName, UpdateSuggestion, Usage, WantedUpdates,
+  SaveFile, SecretValue, SeriesCheck, SetAlerts, SetUpdateTimer, SetValue, SshAddress, Suggestion, Switch, SwitchEvent, SwitchRequest, Tested, Timer, TrustKey, UnitDetails, UnitName, UpdateSuggestion, Usage, WantedUpdates,
 } from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
@@ -176,7 +176,16 @@ export const act = (machine: string, file: string, action: Action) =>
 
 /** The same for several units, each of which is reported as soon as it's over. */
 export async function* actOnAll(units: UnitName[], action: Action): AsyncGenerator<ActionResult> {
-  const { body } = await call("POST", "/api/actions", { action, units } satisfies ActionsRequest);
+  yield* messages<ActionResult>(await call("POST", "/api/actions", { action, units } satisfies ActionsRequest));
+}
+
+/** Gives containers another tag, on any number of machines, and says how far each of them is. */
+export async function* switchImages(switches: Switch[]): AsyncGenerator<SwitchEvent> {
+  yield* messages<SwitchEvent>(await call("POST", "/api/updates/switch", { switches } satisfies SwitchRequest));
+}
+
+/** Those of an event stream, until it ends or the connection does. */
+async function* messages<T>({ body }: Response): AsyncGenerator<T> {
   const reader = body!.pipeThrough(new TextDecoderStream()).getReader();
   let rest = "";
   for (;;) {
@@ -184,7 +193,7 @@ export async function* actOnAll(units: UnitName[], action: Action): AsyncGenerat
     if (done) return;
     const lines = (rest + value).split("\n");
     rest = lines.pop()!;
-    for (const line of lines) if (line.startsWith("data:")) yield JSON.parse(line.slice(5)) as ActionResult;
+    for (const line of lines) if (line.startsWith("data:")) yield JSON.parse(line.slice(5)) as T;
   }
 }
 

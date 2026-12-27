@@ -989,6 +989,12 @@ async fn updates() {
         Err(other) => panic!("{other:?}"),
     }
 
+    let running = t.machine.running_images().await.unwrap();
+    for (service, image) in &running {
+        assert!(service.ends_with(".service"), "{service}");
+        assert!(!image.name.is_empty() && image.id.len() == 64, "{image:?}");
+    }
+
     let asked = ["quay.io/some/thing:1", "sooth-test-not-there:1"];
     let names = t.machine.full_names(&asked).await.unwrap();
     assert_eq!(names.len(), 1);

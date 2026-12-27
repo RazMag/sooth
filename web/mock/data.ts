@@ -2,7 +2,7 @@
 // the interface. All names and addresses are invented; keep it that way.
 
 import type {
-  ActiveState, Alerts, ContainerTag, Facts, ImageUpdate, Kind, Link, LinkProblem, Port, Problem, SavedLogin, Timer, Unit, UnitState, Variable,
+  ActiveState, Alerts, ContainerImage, ContainerTag, Facts, ImageUpdate, Kind, Link, LinkProblem, Port, Problem, SavedLogin, Timer, Unit, UnitState, Variable,
 } from "../src/api/types.ts";
 import { ALERT } from "../src/defaults.ts";
 import { KINDS, SECTION } from "../src/templates.ts";
@@ -71,8 +71,25 @@ export const TAGS: Record<string, Partial<ContainerTag> & { stale?: boolean }> =
   "docker.io/koenkk/zigbee2mqtt:2.1.3-alpine": {
     follow: [{ tag: "2.1-alpine", newest: "2.1.3-alpine" }, { tag: "2-alpine", newest: "2.7.0-alpine" }],
   },
+  "docker.io/library/postgres:16": {
+    upgrades: [{ tag: "18", newest: "18.1", moves: true }, { tag: "17", newest: "17.7", moves: true }],
+  },
+  "docker.io/library/caddy:2": { upgrades: [{ tag: "3", newest: "3.0.2", moves: true }] },
+  "ghcr.io/plausible/community-edition:v3": {
+    upgrades: [{ tag: "v4", newest: "v4.1.0", moves: true }, { tag: "v4.1.0", newest: "v4.1.0", moves: false }],
+  },
   "docker.io/example/library-scan:1.0.4": { follow: [{ tag: "1.0", newest: "1.0.9" }], stale: true },
 };
+/** What images say about themselves. What isn't here says nothing. */
+export const IMAGES: Record<string, Partial<ContainerImage>> = {
+  "docker.io/library/caddy:2": { version: "v2.11.9", page: { url: "https://github.com/caddyserver/caddy-docker/releases", releases: true }, health: "none" },
+  "docker.io/library/postgres:16": { version: "16.10", page: { url: "https://hub.docker.com/_/postgres", releases: false } },
+  "docker.io/jellyfin/jellyfin:10": { version: "10.11.4", health: "waits" },
+  "docker.io/pihole/pihole:latest": { version: "2026.11.1", health: "ignored" },
+  "docker.io/library/redis:7-alpine": { health: "none" },
+};
+/** Its download fails. */
+export const NO_IMAGE = "ghcr.io/plausible/community-edition:v4";
 /** Not to be had without a login. */
 export const NO_TAGS = "registry.example.org/";
 

@@ -12,10 +12,10 @@ use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use futures_util::StreamExt;
 use host::model::{LiveUnit, Snapshot, with_drop_ins};
-use host::updates::{self, is_running};
-use host::{Error, Machine};
+use host::updates::{self, RunningImage, is_running};
+use host::{Error, Machine, Transport};
 use quadlet::image::ImageRef;
-use quadlet::version::{self, is_series, series};
+use quadlet::version::{self, covered, is_series, series, upgrades};
 use quadlet::{AutoUpdate, Unit, UnitKind};
 use serde::Deserialize;
 
@@ -23,10 +23,11 @@ use crate::App;
 use crate::api::Json;
 use crate::beside::{bad, not_edited};
 use crate::error::ApiError;
+use crate::images::{self, health};
 use crate::machines::One;
 use crate::types::{
-    ContainerTag, FileText, ImageUpdate, ImageUpdates, Series, SeriesCheck, SetUpdateTimer,
-    UpdateRun, UpdateSuggestion, WantedUpdates, millis,
+    ContainerImage, ContainerTag, FileText, HealthCheck, ImageUpdate, ImageUpdates, SeriesCheck,
+    SetUpdateTimer, UpdateRun, UpdateSuggestion, WantedUpdates, millis,
 };
 use crate::units::{Address, change, find};
 
@@ -45,6 +46,9 @@ struct Known {
     waiting: Option<Waiting>,
     /// By what the quadlets call the image.
     tags: BTreeMap<String, Tags>,
+    /// Which version an image is, by its id and the tag it was compared with. `None` if
+    /// that can't be told.
+    versions: BTreeMap<(String, String), Option<String>>,
 }
 
 #[derive(Debug)]
@@ -65,6 +69,26 @@ struct Tags {
     /// With its full name.
     image: Option<ImageRef>,
     all: Result<Arc<Vec<String>>, String>,
+    /// Worked out only once, because there can be thousands.
+    choice: Choice,
+}
+
+/// What else a container could have in place of its tag.
+#[derive(Debug, Clone, Default)]
+struct Choice {
+    moves: bool,
+    follow: Vec<version::Series>,
+    upgrades: Vec<version::Upgrade>,
+}
+
+impl Choice {
+    fn new(tag: &str, all: &[String]) -> Self {
+        Self {
+            moves: is_series(tag, all),
+            follow: series(tag, all),
+            upgrades: upgrades(tag, all),
+        }
+    }
 }
 
 /// What has to be asked for.
@@ -72,7 +96,21 @@ struct Tags {
 struct Missing {
     waiting: bool,
     images: BTreeSet<String>,
+    versions: Vec<Unknown>,
 }
+
+/// An image that doesn't say which version it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Unknown {
+    image: RunningImage,
+    /// What it's a version of.
+    series: ImageRef,
+    /// The newest versions there are.
+    candidates: Vec<String>,
+}
+
+/// So many of them are compared with an image that doesn't say its own.
+const CANDIDATES: usize = 3;
 
 impl Found {
     fn known(&self) -> MutexGuard<'_, Known> {
@@ -92,9 +130,58 @@ impl Known {
             images: images
                 .filter(|name| !self.tags.get(name).is_some_and(|t| is_new(t.since)))
                 .collect(),
+            versions: Vec::new(),
         }
     }
+
+    /// The running images without a version of their own, of which it can be found out.
+    fn unknown(&self, snapshot: &Snapshot, running: &Running) -> Vec<Unknown> {
+        let unknown = versions(snapshot).filter_map(|(live, name, _)| {
+            let image = running.get(live.service.as_str())?;
+            let found = self.tags.get(name)?;
+            // It can still have an earlier one.
+            let has = ImageRef::parse(&image.name)?;
+            let full = found.image.as_ref()?;
+            let tag = has.tag.clone().filter(|_| has == *full)?;
+            let key = (image.id.clone(), tag.clone());
+            if !found.choice.moves
+                || images::version(image).is_some()
+                || self.versions.contains_key(&key)
+            {
+                return None;
+            }
+            let mut candidates = covered(&tag, found.all.as_ref().ok()?);
+            candidates.truncate(CANDIDATES);
+            Some(Unknown {
+                image: image.clone(),
+                series: has,
+                candidates,
+            })
+        });
+        let mut unknown: Vec<_> = unknown.collect();
+        unknown.dedup();
+        unknown
+    }
+
+    /// The version a container has now, if it's sure.
+    fn version(&self, image: &RunningImage) -> Option<String> {
+        if let Some(version) = images::version(image) {
+            return Some(version.to_string());
+        }
+        let has = ImageRef::parse(&image.name)?;
+        let tag = has.tag.clone()?;
+        if let Some(found) = self.versions.get(&(image.id.clone(), tag.clone())) {
+            return found.clone();
+        }
+        let mut known = self.tags.values();
+        let about = known.find(|tags| tags.image.as_ref() == Some(&has))?;
+        let is_exact = about.all.is_ok() && !about.choice.moves && has.version().is_some();
+        is_exact.then_some(tag)
+    }
 }
+
+/// By the name of the service.
+type Running = BTreeMap<String, RunningImage>;
 
 /// The containers with a version in their tag, and what they call their image.
 fn versions(snapshot: &Snapshot) -> impl Iterator<Item = (&LiveUnit, &str, ImageRef)> {
@@ -126,7 +213,7 @@ fn has_variables(name: &str) -> bool {
 
 /// Asks in the background, unless that is going on already.
 fn check(one: &One, missing: Missing, last: Option<u64>) {
-    if !missing.waiting && missing.images.is_empty() {
+    if !missing.waiting && missing.images.is_empty() && missing.versions.is_empty() {
         return;
     }
     {
@@ -141,7 +228,7 @@ fn check(one: &One, missing: Missing, last: Option<u64>) {
     } = one.clone();
     let of = updating(&machine.snapshot());
     tokio::spawn(async move {
-        let (waiting, tags) = tokio::join!(
+        let (waiting, tags, versions) = tokio::join!(
             async {
                 if missing.waiting {
                     look(&machine, last, of).await
@@ -150,10 +237,12 @@ fn check(one: &One, missing: Missing, last: Option<u64>) {
                 }
             },
             list(&machine, &missing.images),
+            tell(&machine, missing.versions),
         );
         let mut known = updates.known();
         known.checking = false;
         known.tags.extend(tags);
+        known.versions.extend(versions);
         if waiting.is_some() {
             known.waiting = waiting;
         }
@@ -188,6 +277,30 @@ async fn look(
     })
 }
 
+/// Finds out which version these images are, by asking the registry which one is the same.
+async fn tell(
+    machine: &Machine,
+    unknown: Vec<Unknown>,
+) -> BTreeMap<(String, String), Option<String>> {
+    let Ok(transport) = machine.transport() else {
+        return BTreeMap::new();
+    };
+    let asked = unknown.into_iter().map(async |one| {
+        let mut version = None;
+        for tag in &one.candidates {
+            let exact = one.series.with_tag(tag);
+            // If it can't be asked, it isn't known. That is all there is to it.
+            if answered(transport.is_image(&exact, &one.image).await)?.unwrap_or(false) {
+                version = Some(tag.clone());
+                break;
+            }
+        }
+        Some(((one.image.id.clone(), one.series.tag.clone()?), version))
+    });
+    let asked = futures_util::stream::iter(asked).buffer_unordered(AT_ONCE);
+    asked.filter_map(std::future::ready).collect().await
+}
+
 async fn list(machine: &Machine, images: &BTreeSet<String>) -> BTreeMap<String, Tags> {
     let Ok(transport) = machine.transport() else {
         return BTreeMap::new();
@@ -212,7 +325,18 @@ async fn list(machine: &Machine, images: &BTreeSet<String>) -> BTreeMap<String, 
             Some(image) => tags.get(&image.repository)?.clone(),
             None => Err(short_name(name)),
         };
-        Some((name.clone(), Tags { since, image, all }))
+        let tag = image.as_ref().and_then(|image| image.tag.as_deref());
+        let choice = match (tag, &all) {
+            (Some(tag), Ok(all)) => Choice::new(tag, all),
+            _ => Choice::default(),
+        };
+        let tags = Tags {
+            since,
+            image,
+            all,
+            choice,
+        };
+        Some((name.clone(), tags))
     });
     found.collect()
 }
@@ -231,7 +355,13 @@ pub(crate) async fn read(
 ) -> Result<axum::Json<ImageUpdates>, ApiError> {
     let one = app.machines.one(&id)?;
     let transport = one.machine.transport()?;
-    let (timer, last) = tokio::join!(one.machine.update_timer(), transport.last_update_run());
+    let (timer, last, images) = tokio::join!(
+        one.machine.update_timer(),
+        transport.last_update_run(),
+        transport.running_images()
+    );
+    // If podman can't say, `problem` tells why: it's asked what is waiting, too.
+    let images = images.unwrap_or_default();
     let timer = timer?;
     let running = timer.as_ref().is_some_and(is_running);
     // The rest of the page doesn't need the log.
@@ -243,7 +373,8 @@ pub(crate) async fn read(
     let at = last.as_ref().map(|last| last.at);
     // Not while podman changes what would be found.
     if !running {
-        let missing = one.updates.known().missing(&snapshot, at);
+        let mut missing = one.updates.known().missing(&snapshot, at);
+        missing.versions = one.updates.known().unknown(&snapshot, &images);
         check(&one, missing, at);
     }
     let known = one.updates.known();
@@ -267,29 +398,42 @@ pub(crate) async fn read(
         waiting: waiting.map(|w| updates(&w.updates)).unwrap_or_default(),
         problem: waiting.and_then(|w| w.updates.problem.clone()),
         tags: tags(&known, &snapshot),
+        images: containers(&known, &snapshot, &images),
     }))
 }
 
 fn tags(known: &Known, snapshot: &Snapshot) -> Vec<ContainerTag> {
     let known = versions(snapshot).filter_map(|(live, name, image)| {
         let found = known.tags.get(name)?;
-        let tag = image.tag.as_deref()?;
-        let none: &[String] = &[];
-        let (all, problem) = match &found.all {
-            Ok(all) => (&***all, None),
-            Err(why) => (none, Some(why.clone())),
-        };
-        let follow = series(tag, all).into_iter();
+        // With the name of the registry, so that it's the same on all machines.
+        let image = found.image.as_ref().unwrap_or(&image);
+        let choice = found.choice.clone();
         Some(ContainerTag {
             file: live.unit.name.to_string(),
-            moves: is_series(tag, all),
-            follow: follow
-                .map(|version::Series { tag, newest }| Series { tag, newest })
-                .collect(),
-            problem,
+            image: image.repository.clone(),
+            moves: choice.moves,
+            follow: choice.follow.into_iter().map(Into::into).collect(),
+            upgrades: choice.upgrades.into_iter().map(Into::into).collect(),
+            problem: found.all.as_ref().err().cloned(),
         })
     });
     known.collect()
+}
+
+fn containers(known: &Known, snapshot: &Snapshot, running: &Running) -> Vec<ContainerImage> {
+    let containers = snapshot.units.values().filter_map(|live| {
+        let name = &live.image.as_ref()?.name;
+        let image = running.get(live.service.as_str());
+        let full = known.tags.get(name).and_then(|tags| tags.image.clone());
+        let full = full.or_else(|| ImageRef::parse(name));
+        Some(ContainerImage {
+            file: live.unit.name.to_string(),
+            version: image.and_then(|image| known.version(image)),
+            page: full.and_then(|full| images::page(&full, image)),
+            health: images::health(&live.whole, image),
+        })
+    });
+    containers.collect()
 }
 
 /// `POST /api/machines/{machine}/updates/check`: asks everyone again, in the background.
@@ -339,7 +483,7 @@ pub(crate) struct Tag {
     tag: String,
 }
 
-/// `GET …/units/{file}/series?tag=16`: whether that tag is kept up to date. Some
+/// `GET …/units/{file}/series?tag=17`: whether that tag is kept up to date. Some
 /// projects have a `16` that they never touch again.
 pub(crate) async fn check_series(
     State(app): State<Arc<App>>,
@@ -354,12 +498,17 @@ pub(crate) async fn check_series(
         .and_then(|image| one.updates.known().tags.get(&image.name).cloned());
     let checked = found.and_then(|found| {
         let image = found.image?;
-        let all = series(image.tag.as_deref()?, &found.all.ok()?);
-        let newest = all.into_iter().find(|s| s.tag == tag)?.newest;
+        let all = found.all.ok()?;
+        let newest = covered(&tag, &all).into_iter().next();
+        let newest = newest.filter(|_| all.contains(&tag))?;
         Some((image.with_tag(&tag), image.with_tag(&newest), newest))
     });
-    let (follow, exact, newest) =
-        checked.ok_or_else(|| bad(format!("{} can't follow {tag}", live.unit.name)))?;
+    let (follow, exact, newest) = checked.ok_or_else(|| {
+        bad(format!(
+            "{tag} isn't a series of {}'s image",
+            live.unit.name
+        ))
+    })?;
     let same = machine.transport()?.are_same(&follow, &exact).await?;
     Ok(axum::Json(SeriesCheck { newest, same }))
 }
@@ -372,28 +521,42 @@ pub(crate) async fn suggest(
     Json(wanted): Json<WantedUpdates>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (machine, live) = find(&app, &address)?;
-    let name = live.image.as_ref().map(|image| image.name.as_str());
-    let full = match name {
+    let full = if wanted.tag.is_some() || wanted.auto == Some(true) {
+        full_name(machine.transport()?, &live).await?
+    } else {
         // Not needed for that, and the machine may not know it.
-        Some(name) if wanted.tag.is_some() || wanted.auto == Some(true) => {
-            let mut names = machine.transport()?.full_names(&[name]).await?;
-            names.remove(name)
-        }
-        _ => None,
+        None
     };
     let headers = [(header::CACHE_CONTROL, "no-store")];
     let suggested = suggestion(&machine.snapshot(), &live, &wanted, full)?;
     Ok((headers, axum::Json(suggested)))
 }
 
-fn suggestion(
+/// The image a container is to have, with its registry. `None` if only podman could tell,
+/// and doesn't have it.
+pub(crate) async fn full_name(
+    transport: &Transport,
+    live: &LiveUnit,
+) -> Result<Option<ImageRef>, ApiError> {
+    let Some(image) = &live.image else {
+        return Ok(None);
+    };
+    let mut names = transport.full_names(&[&image.name]).await?;
+    Ok(names.remove(&image.name))
+}
+
+pub(crate) fn suggestion(
     snapshot: &Snapshot,
     live: &LiveUnit,
     wanted: &WantedUpdates,
     full: Option<ImageRef>,
 ) -> Result<UpdateSuggestion, ApiError> {
     let file = &live.unit.name;
-    let WantedUpdates { tag, auto } = wanted;
+    let WantedUpdates { tag, auto, wait } = wanted;
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    if let Some(tag) = tag.as_ref().filter(|tag| !tag.chars().all(allowed)) {
+        return Err(bad(format!("{tag:?} can't be a tag")));
+    }
     if file.kind() != UnitKind::Container {
         return Err(bad("only containers get new images".to_string()));
     }
@@ -453,15 +616,20 @@ fn suggestion(
             unit.file.set_auto_update(policy).map_err(not_edited)?;
         }
     }
+    if *wait && health(&live.whole, None) != Some(HealthCheck::Waits) {
+        let done = unit.file.set("Container", "Notify", "healthy");
+        done.map_err(not_edited)?;
+    }
     // Drop-ins win over the file.
     let whole = with_drop_ins(&unit, &target.drop_ins, &snapshot.folder.drop_ins);
     let image_is_right = expected.is_none_or(|new| whole.get("Image") == Some(&*new));
     let auto_is_right = auto.is_none_or(|on| whole.file.auto_update().is_some() == on);
-    if !(image_is_right && auto_is_right) {
-        let key = if image_is_right {
-            "AutoUpdate"
-        } else {
-            "Image"
+    let wait_is_right = !wait || health(&whole, None) != Some(HealthCheck::Ignored);
+    if !(image_is_right && auto_is_right && wait_is_right) {
+        let key = match (image_is_right, auto_is_right) {
+            (false, _) => "Image",
+            (_, false) => "AutoUpdate",
+            _ => "Notify",
         };
         return Err(bad(format!(
             "a drop-in of {} has {key}=, so change it there",
@@ -497,6 +665,7 @@ mod tests {
         let wanted = WantedUpdates {
             tag: tag.map(str::to_string),
             auto,
+            wait: false,
         };
         let full = full.and_then(ImageRef::parse);
         suggestion(&snapshot, live, &wanted, full)
@@ -582,6 +751,78 @@ mod tests {
     }
 
     #[test]
+    fn waiting_for_the_health_check() {
+        let suggested = |text: &str, drop_in: &str| {
+            let snapshot = snapshot(&[
+                ("", "web.container", text),
+                ("container.d", "a.conf", drop_in),
+            ]);
+            let live = &snapshot.units[&quadlet::FileName::parse("web.container").unwrap()];
+            let wanted = WantedUpdates {
+                tag: None,
+                auto: None,
+                wait: true,
+            };
+            suggestion(&snapshot, live, &wanted, None)
+                .map(|s| s.suggested)
+                .map_err(|e| e.message().to_string())
+        };
+        let text = "[Container]\nImage=quay.io/app:1\n";
+        assert_eq!(
+            suggested(text, "").unwrap(),
+            format!("{text}Notify=healthy\n")
+        );
+        let why = suggested(text, "[Container]\nHealthCmd=x\nNotify=no\n").unwrap_err();
+        assert!(why.contains("drop-in"), "{why}");
+        let already = format!("{text}Notify=healthy\nHealthCmd=x\n");
+        assert!(suggested(&already, "").unwrap_err().contains("already"));
+    }
+
+    #[test]
+    fn which_version_is_running() {
+        let snapshot = snapshot(&[
+            ("", "a.container", "[Container]\nImage=quay.io/a:1\n"),
+            ("", "b.container", "[Container]\nImage=quay.io/b:1.2\n"),
+            // It has been changed, but not restarted.
+            ("", "c.container", "[Container]\nImage=quay.io/a:2\n"),
+        ]);
+        let since = Instant::now();
+        let all: Vec<String> = ["1", "1.2", "1.3", "2", "2.0"].map(str::to_string).into();
+        let mut known = Known::default();
+        for name in ["quay.io/a:1", "quay.io/b:1.2", "quay.io/a:2"] {
+            let image = ImageRef::parse(name).unwrap();
+            let tags = Tags {
+                since,
+                choice: Choice::new(image.tag.as_deref().unwrap(), &all),
+                image: Some(image),
+                all: Ok(Arc::new(all.clone())),
+            };
+            known.tags.insert(name.to_string(), tags);
+        }
+        let image = |name: &str| RunningImage {
+            name: name.to_string(),
+            id: "12".to_string(),
+            ..RunningImage::default()
+        };
+        let running = Running::from([
+            ("a.service".to_string(), image("quay.io/a:1")),
+            ("b.service".to_string(), image("quay.io/b:1.2")),
+            ("c.service".to_string(), image("quay.io/a:1")),
+        ]);
+        let unknown = known.unknown(&snapshot, &running);
+        assert_eq!(unknown.len(), 1);
+        assert_eq!(unknown[0].candidates, ["1.3", "1.2"]);
+        assert_eq!(known.version(&image("quay.io/a:1")), None);
+        // Its tag says it.
+        assert_eq!(known.version(&image("quay.io/b:1.2")).unwrap(), "1.2");
+
+        let key = ("12".to_string(), "1".to_string());
+        known.versions.insert(key, Some("1.2".to_string()));
+        assert!(known.unknown(&snapshot, &running).is_empty());
+        assert_eq!(known.version(&image("quay.io/a:1")).unwrap(), "1.2");
+    }
+
+    #[test]
     fn asks_only_for_what_is_missing() {
         let snapshot = snapshot(&[
             ("", "a.container", "[Container]\nImage=quay.io/a:1.2\n"),
@@ -599,12 +840,14 @@ mod tests {
         assert!(all.waiting);
         assert_eq!(Vec::from_iter(all.images), ["quay.io/a:1.2"]);
         let since = Instant::now();
+        let all: Vec<String> = ["1", "1.3", "2.0"].map(str::to_string).into();
         known.tags.insert(
             "quay.io/a:1.2".to_string(),
             Tags {
                 since,
                 image: ImageRef::parse("quay.io/a:1.2"),
-                all: Ok(Arc::new(vec!["1".to_string(), "1.3".to_string()])),
+                choice: Choice::new("1.2", &all),
+                all: Ok(Arc::new(all)),
             },
         );
         known.waiting = Some(Waiting {
@@ -625,5 +868,7 @@ mod tests {
             (&*tags[0].follow[0].tag, &*tags[0].follow[0].newest),
             ("1", "1.3")
         );
+        assert_eq!(tags[0].image, "quay.io/a");
+        assert_eq!(&*tags[0].upgrades[0].tag, "2.0");
     }
 }
