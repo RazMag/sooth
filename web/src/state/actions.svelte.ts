@@ -2,6 +2,7 @@ import { SvelteMap } from "svelte/reactivity";
 import { act, actOnAll, Problem } from "../api/client.ts";
 import type { Action } from "../api/types.ts";
 import { type UnitAddress, unitHref } from "../router.svelte.ts";
+import { DOING, DONE } from "../status.ts";
 
 export interface Failure {
   action: Action;
@@ -21,6 +22,16 @@ export interface Batch {
   over: boolean;
   /** Why some or all of them couldn't be asked. */
   problem?: Error;
+}
+
+/** How far it is, in words. */
+export function progress(batch: Batch): string {
+  if (!batch.over) return `${DOING[batch.action]} ${batch.worked + batch.failed} of ${batch.total} done`;
+  const parts = [
+    batch.worked > 0 && `${DONE[batch.action]} ${batch.worked}`,
+    batch.failed > 0 && `${batch.failed} failed`,
+  ];
+  return parts.filter(Boolean).join(", ");
 }
 
 /** What was asked of units on this page, until it's over. What became of a unit

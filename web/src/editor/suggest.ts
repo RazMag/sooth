@@ -28,6 +28,10 @@ export interface About {
   podman: string | null;
   /** The files of the other quadlets on that machine. */
   quadlets: () => string[];
+  /** The names of the machine's secrets. */
+  secrets: () => string[];
+  /** Those of its variables. */
+  variables: () => string[];
 }
 
 export interface Suggestion {
@@ -98,6 +102,13 @@ export function suggest(lines: string[], rest: string, about: About): Suggestion
     return { from: start, to, all: all.map((key) => ({ label: key.key, insert: `${key.key}=`, key })) };
   }
 
+  // Anywhere in a value.
+  const variable = /\$\{(\w*)$/.exec(line)?.[1];
+  if (variable !== undefined && !/^\w/.test(rest)) {
+    const to = line.length + (rest.startsWith("}") ? 1 : 0);
+    return { from: line.length - variable.length, to, all: about.variables().map((label) => ({ label, insert: `${label}}` })) };
+  }
+
   const at = line.indexOf("=") + 1;
   const found = values(section, line.slice(start, at - 1).trimEnd(), line.slice(at).trimStart(), about);
   if (!found) return undefined;
@@ -116,6 +127,9 @@ function values(section: string, name: string, value: string, about: About) {
   const takes = TAKES[name];
   if (takes?.in.includes(section)) {
     return /[\s:,]/.test(value) ? undefined : { typed: value, all: quadlets(takes.kinds, takes.then) };
+  }
+  if (section === "Container" && name === "Secret") {
+    return /[\s,]/.test(value) ? undefined : { typed: value, all: about.secrets().map((label) => ({ label })) };
   }
   if (section === "Container" && name === "Mount") {
     const typed = /(?:^|,)(?:source|src)=([^,]*)$/.exec(value)?.[1];

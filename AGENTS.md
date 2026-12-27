@@ -26,10 +26,10 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | Crate | State | Contains |
 |---|---|---|
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
-| `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, the live model |
+| `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, secrets, registry logins, variables, the live model |
 | `crates/sync` | Empty | Git update and applying it |
-| `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, folders, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
+| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines, Resources with secrets, variables and registries, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -48,6 +48,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   the file name alone.
 - `refs` covers `Mount=`, `.kube` and `.build` too, so "used by nothing" can be
   trusted when offering to delete.
+- `refs::variables` are those podman or systemd fill in from the machine; `needed_variables`
+  leaves out what a service may get in another way, and only that may be called missing.
 - `dropins` says which drop-ins apply and in which order, `env` what podman makes of an env
   file. Both follow podman, not systemd: an env file's values are literal, quotes included.
 - `tests/properties.rs` checks any file round-trips and an edit changes only its
@@ -76,6 +78,15 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `Systemd::usage` asks for three properties of each unit, so ask only for units someone
   sees. It isn't in the snapshot: it changes all the time. Without cgroup v2 systemd
   doesn't count CPU time, unless told to, and `cpu` is `None`.
+- `supplies` reads the names of secrets, the registry logins and the variables, all at once. A
+  secret's value is read only by `secret_value`, and is in no snapshot, argument or log.
+- `environment` writes only `environment.d/50-sooth.conf`, the same file as v1. A value that was
+  set over D-Bus, as v1 does, wins over the file, so `set_variable` unsets it before it reloads.
+  Systemd takes an empty value for none.
+- Podman keeps a login only until the next restart. `log_in` writes it to `~/.config/containers/auth.json`,
+  which podman reads too, and takes the other one away, because that would win.
+- `keep_supplied` in `machine.rs` reads the supplies beside the rest, because podman can be slow. If
+  podman fails, `Supplies::problem` says so and the connection stays.
 - `Systemd::act` waits for the job, and after a start for one more second, before
   it reads the state: a job that is `done` says nothing about the container still
   running. `Outcome::problem` says what's wrong. An action that another one
@@ -112,7 +123,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   other reply on that connection.
 - `just test-machine [host]` runs the tests on this machine or over SSH. Run
   both after a change here; CI runs neither. Never write a real host name into
-  the repo.
+  the repo. All tests in `tests/machine.rs` share one SSH connection: what ends it, as
+  `Machine::stop` does, belongs in `tests/connection.rs`.
 
 `crates/server`:
 
@@ -143,6 +155,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `units::save` writes what podman rejects, because that costs only this one unit and
   the review says so. It refuses what podman can't read: that would take every quadlet
   in the folder down. It never restarts anything.
+- `supplies.rs` answers from the snapshot what is used and what is there already, and refuses to
+  remove what is used. Values and names come in the body, never in an address.
 - `beside::own` decides which files are only about one quadlet, and so move and go with it.
   In doubt a file isn't its own. `beside` writes only drop-ins and env files that a container
   names: anything else in the folder may be config or data.
@@ -179,6 +193,9 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `health` in `status.ts` says what a machine lacks. Machines and Overview both show it.
 - `HELP` there is also shown for a machine that is only being added, so what sooth does by itself goes
   into `retries`.
+- `resources.ts` says what the kinds in Resources are, who uses each thing and what is missing. The
+  page, Apps, Overview, Ctrl+K and the editor all go by it. A new kind goes into `RESOURCES`: `pages/resources/`
+  shows its columns by itself, and has its details in `Details.svelte`. The page is loaded with `import()`.
 - `state/usage.svelte.ts` asks for CPU and memory of what is on screen: attach
   `usage.watch(unit)` to the element that shows them.
 - `pages/apps/filters.svelte.ts` has what the list shows, read from the address. Links
@@ -208,7 +225,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   has the focus goes away for another reason, send it somewhere: at best to `[data-title]`,
   with `ui/focus.ts`.
 - On a touch screen nothing that is typed in may be smaller than 16 px, or an iPhone zooms in.
-- `api/`, `status.ts`, `highlight.ts`, `editor/suggest.ts`, `jump/find.ts`, `diff.ts`, `templates.ts`, `usage.ts` and `log.ts` know nothing about Svelte, so
+- `api/`, `status.ts`, `resources.ts`, `highlight.ts`, `editor/suggest.ts`, `jump/find.ts`, `diff.ts`, `templates.ts`, `usage.ts` and `log.ts` know nothing about Svelte, so
   they can be tested in Node.
 - What is open is in the address, and only there: `router.unit` and `router.query`.
   Build a unit's address with `unitHref`.

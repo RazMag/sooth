@@ -15,10 +15,13 @@
   const title = $derived(
     router.creating
       ? "New quadlet"
-      : router.unit ? nameOf(router.unit.file) : router.machine ?? (PAGES.find(({ page }) => page === router.page)?.label ?? "Not found"),
+      : router.unit ? nameOf(router.unit.file) : router.machine ?? router.resource?.name ?? (PAGES.find(({ page }) => page === router.page)?.label ?? "Not found"),
   );
   /** Its list and side panel each scroll by themselves. */
   const panes = $derived(router.page === "apps");
+
+  /** Not with the first load, which would be too big. */
+  const resources = $derived(router.page === "resources" ? import("./pages/resources/Resources.svelte") : undefined);
 
   let jumping = $state(false);
   function key(event: KeyboardEvent) {
@@ -57,12 +60,19 @@
         <Apps />
       {:else if router.page === "machines"}
         <Machines />
+      {:else if router.resource}
+        {#await resources then page}
+          {#if page}<page.default address={router.resource} />{/if}
+        {:catch}
+          <h1>{title}</h1>
+          <p class="mt-2">Can't load this page. Sooth may have been updated: load it anew.</p>
+        {/await}
       {:else if router.page === "settings"}
         <Settings />
       {:else}
         <h1>{title}</h1>
         <p class="mt-2 text-muted">
-          {router.page ? "This page isn't built yet." : "There is nothing at this address."}
+          {router.page === "updates" ? "This page isn't built yet." : "There is nothing at this address."}
         </p>
       {/if}
     </main>

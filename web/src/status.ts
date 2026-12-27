@@ -190,5 +190,7 @@ export function ago(then: number, now: number): string {
   if (hours < 24) return `${hours} h ago`;
   const days = Math.floor(hours / 24);
   if (days < 7) return `${plural(days, "day")} ago`;
-  return new Date(then).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  const date = new Date(then);
+  const year = date.getFullYear() === new Date(now).getFullYear() ? undefined : "numeric";
+  return date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year });
 }

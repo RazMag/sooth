@@ -8,10 +8,12 @@
     /** What is removed. */
     title: string;
     act: () => Promise<unknown>;
+    /** If it isn't called removing. */
+    words?: { title: string; button: string; doing: string };
     close: () => void;
     children: Snippet;
   }
-  let { title, act, close, children }: Props = $props();
+  let { title, act, words = { title: "Remove", button: "Remove", doing: "Removing…" }, close, children }: Props = $props();
 
   let busy = $state(false);
   let problem = $state.raw<Error>();
@@ -29,12 +31,12 @@
   }
 </script>
 
-<Dialog title="Remove {title}?" {close} {busy}>
+<Dialog title="{words.title} {title}?" {close} {busy}>
   {@render children()}
-  {#if problem}<ProblemNotice title="Can't remove {title}" {problem} />{/if}
+  {#if problem}<ProblemNotice title="Can't {words.title.toLowerCase()} {title}" {problem} />{/if}
 
   {#snippet buttons()}
     <Button onclick={close} disabled={busy}>Cancel</Button>
-    <Button look="danger" onclick={remove} {busy}>{busy ? "Removing…" : "Remove"}</Button>
+    <Button look="danger" onclick={remove} {busy}>{busy ? words.doing : words.button}</Button>
   {/snippet}
 </Dialog>

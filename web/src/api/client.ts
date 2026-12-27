@@ -2,8 +2,8 @@
 
 import type {
   Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, AddMachine, ApiError, Check, CheckFile, CheckRequest, Create, EnvFiles,
-  ErrorCode, HostKey, Move, Place, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Save, SaveFile, SshAddress, Tested,
-  TrustKey, UnitDetails, UnitName, Usage,
+  ErrorCode, HostKey, LogOut, Move, Named, Place, RegistryLogin, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Save,
+  SaveFile, SecretValue, SetValue, SshAddress, Tested, TrustKey, UnitDetails, UnitName, Usage,
 } from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
@@ -161,6 +161,29 @@ export const removeMachine = (machine: string) => call("DELETE", machinePath(mac
 
 /** Lets a machine's services run while nobody is logged in. */
 export const enableLinger = (machine: string) => call("POST", `${machinePath(machine)}/linger`);
+
+/** These are for secrets and for variables. Fails with `exists` if there is one. */
+export const addValue = (machine: string, kind: "secrets" | "variables", value: SetValue) =>
+  call("POST", `${machinePath(machine)}/${kind}`, value);
+
+/** Nothing gets the new value before it's restarted. */
+export const replaceValue = (machine: string, kind: "secrets" | "variables", value: SetValue) =>
+  call("PUT", `${machinePath(machine)}/${kind}`, value);
+
+/** Fails with `inUse` if a quadlet uses it. */
+export const removeValue = (machine: string, kind: "secrets" | "variables", name: string) =>
+  call("DELETE", `${machinePath(machine)}/${kind}`, { name } satisfies Named);
+
+export async function secretValue(machine: string, name: string): Promise<string> {
+  const found = await call("POST", `${machinePath(machine)}/secrets/value`, { name } satisfies Named);
+  return ((await found.json()) as SecretValue).value;
+}
+
+/** Podman asks the registry, and keeps the login only if it's right. */
+export const signIn = (machine: string, login: RegistryLogin) => call("POST", `${machinePath(machine)}/registries`, login);
+
+export const signOut = (machine: string, registry: string) =>
+  call("DELETE", `${machinePath(machine)}/registries`, { registry } satisfies LogOut);
 
 /** Connects to a machine now. How that went is in the event stream by then. */
 export const reconnect = (machine: string) =>

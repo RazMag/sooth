@@ -1,5 +1,7 @@
 // Which page an address is, and moving between them without loading anew.
 
+import { KINDS, type ResourceKind } from "./resources.ts";
+
 export type Page = "overview" | "apps" | "resources" | "updates" | "machines" | "settings";
 
 /** The page for a path, or null if there is none. */
@@ -67,6 +69,30 @@ export function machineOf(path: string): string | null {
 
 export const machineHref = (id: string) => `/machines/${encodeURIComponent(id)}`;
 
+/** How far into Resources a path leads. */
+export interface ResourceAddress {
+  kind?: ResourceKind;
+  machine?: string;
+  name?: string;
+}
+
+/** Null if there is nothing there. */
+export function resourceOf(path: string): ResourceAddress | null {
+  const [, page, kind, machine, name, more] = path.split("/");
+  if (page !== "resources" || more || (machine && !name)) return null;
+  if (!kind) return {};
+  const known = KINDS.find((one) => one === kind);
+  if (!known) return null;
+  try {
+    return machine && name ? { kind: known, machine: decodeURIComponent(machine), name: decodeURIComponent(name) } : { kind: known };
+  } catch {
+    return null;
+  }
+}
+
+export const resourceHref = ({ kind, machine, name }: ResourceAddress) =>
+  ["", "resources", ...[kind, machine, name].filter((part) => part !== undefined).map(encodeURIComponent)].join("/");
+
 /** Where a new quadlet is made. Machines aren't in the way: a unit has a file too. */
 export const NEW = "/apps/new";
 
@@ -81,10 +107,17 @@ class Router {
 
   readonly machine = $derived(machineOf(this.#path));
 
+  // Compared by its text, too.
+  readonly #resource = $derived(JSON.stringify(resourceOf(this.#path)));
+  readonly resource = $derived(JSON.parse(this.#resource) as ResourceAddress | null);
+
   readonly creating = $derived(this.#path === NEW);
 
   /** Whether one may leave for this address. Says no while there is something to lose. */
   guard: (to: URL) => boolean = () => true;
+
+  /** Whether this isn't the page the browser began with. */
+  moved = false;
 
   constructor() {
     addEventListener("popstate", () => {
@@ -100,6 +133,7 @@ class Router {
     if (!this.guard(new URL(address, location.href))) return false;
     if (replace) history.replaceState(null, "", address);
     else history.pushState(null, "", address);
+    this.moved = true;
     this.#read();
     scrollTo(0, 0);
     return true;

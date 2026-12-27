@@ -256,7 +256,8 @@ breaks no link.
 - The panel has facts at the top (machine, ports, memory, uptime, updates, at boot)
   and tabs: **Quadlet**, **Env file**, **Logs**, **Drop-ins**, **Generated**, and
   **History** in git folders.
-- Under the quadlet, **Uses** links to its volumes, network, secrets and variables.
+- Under the quadlet are links to its secrets and variables, and **Uses** has its volumes
+  and network.
 - The ⋯ menu: check for a new image, start at boot, automatic updates, move to
   another folder, delete.
 - **Logs** follow live. "Latest run only" is on by default, as in v1; earlier runs
@@ -317,6 +318,13 @@ A menu item that changes the file, such as start at boot, goes straight to step 
 
 Kinds on the left, with counts and an amber mark where something needs attention;
 the table in the middle; details on the right. All have machine, name and used by.
+
+Built so far: Secrets, Variables and Registries, at `/resources/secrets/nas/name`. With
+room for more than the kinds, `/resources` shows the first one. Without much room, the
+details take the place of the table. The filter goes by name, machine and what uses it.
+A name that is needed but doesn't exist has a row too, and **Add** there asks only for the
+value. A variable that a service may get from elsewhere, from its own `Environment=` or
+an `EnvironmentFile=`, isn't said to be missing.
 
 | Kind | Also shows | Actions |
 |---|---|---|
@@ -487,7 +495,7 @@ Settle these when they are built, or mock them up first if they turn out awkward
 - Choosing `local` instead of `registry` for automatic updates
 - Offering to pull an image that isn't there yet, to find its ports
 - Signing in, and setting the first password
-- Resources, Updates and Settings on a phone
+- Updates and Settings on a phone
 - Restoring a volume, and changing the backup folder
 - Empty, loading and offline states
 

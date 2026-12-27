@@ -25,6 +25,7 @@
   /* An iPhone zooms in on anything smaller that one types in. */
   @media (pointer: coarse) {
     input,
+    textarea,
     select {
       font-size: var(--text-folder);
     }

@@ -3,6 +3,7 @@
   import { clock } from "../../state/clock.svelte.ts";
   import { usage } from "../../state/usage.svelte.ts";
   import { router, unitHref } from "../../router.svelte.ts";
+  import { missing } from "../../resources.ts";
   import { nameOf, statusOf } from "../../status.ts";
   import { STARTS } from "../../templates.ts";
   import Checkbox from "../../ui/Checkbox.svelte";
@@ -35,6 +36,12 @@
   const now = $derived(!old && unit.state?.sub === "running" ? usage.get(address) : undefined);
   const memory = $derived(now?.memory == null ? "" : bytes(now.memory));
   const name = $derived(nameOf(unit.file));
+  /** Of a machine that is away nobody knows it. */
+  const lacks = $derived.by(() => {
+    if (old) return [];
+    const { secrets, variables } = missing(machine, unit);
+    return [...secrets.map((name) => `secret ${name}`), ...variables.map((name) => `variable ${name}`)];
+  });
   const NUMBER = "pr-4 text-right whitespace-nowrap tabular-nums";
 </script>
 
@@ -77,6 +84,9 @@
         </a>
         <!-- Where names alone don't say what something is. -->
         <div class="truncate text-label text-muted mid:text-body">
+          {#if lacks.length > 0}
+            <span class="mr-1 font-medium text-warn" title="Missing: {lacks.join(", ")}">{lacks.length} missing</span>
+          {/if}
           {unit.image ?? (filters.show === "containers" ? "" : unit.kind)}
         </div>
       </div>

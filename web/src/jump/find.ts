@@ -2,6 +2,7 @@
 
 import type { Action, Machine, Unit } from "../api/types.ts";
 import { PAGES } from "../pages.ts";
+import { KINDS, type Resource, RESOURCES, resources } from "../resources.ts";
 import { allowed, APPS, nameOf } from "../status.ts";
 import { STARTS } from "../templates.ts";
 
@@ -9,6 +10,7 @@ export type Target = { key: string; label: string } & (
   | { what: "page"; href: string }
   | { what: "machine"; id: string }
   | { what: "new" }
+  | { what: "resource"; resource: Resource }
   | { what: "unit" | "logs"; machine: Machine; unit: Unit }
   | { what: Action; machine: Machine; unit: Unit }
 );
@@ -52,6 +54,15 @@ export function find(query: string, machines: Machine[], live: (machine: Machine
   // Otherwise it would be the same as Apps.
   for (const { id } of machines.length > 1 ? machines : []) {
     add({ what: "machine", key: `machine ${id}`, label: id, id }, ids!, rank(words, id));
+  }
+
+  // Only when asked for: they aren't what most people look for.
+  for (const kind of words.length > 0 ? KINDS : []) {
+    for (const resource of resources(kind, machines)) {
+      const { name, machine } = resource;
+      const by = rank(words, name, `${RESOURCES[kind].one} ${machine.id}`);
+      add({ what: "resource", key: `${kind} ${machine.id}/${name}`, label: name, resource }, 2, by);
+    }
   }
 
   // What to do has to be asked for: `restart caddy`, or the beginning of it.

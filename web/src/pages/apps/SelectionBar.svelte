@@ -1,8 +1,8 @@
 <script lang="ts">
   import type { Action } from "../../api/types.ts";
-  import { actions } from "../../state/actions.svelte.ts";
+  import { actions, progress } from "../../state/actions.svelte.ts";
   import { edit } from "../../state/edit.svelte.ts";
-  import { allowed, DOING, DONE } from "../../status.ts";
+  import { allowed } from "../../status.ts";
   import Button from "../../ui/Button.svelte";
   import type { Listed } from "./groups.ts";
   import MoveDialog from "./MoveDialog.svelte";
@@ -24,15 +24,7 @@
     chosen.filter((one) => allowed(one.unit.state).includes(action) && !actions.running(at(one)));
 
   const batch = $derived(actions.batch);
-  const said = $derived.by(() => {
-    if (!batch) return "";
-    if (!batch.over) return `${DOING[batch.action]} ${batch.worked + batch.failed} of ${batch.total} done`;
-    const parts = [
-      batch.worked > 0 && `${DONE[batch.action]} ${batch.worked}`,
-      batch.failed > 0 && `${batch.failed} failed`,
-    ];
-    return parts.filter(Boolean).join(", ");
-  });
+  const said = $derived(batch ? progress(batch) : "");
   const editing = $derived(chosen.some((one) => edit.is(at(one))));
 
   function clear() {
