@@ -47,6 +47,7 @@
   const HARM = {
     quadlet: "It would ignore every quadlet in the same folder",
     dropIn: "It would ignore the whole drop-in",
+    default: "It would ignore the whole file",
     env: "The container couldn't start",
   };
   const what = $derived(edit.beside?.what ?? "quadlet");
@@ -59,7 +60,8 @@
   /** What the suggestions go by. A drop-in is written like its quadlet. */
   function aboutUnit(): About | undefined {
     const file = edit.at?.file ?? "";
-    const kind = KINDS.find(({ kind }) => file.endsWith(`.${kind}`))?.kind;
+    const { beside } = edit;
+    const kind = beside?.what === "default" ? beside.kind : KINDS.find(({ kind }) => file.endsWith(`.${kind}`))?.kind;
     const here = () => machines.all.find(({ id }) => id === machine);
     return kind && {
       kind,
@@ -219,7 +221,10 @@
 
   <!-- Clipped rather than hidden, so that its header can stick. -->
   <div class="overflow-clip rounded-box border border-accent bg-surface">
-    <div bind:this={header} class="sticky top-0 z-10 mid:-top-4 border-b border-accent bg-accent-soft px-4 py-2 text-label">
+    <div
+      bind:this={header}
+      class={["sticky top-0 z-10", what !== "default" && "mid:-top-4", "border-b border-accent bg-accent-soft px-4 py-2 text-label"]}
+    >
       <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div class="min-w-0">
           <h3 bind:this={title} tabindex="-1" class="font-bold outline-none">
@@ -233,8 +238,9 @@
             <Button onclick={() => edit.close()}>Discard changes</Button>
           {:else if reviewing}
             <Button onclick={() => edit.back()} disabled={edit.saving}>Back</Button>
+            <!-- A mistake in defaults can cost every container its service. -->
             <Button
-              look={then && !doubtful ? "normal" : "main"}
+              look={(doubtful ? what === "default" : then) ? "normal" : "main"}
               onclick={() => finish(false)}
               busy={edit.saving && !both}
               disabled={!ready || (edit.saving && both)}

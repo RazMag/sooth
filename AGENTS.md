@@ -28,8 +28,8 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, secrets, registry logins, variables, the live model |
 | `crates/sync` | Empty | Git update and applying it |
-| `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines, Resources with ports, secrets, variables and registries, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, machine defaults, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
+| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines with their defaults, Resources with ports, secrets, variables and registries, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -52,7 +52,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   leaves out what a service may get in another way, and only that may be called missing.
 - `ports::by_unit` says who can be reached where, who answers in a pod and who else wants the
   port. What the files don't say comes in as `Known`. A value it can't read or fill in is left out.
-- `dropins` says which drop-ins apply and in which order, `env` what podman makes of an env
+- `dropins` says which drop-ins apply and in which order, which of them are about many (`common`), `env` what podman makes of an env
   file. Both follow podman, not systemd: an env file's values are literal, quotes included.
 - `tests/properties.rs` checks any file round-trips and an edit changes only its
   line. `just test-podman` compares the crate with the installed podman.
@@ -166,6 +166,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `beside::own` decides which files are only about one quadlet, and so move and go with it.
   In doubt a file isn't its own. `beside` writes only drop-ins and env files that a container
   names: anything else in the folder may be config or data.
+- `beside::defaults` are the drop-ins that are about many quadlets. New ones go only into
+  `container.d` and the like at the top of the quadlet folder.
 - All changes to files go through `units::change`, which finishes them even if the browser
   goes away. Names for new files and folders are checked by `new_unit` and `folder_for`.
 - `types.rs` is all JSON that goes in or out. After a change run `just types`;
@@ -213,6 +215,9 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   env file or a drop-in; `finish` in `pages/apps/saving.ts` saves and locks any of them. It compares hashes to
   notice that the file has changed; `rebase` is the only way to go on after that. A new
   file is one too, with `isNew`.
+- `defaults.ts` says who gets a machine's defaults. They belong to no quadlet, so `edit` has them
+  with `beginDefault` and `createDefault`, on the machine's page. `RestartNotice` is for any
+  change that several units get only with a restart.
 - `ui/Dialog.svelte` is the browser's own `<dialog>`. Render it only while it's open.
 - `ui/Menu.svelte` is a ⋯ button with a list. An item that can't be chosen now says `why`.
 - `ui/Combobox.svelte` is a text field with a list to choose from, for when something new can
@@ -231,7 +236,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   has the focus goes away for another reason, send it somewhere: at best to `[data-title]`,
   with `ui/focus.ts`.
 - On a touch screen nothing that is typed in may be smaller than 16 px, or an iPhone zooms in.
-- `api/`, `status.ts`, `resources.ts`, `highlight.ts`, `editor/suggest.ts`, `jump/find.ts`, `diff.ts`, `templates.ts`, `usage.ts` and `log.ts` know nothing about Svelte, so
+- `api/`, `status.ts`, `resources.ts`, `defaults.ts`, `highlight.ts`, `editor/suggest.ts`, `jump/find.ts`, `diff.ts`, `templates.ts`, `usage.ts` and `log.ts` know nothing about Svelte, so
   they can be tested in Node.
 - What is open is in the address, and only there: `router.unit` and `router.query`.
   Build a unit's address with `unitHref`.

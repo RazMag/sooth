@@ -122,6 +122,7 @@ pub fn router(app: Arc<App>) -> Router {
             "/api/machines/{machine}/files",
             put(beside::save).delete(beside::remove),
         )
+        .route("/api/machines/{machine}/defaults", get(beside::defaults))
         .route("/api/machines/{machine}/files/check", post(beside::check))
         .route("/api/machines/{machine}/folders", delete(folders::remove))
         .route(

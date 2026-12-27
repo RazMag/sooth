@@ -1,6 +1,6 @@
 import { addEnv, checkFile, checkUnit, createUnit, Problem, saveFile, saveUnit } from "../api/client.ts";
-import type { Check, Conflict, FileText, Suggestion } from "../api/types.ts";
-import { NEW, router, unitHref, unitOf, type UnitAddress } from "../router.svelte.ts";
+import type { Check, Conflict, FileText, MachineDefault, Suggestion } from "../api/types.ts";
+import { machineHref, NEW, router, unitHref, unitOf, type UnitAddress } from "../router.svelte.ts";
 
 /** How long nothing has to be typed before the text is checked. */
 const PAUSE = 500;
@@ -21,15 +21,21 @@ export interface Beside {
   quadlet?: string;
 }
 
+/** One that is about many quadlets. */
+interface Shared extends Pick<MachineDefault, "path" | "kind" | "beginning"> {
+  what: "default";
+  quadlet?: undefined;
+}
+
 /** The tab each kind of file is edited in. */
-const TAB = { env: "env", dropIn: "drop-ins" };
+const TAB = { env: "env", dropIn: "drop-ins", default: "defaults" };
 
 /** The one file that is unlocked, or new. It's kept here rather than in the page, so that
  *  nothing is lost if one has to log in again in between. */
 class Edit {
   #at = $state.raw<UnitAddress>();
   #folder = $state.raw<string>();
-  #beside = $state.raw<Beside>();
+  #beside = $state.raw<Beside | Shared>();
   #new = $state(false);
   #harmless = $state.raw<string>();
   #checked = $state.raw<Checked>();
@@ -104,10 +110,20 @@ class Edit {
     this.#open(unit, { text, hash: "" }, beside, undefined, true);
   }
 
+  /** A machine's defaults belong to no quadlet: their own path stands for it. */
+  beginDefault(machine: string, { path, kind, beginning, ...file }: MachineDefault) {
+    this.#open({ machine, file: path }, file, { what: "default", path, kind, beginning });
+  }
+
+  createDefault(machine: string, { path, kind, beginning }: Omit<Shared, "what">, text: string) {
+    const beside = { what: "default", path, kind, beginning } as const;
+    this.#open({ machine, file: path }, { text, hash: "" }, beside, undefined, true);
+  }
+
   #open(
     unit: UnitAddress,
     { text, hash }: Pick<FileText, "text" | "hash">,
-    beside?: Beside,
+    beside?: Beside | Shared,
     folder?: string,
     isNew = false,
   ) {
@@ -248,10 +264,11 @@ class Edit {
     if (!this.#at) return true;
     const unit = unitOf(to.pathname);
     const tab = this.#beside ? TAB[this.#beside.what] : null;
-    const stays =
-      this.#folder !== undefined
-        ? to.pathname === NEW
-        : unit && this.isOf(unit) && to.searchParams.get("tab") === tab;
+    const there =
+      this.#beside?.what === "default"
+        ? to.pathname === machineHref(this.#at.machine)
+        : unit !== null && this.isOf(unit);
+    const stays = this.#folder !== undefined ? to.pathname === NEW : there && to.searchParams.get("tab") === tab;
     if (stays) return true;
     if (this.changed || this.saving) {
       this.held = true;

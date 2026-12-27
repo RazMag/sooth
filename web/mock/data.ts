@@ -247,6 +247,8 @@ function nas(): MockMachine {
       "media/jellyfin.env": "# Asked for once, by the setup.\nJELLYFIN_ADMIN=me\nJELLYFIN_PASSWORD=not a real one = really\n",
       "media/jellyfin.container.d/gpu.conf": "# The graphics card, for converting films.\n[Container]\nAddDevice=/dev/dri/renderD128\n",
       "container.d/50-limits.conf": "[Service]\nMemoryMax=4G\n",
+      "media/jellyfin.container.d/50-limits.conf": "# Films take more than the others get.\n[Service]\nMemoryMax=8G\n",
+      "network.d/dns.conf": "[Network]\nDNS=192.0.2.53\nDNS 192.0.2.54\n",
       "cloud/nextcloud-.container.d/log.conf": "[Container]\nLogDriver=journald\n",
       "cloud/db.env": "POSTGRES_USER=nextcloud\nPOSTGRES_PASSWORD=made-up\n",
       "cloud/redis.env": "REDIS_PASSWORD=made-up\n=nothing\n",

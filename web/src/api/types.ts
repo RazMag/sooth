@@ -403,6 +403,23 @@ text: string,
 hash: string, problems: Array<Problem>, };
 
 /**
+ * A drop-in for many quadlets of a machine.
+ */
+export type MachineDefault = { path: string, kind: Kind, 
+/**
+ * It's for those whose names begin with this. Empty if it's for all.
+ */
+beginning: string, 
+/**
+ * The whole file.
+ */
+text: string, 
+/**
+ * Which text it is. To be sent along when saving another.
+ */
+hash: string, problems: Array<Problem>, };
+
+/**
  * The env files of a container.
  */
 export type EnvFiles = { files: Array<EnvFile>, 

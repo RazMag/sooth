@@ -206,6 +206,7 @@ fails if the generated file is out of date.
 | `POST .../units/{file}/move` | Put it into another folder, with the files that are only about it. What runs isn't touched |
 | `DELETE .../units/{file}` | With the hash: stop the service, remove the file, reload. `own` also removes the files that are only about it. `inUse` if another quadlet refers to it. 202 if it takes longer than 45 s |
 | `GET`, `POST`, `DELETE .../units/{file}/env` | The env files of a container with their text, never kept by the browser; create the first one, with its line in the quadlet; take one out, and remove the file if no other container uses it |
+| `GET /api/machines/{m}/defaults` | The drop-ins that are about many quadlets, with their text. They are written like any other |
 | `PUT`, `DELETE /api/machines/{m}/files`, `POST .../files/check` | The same for a drop-in or an env file as for a quadlet. Only drop-ins and env files that a container names, never another file |
 | `POST /api/machines/{m}/folders/check`, `.../folders/move` | What another name or place for a folder would do; rename it. What runs isn't touched |
 | `DELETE /api/machines/{m}/folders` | Remove an empty folder |
@@ -603,7 +604,10 @@ or updates.
 - [x] Ports with conflicts: in Resources, with who answers in a pod, and a mark in Apps
       and Overview where two quadlets want the same one. Two different addresses don't
       clash. Tried on this machine and over SSH, with an image that comes and goes.
-- [ ] Timers; machine defaults; alerts.
+- [x] Machine defaults: a tab on each machine, for the drop-ins that are about all of a
+      kind. Podman adds them after the quadlet, so they win over it. The page says so,
+      and who has another file in their place. Tried on this machine and over SSH.
+- [ ] Timers; alerts.
 
 **Done when** v1's host pages work for every machine.
 

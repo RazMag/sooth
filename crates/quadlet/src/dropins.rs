@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{FileName, QuadletFile};
+use crate::{FileName, QuadletFile, UnitKind};
 
 /// The names of the folders podman looks for a quadlet's drop-ins in, the one
 /// that is only about this quadlet first: `web-api.container.d`,
@@ -28,6 +28,17 @@ pub fn folders(quadlet: &FileName) -> Vec<String> {
     out.push(format!("{quadlet}.d"));
     out.reverse();
     out
+}
+
+/// Which quadlets a folder is about if it isn't only about one: those of a kind,
+/// whose names begin with this. That is empty for all of them.
+pub fn common(folder: &str) -> Option<(UnitKind, &str)> {
+    let folder = folder.rsplit('/').next()?.strip_suffix(".d")?;
+    let (beginning, kind) = folder.rsplit_once('.').unwrap_or(("", folder));
+    let whole = beginning.is_empty() || beginning.ends_with('-');
+    UnitKind::from_extension(kind)
+        .filter(|_| whole)
+        .map(|kind| (kind, beginning))
 }
 
 /// Those of `all` that apply to a quadlet, in the order podman adds them. They
@@ -93,6 +104,21 @@ mod tests {
             ]
         );
         assert_eq!(of("a@.volume"), ["a@.volume.d", "volume.d"]);
+    }
+
+    #[test]
+    fn folders_about_more_than_one() {
+        assert_eq!(common("container.d"), Some((UnitKind::Container, "")));
+        assert_eq!(common("m/s/a-b-.pod.d"), Some((UnitKind::Pod, "a-b-")));
+        for one in [
+            "web.container.d",
+            "a@.volume.d",
+            "other.d",
+            "m/container",
+            "",
+        ] {
+            assert_eq!(common(one), None, "{one}");
+        }
     }
 
     /// The same names as in `tests/podman.rs`.

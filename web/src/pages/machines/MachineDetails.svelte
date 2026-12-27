@@ -1,13 +1,14 @@
 <script lang="ts">
   import { enableLinger, reconnect, removeMachine } from "../../api/client.ts";
   import type { Machine } from "../../api/types.ts";
-  import { router } from "../../router.svelte.ts";
+  import { machineHref, router } from "../../router.svelte.ts";
   import { machines } from "../../state/machines.svelte.ts";
   import { health, linkStatus, running } from "../../status.ts";
   import Button from "../../ui/Button.svelte";
   import Command from "../../ui/Command.svelte";
   import Facts from "../../ui/Facts.svelte";
   import Status from "../../ui/Status.svelte";
+  import Tabs from "../../ui/Tabs.svelte";
   import ConfirmDialog from "../apps/ConfirmDialog.svelte";
   import ProblemNotice from "../apps/ProblemNotice.svelte";
   import MachineNotice from "../MachineNotice.svelte";
@@ -26,6 +27,14 @@
           { label: "SELinux", value: machine.facts.selinux ? "On" : "Off" },
         ]
       : []),
+  ]);
+
+  const tab = $derived(router.query.get("tab") === "defaults" ? "defaults" : undefined);
+  /** Not with the first load, which would be too big. */
+  const defaults = $derived(tab ? import("./DefaultsTab.svelte") : undefined);
+  const tabs = $derived([
+    { label: "Overview", href: machineHref(machine.id), current: !tab },
+    { label: "Defaults", href: machineHref(machine.id, "defaults"), current: tab === "defaults" },
   ]);
 
   let removing = $state(false);
@@ -75,7 +84,16 @@
 </div>
 
 <div class="mt-4 flex flex-col gap-4">
+  <!-- Nothing is known about its files before that. -->
+  {#if machine.facts}<Tabs label="About {machine.id}" {tabs} />{/if}
   <MachineNotice {machine} />
+  {#if tab && machine.facts}
+    {#await defaults then page}
+      {#if page}<page.default {machine} {old} />{/if}
+    {:catch}
+      <p>Can't load this page. Sooth may have been updated: load it anew.</p>
+    {/await}
+  {:else}
   <section class="rounded-box border border-line-strong bg-surface p-5" aria-label="About {machine.id}">
     <Facts facts={about} />
     {#if machine.facts}
@@ -119,6 +137,7 @@
         {/each}
       </ul>
     </section>
+  {/if}
   {/if}
   {#if problem && !problem.linger}<ProblemNotice title={problem.title} problem={problem.error} />{/if}
 </div>

@@ -368,10 +368,14 @@ an `EnvironmentFile=`, isn't said to be missing.
   address, the key to compare if it's unknown, what was found there, and a name. A
   machine that can't be reached can be added too. Trusting a key always takes its
   button, never Enter. Health says what to do if podman or lingering is missing;
-  sooth can turn on lingering itself. Later: tabs for Overview
-  (also the backup folder and the space it uses), Git syncs
-  (state, last check, **Sync now**, edit, remove, missing secrets), Timers and
-  Defaults (`container.d/` drop-ins).
+  sooth can turn on lingering itself. **Defaults** (built) is a tab with the drop-ins that
+  are for all quadlets of a kind, such as those in `container.d/`, or for those whose names
+  begin alike. Each says who gets it, and who has another file of that name in its place.
+  They win over what a quadlet says itself, which the page says too. They are edited like
+  any drop-in. Then Sooth offers to restart all who get the change. For volumes and
+  networks it says that only new ones do. New ones are for all of a kind. Later: more in
+  Overview (the backup folder and the space it uses), and tabs for Git syncs
+  (state, last check, **Sync now**, edit, remove, missing secrets) and Timers.
 - **Settings:** one page. Settings that need a restart say so.
 
 ### 4.6 States every screen needs

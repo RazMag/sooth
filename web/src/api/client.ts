@@ -2,7 +2,7 @@
 
 import type {
   Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, AddMachine, Answers, ApiError, Check, CheckFile, CheckRequest, Create, EnvFiles,
-  ErrorCode, HostKey, LogOut, Move, Named, Place, RegistryLogin, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Save,
+  ErrorCode, HostKey, LogOut, MachineDefault, Move, Named, Place, RegistryLogin, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Save,
   SaveFile, SecretValue, SetValue, SshAddress, Suggestion, Tested, TrustKey, UnitDetails, UnitName, Usage,
 } from "./types.ts";
 
@@ -105,8 +105,14 @@ export async function checkFile(machine: string, file: CheckFile): Promise<Check
 /** Writes a drop-in or an env file. */
 export const saveFile = (machine: string, file: SaveFile) => call("PUT", `${machinePath(machine)}/files`, file);
 
+/** The drop-ins for many quadlets of a machine. */
+export async function machineDefaults(machine: string): Promise<MachineDefault[]> {
+  return (await call("GET", `${machinePath(machine)}/defaults`)).json();
+}
+
 /** Removes a drop-in. */
-export const removeFile = (machine: string, file: RemoveFile) => call("DELETE", `${machinePath(machine)}/files`, file);
+export const removeFile = (machine: string, { path, hash }: RemoveFile) =>
+  call("DELETE", `${machinePath(machine)}/files`, { path, hash } satisfies RemoveFile);
 
 /** What another name for a folder would do to its services. */
 export async function checkFolder(machine: string, change: RenameFolder): Promise<Check> {

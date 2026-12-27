@@ -19,6 +19,7 @@ test("other addresses open no unit", () => {
   }
   expect(unitOf("/machines/nas/syncs")).toBeNull();
   expect(machineOf(machineHref("nas"))).toBe("nas");
+  expect(machineHref("nas", "defaults")).toBe("/machines/nas?tab=defaults");
   for (const path of ["/machines", "/machines/", "/apps/nas", "/machines/%"]) expect(machineOf(path), path).toBeNull();
   expect(unitOf("/apps/nas/%")).toBeNull();
 });

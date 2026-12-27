@@ -16,7 +16,7 @@
   import MachineNotice from "../MachineNotice.svelte";
   import type { Asked } from "./Dialogs.svelte";
   import PortDetails from "./PortDetails.svelte";
-  import RestartNotice from "./RestartNotice.svelte";
+  import RestartNotice from "../RestartNotice.svelte";
   import SecretValue from "./SecretValue.svelte";
 
   interface Props {
@@ -98,7 +98,8 @@
       </div>
     {/if}
     {#if changed && !missing}
-      <RestartNotice machine={machine.id} {users} {kind} {old} />
+      {const signedIn = $derived(kind === "registries")}
+      <RestartNotice machine={machine.id} said={signedIn ? "Signed in." : "Saved."} users={signedIn ? [] : users} {old} />
     {/if}
     {#if login && !login.saved}
       <Notice tone="warn" title="This login is gone after a restart">

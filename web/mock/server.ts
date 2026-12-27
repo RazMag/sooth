@@ -8,7 +8,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type {
   Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, Answers, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
-  Event, FileText, HostKey, Link, LinkProblem, LogEvent, LogLine, LogOut, Machine, Move, Named, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder,
+  Event, FileText, HostKey, Link, LinkProblem, LogEvent, LogLine, LogOut, Machine, MachineDefault, Move, Named, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder,
   RegistryLogin, RenameFolder, Save, SaveFile, SetValue, SshAddress, Suggestion, Supplies, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, Usage,
 } from "../src/api/types.ts";
 import { about, facts, offline, type MockMachine, type MockSupplies, type MockUnit, portsOf, type Scenario, SCENARIOS, unit as newUnit } from "./data.ts";
@@ -473,7 +473,18 @@ function dropInsOf(mock: MockMachine, { file, kind }: MockUnit): string[] {
   };
   const name = (path: string) => path.split("/").at(-1)!;
   const all = Object.keys(mock.files ?? {}).filter((path) => path.endsWith(".conf") && applies(path));
-  return all.sort((a, b) => (name(a) < name(b) ? -1 : 1));
+  // Of several with one name, only the one that is most about this quadlet.
+  const folder = (path: string) => path.split("/").at(-2)!;
+  const best = new Map(all.sort((a, b) => folder(a).length - folder(b).length).map((path) => [name(path), path]));
+  return [...best.values()].sort((a, b) => (name(a) < name(b) ? -1 : 1));
+}
+
+/** As in `crates/quadlet/src/dropins.rs`. */
+function defaultsOf({ files = {} }: MockMachine): MachineDefault[] {
+  return Object.entries(files).flatMap(([path, text]) => {
+    const [, beginning = "", kind] = /(?:^|\/)(?:([^/]*-)\.)?([a-z]+)\.d\/[^/]+\.conf$/.exec(path) ?? [];
+    return kind ? { path, ...textOf(path, text), kind: kind as Unit["kind"], beginning } : [];
+  });
 }
 
 const besides = (folder: string, name: string) => (folder ? `${folder}/${name}` : name);
@@ -713,6 +724,12 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
       else supplies.variables = [...others(variables), ...(gone ? [] : [{ name, value, file: "50-sooth.conf", ours: true }])];
     });
     return response.writeHead(204).end();
+  }
+
+  const defaults = /^GET \/api\/machines\/([^/]+)\/defaults$/.exec(route);
+  if (defaults) {
+    const machine = mock.machine(decodeURIComponent(defaults[1]!));
+    return machine ? json(response, 200, defaultsOf(machine)) : refuse(response, 404, "notFound", "there is no such machine");
   }
 
   const beside = /^(GET|POST|PUT|DELETE) \/api\/machines\/([^/]+)\/(?:units\/([^/]+)\/env|(files|folders)(\/check|\/move)?)$/.exec(route);

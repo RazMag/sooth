@@ -15,7 +15,8 @@
   const editing = $derived.by(() => {
     if (edit.at?.machine !== machine.id) return false;
     const unit = machine.units.find(({ file }) => file === edit.at?.file);
-    return `${unit?.folder}/`.startsWith(`${folder}/`);
+    // Defaults belong to no quadlet, but can be in a folder too.
+    return `${unit?.folder ?? edit.at.file}/`.startsWith(`${folder}/`);
   });
   const why = $derived(
     old ? `${machine.id} can't be asked now` : editing ? "Finish or cancel your edit first" : undefined,
