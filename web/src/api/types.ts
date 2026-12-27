@@ -271,6 +271,11 @@ pod: string | null,
  */
 ports: Array<Port>, 
 /**
+ * Whether it shares the machine's network. Then only `ExposeHostPort=` says
+ * which ports it has.
+ */
+onHostNetwork: boolean, 
+/**
  * The drop-ins that apply to it, in the order podman adds them.
  */
 dropIns: Array<string>, 
@@ -297,9 +302,46 @@ export type Port = {
  */
 host: string | null, 
 /**
+ * The only address of the machine it's open on. Null for all.
+ */
+address: string | null, 
+/**
  * Inside the container.
  */
-container: string, protocol: string, };
+container: string, protocol: string, 
+/**
+ * The quadlet that opens it: the unit itself or its pod.
+ */
+by: string, 
+/**
+ * Whether that is because it shares the machine's network.
+ */
+hostNetwork: boolean, 
+/**
+ * The containers in the pod that answer. Empty if nobody knows, and
+ * without a pod.
+ */
+answering: Array<Answering>, 
+/**
+ * Other quadlets that want the same port.
+ */
+clashes: Array<string>, };
+
+export type Answering = { file: string, 
+/**
+ * Whether its quadlet says so. Otherwise it's its image.
+ */
+declared: boolean, };
+
+/**
+ * `80`, `53/udp` or `5000-5010/tcp`, and whether this container answers on it.
+ */
+export type Answers = { port: string, answers: boolean, };
+
+/**
+ * A quadlet and what it could be. Nothing is written.
+ */
+export type Suggestion = { text: string, hash: string, suggested: string, };
 
 export type Kind = "container" | "volume" | "network" | "pod" | "kube" | "build" | "image";
 

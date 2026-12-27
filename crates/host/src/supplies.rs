@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use quadlet::ports::Port;
 use quadlet::{Unit, refs};
 use serde::Deserialize;
 
@@ -74,6 +75,10 @@ pub(crate) struct Reading {
     secrets: Vec<Secret>,
     pub(crate) problem: Option<String>,
     logins: Vec<Login>,
+    /// The images that were asked for their ports.
+    images: BTreeSet<String>,
+    /// What those of them that are there said.
+    pub(crate) exposed: BTreeMap<String, Vec<Port>>,
 }
 
 impl Reading {
@@ -105,7 +110,7 @@ impl Reading {
 const PRELUDE: &str = r#"
 c=${XDG_CONFIG_HOME:-$HOME/.config}
 saved=$c/containers/auth.json session=$XDG_RUNTIME_DIR/containers/auth.json e=$c/environment.d
-stamp() { stat -L -c '%n %i %s %y' -- "$store" "$saved" "$session" "$e" "$e"/*.conf 2>/dev/null; }
+stamp() { stat -L -c '%n %i %s %y' -- "$store" "${store%/secrets/*}"/*-images/images.json "$saved" "$session" "$e" "$e"/*.conf 2>/dev/null; }
 "#;
 
 /// A registry's answer can take a while. Less than the browser waits for ours.
@@ -120,10 +125,11 @@ impl Transport {
     pub(crate) async fn supplies(
         &self,
         environment: BTreeMap<String, String>,
+        images: BTreeSet<String>,
         last: Option<&Reading>,
     ) -> Result<Option<Reading>> {
         let store = last.map_or("", |last| last.store.as_str());
-        if let Some(last) = last.filter(|last| last.problem.is_none()) {
+        if let Some(last) = last.filter(|last| last.problem.is_none() && last.images == images) {
             let look = script("looking for changes", "store=$1\nstamp\nexit 0").arg(store);
             if self.run(look).await?.stdout == last.stamp {
                 let new = environment != last.environment;
@@ -176,6 +182,11 @@ exit 0
             let names = environment::names(&content).map(str::to_string);
             files.push((text(name), names.collect()));
         }
+        let ask: Vec<&str> = images.iter().map(String::as_str).collect();
+        let exposed = match ask.is_empty() || problem.is_some() {
+            true => BTreeMap::new(),
+            false => self.exposed_ports(&ask).await?,
+        };
         Ok(Some(Reading {
             store,
             stamp,
@@ -184,6 +195,8 @@ exit 0
             secrets,
             problem,
             logins: self.logins(saved, session).await?,
+            images,
+            exposed,
         }))
     }
 

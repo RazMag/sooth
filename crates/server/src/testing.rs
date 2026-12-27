@@ -36,6 +36,7 @@ pub(crate) fn snapshot(files: &[(&str, &str, &str)]) -> Snapshot {
             drop_ins: applying,
             state: None,
             ports: Vec::new(),
+            on_host_network: false,
         };
         (live.unit.name.clone(), Arc::new(live))
     });

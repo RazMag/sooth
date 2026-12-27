@@ -42,6 +42,9 @@
     const { secrets, variables } = missing(machine, unit);
     return [...secrets.map((name) => `secret ${name}`), ...variables.map((name) => `variable ${name}`)];
   });
+  const twice = $derived(
+    unit.ports.flatMap((port) => (port.clashes.length > 0 ? `${shortPorts([port])}: also ${port.clashes.map(nameOf).join(", ")}` : [])),
+  );
   const NUMBER = "pr-4 text-right whitespace-nowrap tabular-nums";
 </script>
 
@@ -86,6 +89,9 @@
         <div class="truncate text-label text-muted mid:text-body">
           {#if lacks.length > 0}
             <span class="mr-1 font-medium text-warn" title="Missing: {lacks.join(", ")}">{lacks.length} missing</span>
+          {/if}
+          {#if !old && twice.length > 0}
+            <span class="mr-1 font-medium text-warn" title={twice.join("\n")}>port used twice</span>
           {/if}
           {unit.image ?? (filters.show === "containers" ? "" : unit.kind)}
         </div>

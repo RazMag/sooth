@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use quadlet::ports::{self, Mapping};
+use quadlet::ports::{self, Known, UnitPort};
 use quadlet::{FileName, FolderPath, QuadletFile, ServiceName, Unit, dropins};
 
 use crate::Error;
@@ -59,9 +59,11 @@ pub struct LiveUnit {
     pub service: ServiceName,
     /// `None` if systemd can't say: a template, or a name it doesn't allow.
     pub state: Option<UnitState>,
-    /// Where it can be reached. This can change with another quadlet: a pod
-    /// has the ports of its members.
-    pub ports: Vec<Mapping>,
+    /// Where it can be reached. This can change with another quadlet, and with
+    /// the images and variables of the machine.
+    pub ports: Vec<UnitPort>,
+    /// Whether it shares the machine's network, by itself or through its pod.
+    pub on_host_network: bool,
 }
 
 /// What is in the quadlet folder besides the quadlets.
@@ -206,14 +208,9 @@ impl Snapshot {
             .zip(&applying)
             .map(|(unit, drop_ins)| with_drop_ins(unit, drop_ins, &tree.drop_ins))
             .collect();
-        let ports: Vec<_> = {
-            let mut found = ports::by_unit(&whole);
-            let ports = whole.iter().map(|u| found.remove(&u.name));
-            ports.map(Option::unwrap_or_default).collect()
-        };
         self.units.clear();
-        let all = units.into_iter().zip(whole).zip(applying).zip(ports);
-        for (((unit, whole), drop_ins), ports) in all {
+        let all = units.into_iter().zip(whole).zip(applying);
+        for ((unit, whole), drop_ins) in all {
             let service = whole.service();
             let live = LiveUnit {
                 state: states.get(&service).cloned(),
@@ -221,10 +218,12 @@ impl Snapshot {
                 unit: Arc::new(unit),
                 whole: Arc::new(whole),
                 drop_ins,
-                ports,
+                ports: Vec::new(),
+                on_host_network: false,
             };
             self.units.insert(live.unit.name.clone(), Arc::new(live));
         }
+        self.set_ports();
         self.folder = Arc::new(Folder {
             folders: tree.folders,
             empty: tree.empty,
@@ -248,6 +247,42 @@ impl Snapshot {
         let supplies = reading.as_ref().map(|reading| reading.supplies(units));
         self.supplies = supplies.map(Arc::new);
         self.reading = reading;
+        self.set_ports();
+    }
+
+    /// Works out who can be reached where. Without a reading that is only what
+    /// the files say.
+    fn set_ports(&mut self) {
+        let nothing = Reading::default();
+        let reading = self.reading.as_deref().unwrap_or(&nothing);
+        let known = Known {
+            variables: &reading.environment,
+            exposed: &reading.exposed,
+        };
+        let all = self.whole();
+        let mut found = ports::by_unit(&all, known);
+        for (live, unit) in self.units.values_mut().zip(&all) {
+            let ports = found.remove(&unit.name).unwrap_or_default();
+            let on_host_network = ports::on_host_network(unit, &all);
+            if live.ports != ports || live.on_host_network != on_host_network {
+                let live = Arc::make_mut(live);
+                live.ports = ports;
+                live.on_host_network = on_host_network;
+            }
+        }
+    }
+
+    /// The images to ask for their ports.
+    pub(crate) fn images_to_ask(&self) -> BTreeSet<String> {
+        let nothing = BTreeMap::new();
+        let reading = self.reading.as_ref();
+        ports::images_to_ask(&self.whole(), reading.map_or(&nothing, |r| &r.environment))
+    }
+
+    /// All quadlets with their drop-ins, in the order of `units`.
+    fn whole(&self) -> Vec<Unit> {
+        let all = self.units.values();
+        all.map(|live| Unit::clone(&live.whole)).collect()
     }
 
     /// Takes over the states of all services.

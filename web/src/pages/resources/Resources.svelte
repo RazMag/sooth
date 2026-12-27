@@ -15,6 +15,7 @@
   import Details from "./Details.svelte";
   import Dialogs, { type Asked } from "./Dialogs.svelte";
   import Table from "./Table.svelte";
+  import UnknownPorts from "./UnknownPorts.svelte";
 
   let { address }: { address: ResourceAddress } = $props();
 
@@ -31,14 +32,14 @@
   const words = $derived(q.toLowerCase().split(/\s+/).filter(Boolean));
   const shown = $derived(
     all[kind ?? "secrets"].filter((one) => {
-      const about = [one.name, one.machine.id, one.variable?.value, one.login?.user, ...one.users.map(({ file }) => file)].join(" ").toLowerCase();
+      const about = [one.name, one.label, one.machine.id, one.variable?.value, one.login?.user, ...one.users.map(({ file }) => file), ...(one.opened ?? []).map(({ unit }) => unit.file)].join(" ").toLowerCase();
       return words.every((word) => about.includes(word));
     }),
   );
   const href = (to: ResourceAddress) => resourceHref(to) + (q ? `?${new URLSearchParams({ q })}` : "");
-  const reading = $derived(machines.all.filter((m) => m.link.state !== "offline" && !m.supplies));
-  /** Podman isn't asked for variables. */
-  const unread = $derived(kind === "variables" ? [] : machines.all.filter((m) => live(m) && m.supplies?.problem));
+  const reading = $derived(machines.all.filter((m) => m.link.state !== "offline" && !(kind === "ports" ? m.facts : m.supplies)));
+  /** Podman isn't asked for the others. */
+  const unread = $derived(kind !== "secrets" && kind !== "registries" ? [] : machines.all.filter((m) => live(m) && m.supplies?.problem));
 
   let asked = $state.raw<Asked>();
   /** What has just been changed, for as long as it's open. */
@@ -108,7 +109,7 @@
               <span class="text-muted tabular-nums">{all[one].filter((r) => r.problem !== "Missing").length}</span>
             </span>
             {#if problems > 0}
-              <span class="block text-label"><Status word="{problems} {one === "registries" ? "lost at restart" : "missing"}" tone="warn" /></span>
+              <span class="block text-label"><Status word="{problems} {RESOURCES[one].mark}" tone="warn" /></span>
             {/if}
           </a>
         </li>
@@ -122,13 +123,16 @@
       {@render back({}, "Resources", "mid:hidden")}
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h2 class="text-panel tracking-[-0.015em] outline-none" tabindex="-1" data-title={address.name ? undefined : ""}>{about.label}</h2>
-        <Button
-          look={address.name ? "normal" : "main"}
-          disabled={!machines.all.some((m) => live(m) && m.supplies)}
-          onclick={() => (asked = { what: "add", kind })}
-        >
-          {about.add}
-        </Button>
+        {#if kind !== "ports"}
+          {const one = $derived(kind)}
+          <Button
+            look={address.name ? "normal" : "main"}
+            disabled={!machines.all.some((m) => live(m) && m.supplies)}
+            onclick={() => (asked = { what: "add", kind: one })}
+          >
+            {about.add}
+          </Button>
+        {/if}
       </div>
       <div class="mt-4 flex flex-col gap-4">
         {#each unread as machine (machine.id)}
@@ -157,6 +161,7 @@
         {:else}
           <p>There are no {about.one}s{machines.all.length > 1 ? " on any machine" : ""} yet.</p>
         {/if}
+        {#if kind === "ports" && !q}<UnknownPorts {live} />{/if}
         <!-- Where the first one is made, or once one knows them. -->
         <p class="max-w-150 text-label text-muted">{about.what}</p>
         {#if all[kind].length > 0 && reading.length > 0}
@@ -165,7 +170,7 @@
       </div>
     </section>
     {#if address.name && address.machine}
-      <section class="min-w-0" aria-label="About {address.name}">
+      <section class="min-w-0" aria-label="About {open?.label ?? address.name}">
         {@render back({ kind }, about.label, "wide:hidden")}
         <!-- Another one has other dialogs, and what was shown is forgotten. -->
         {#key resourceHref(address)}

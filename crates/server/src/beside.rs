@@ -145,7 +145,7 @@ fn new_env(live: &LiveUnit) -> Result<FilePath, ApiError> {
     FilePath::parse(&path).ok_or_else(|| bad(format!("{path} isn't inside the quadlet folder")))
 }
 
-fn bad(message: String) -> ApiError {
+pub(crate) fn bad(message: String) -> ApiError {
     ApiError::new(ErrorCode::BadRequest, message)
 }
 
@@ -161,7 +161,7 @@ fn edited(live: &LiveUnit, based_on: &Revision) -> Result<QuadletFile, ApiError>
     .into())
 }
 
-fn not_edited(why: EditError) -> ApiError {
+pub(crate) fn not_edited(why: EditError) -> ApiError {
     ApiError::new(ErrorCode::Unreadable, why.to_string())
 }
 

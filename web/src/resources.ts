@@ -1,14 +1,20 @@
 // What a machine has for its quadlets, and who uses it. No Svelte here.
 
-import type { Machine, SavedLogin, Secret, Unit, Variable } from "./api/types.ts";
+import type { Machine, Port, SavedLogin, Secret, Unit, Variable } from "./api/types.ts";
 import { ago, nameOf } from "./status.ts";
 
-export type ResourceKind = "secrets" | "variables" | "registries";
+export type ResourceKind = "ports" | "secrets" | "variables" | "registries";
+
+/** Those that can be added here, without a quadlet. */
+export type SupplyKind = Exclude<ResourceKind, "ports">;
 
 export interface Resource {
   kind: ResourceKind;
   machine: Machine;
+  /** Unlike all others of its kind on its machine. */
   name: string;
+  /** What to call it instead, if that isn't good to read. */
+  label?: string;
   /** The quadlets that use it. */
   users: Unit[];
   /** In a word, why someone should look at it. */
@@ -17,6 +23,13 @@ export interface Resource {
   secret?: Secret;
   variable?: Variable;
   login?: SavedLogin;
+  /** For a port: who opens it, and how. */
+  opened?: Opened[];
+}
+
+export interface Opened {
+  unit: Unit;
+  port: Port;
 }
 
 interface Column {
@@ -29,19 +42,32 @@ interface Column {
 interface About {
   label: string;
   one: string;
-  /** The button for another one. */
-  add: string;
+  /** The button for another one. None if that takes a quadlet. */
+  add?: string;
+  /** What it means that some have a problem. */
+  mark: string;
   /** If there are none. */
   what: string;
   columns: Column[];
 }
 
 /** In the order of the page. */
-export const RESOURCES: Record<ResourceKind, About> = {
+export const RESOURCES: Record<SupplyKind, About & { add: string }> & { ports: About } = {
+  ports: {
+    label: "Ports",
+    one: "port",
+    mark: "used twice",
+    what: "Quadlets open ports of their machine with PublishPort=. Two can't have the same one.",
+    columns: [
+      { label: "In the container", problem: true, cell: ({ opened = [] }) => [...new Set(opened.map(({ port }) => port.container))].join(", ") },
+      { label: "Open on", cell: ({ opened = [] }) => [...new Set(opened.map(({ port }) => openOn(port)))].join(", ") },
+    ],
+  },
   secrets: {
     label: "Secrets",
     one: "secret",
     add: "Add secret",
+    mark: "missing",
     what: "Podman keeps passwords and keys as secrets, so that they aren't in your quadlets. A container gets one with Secret=.",
     columns: [{ label: "Changed", problem: true, cell: ({ secret }, now) => (secret ? ago(Date.parse(secret.changed), now) : "") }],
   },
@@ -49,6 +75,7 @@ export const RESOURCES: Record<ResourceKind, About> = {
     label: "Variables",
     one: "variable",
     add: "Add variable",
+    mark: "missing",
     what: "Systemd gives variables to all services of a machine. Quadlets use them as ${NAME}, for example for a version or a path.",
     columns: [
       { label: "Value", problem: true, cell: ({ variable }) => variable?.value ?? "" },
@@ -59,6 +86,7 @@ export const RESOURCES: Record<ResourceKind, About> = {
     label: "Registries",
     one: "login",
     add: "Sign in",
+    mark: "lost at restart",
     what: "For private images, podman has to be signed in to their registry.",
     columns: [
       { label: "User", cell: ({ login }) => login?.user ?? "Not known" },
@@ -69,6 +97,11 @@ export const RESOURCES: Record<ResourceKind, About> = {
 export const KINDS = Object.keys(RESOURCES) as ResourceKind[];
 
 export const setBy = ({ file, ours }: Variable): string => (ours ? "Sooth" : (file ?? "The system"));
+
+export const openOn = ({ address }: Port): string => (address ? `Only ${address}` : "All addresses");
+
+/** Two quadlets that want the same port have it in common. One that podman picks has no number yet. */
+export const portName = ({ host, protocol, by, container }: Port): string => `${host ?? `${by}:${container}`}/${protocol}`;
 
 const text = new Intl.Collator("en", { numeric: true });
 
@@ -87,6 +120,7 @@ export function resources(kind: ResourceKind, machines: Machine[]): Resource[] {
 
 function ofMachine(kind: ResourceKind, machine: Machine): Resource[] {
   const { supplies, units } = machine;
+  if (kind === "ports") return ports(machine);
   // Then nobody knows what is missing either.
   if (!supplies) return [];
   if (kind === "registries") {
@@ -113,6 +147,28 @@ function ofMachine(kind: ResourceKind, machine: Machine): Resource[] {
   return [...there, ...[...gone].map((name) => ({ kind, machine, name, users: usersOf(name), problem: "Missing" }))];
 }
 
+function ports(machine: Machine): Resource[] {
+  const units = new Map(machine.units.map((unit) => [unit.file, unit]));
+  const known = (files: string[]) => files.flatMap((file) => units.get(file) ?? []);
+  // A pod's ports are also listed for its members.
+  const all = machine.units.flatMap((unit) => unit.ports.filter(({ by }) => by === unit.file).map((port) => ({ unit, port })));
+  return [...Map.groupBy(all, ({ port }) => portName(port))].map(([name, opened]) => {
+    const users = opened.flatMap(({ unit, port }) => {
+      const answering = known(port.answering.map(({ file }) => file));
+      return [...(answering.length > 0 ? answering : [unit]), ...known(port.clashes).filter((other) => !opened.some((o) => o.unit === other))];
+    });
+    return {
+      kind: "ports",
+      machine,
+      name,
+      label: opened[0]!.port.host === null ? "Random" : undefined,
+      opened,
+      users: [...new Set(users)],
+      problem: opened.some(({ port }) => port.clashes.length > 0) ? "Used twice" : undefined,
+    };
+  });
+}
+
 /** What a quadlet needs and its machine doesn't have, as far as anyone knows. */
 export function missing({ supplies }: Machine, unit: Unit): { secrets: string[]; variables: string[] } {
   if (!supplies || supplies.problem) return { secrets: [], variables: [] };
@@ -135,6 +191,8 @@ export function names(units: Unit[], most = 3): string {
 export function sentence({ kind, name, machine, users }: Resource): string {
   const [who, needs, uses] = [names(users), ...(users.length === 1 ? ["needs", "uses"] : ["need", "use"])];
   switch (kind) {
+    case "ports":
+      return `${who} want the same port on ${machine.id}: ${name}.`;
     case "secrets":
       return `${who} ${needs} the secret ${name}, which isn't on ${machine.id}.`;
     case "variables":

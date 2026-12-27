@@ -6,7 +6,7 @@
 //! and then reads everything again, because what happened meanwhile was never
 //! reported.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -550,9 +550,11 @@ trait Session: Send + Sync {
 }
 
 trait Source: Send + Sync {
-    /// `None` if nothing has changed since the `last` time.
+    /// `None` if nothing has changed since the `last` time. `images` are those
+    /// whose ports someone wants to know.
     fn supplies(
         &self,
+        images: BTreeSet<String>,
         last: Option<&Reading>,
     ) -> impl Future<Output = Result<Option<Reading>>> + Send;
 }
@@ -640,7 +642,8 @@ impl Retry {
 async fn keep_supplied<S: Source>(shared: &Shared, source: S) -> Infallible {
     let mut last: Option<Arc<Reading>> = None;
     loop {
-        match source.supplies(last.as_deref()).await {
+        let images = shared.snapshot.borrow().images_to_ask();
+        match source.supplies(images, last.as_deref()).await {
             Ok(None) => {}
             Ok(Some(new)) => last = Some(Arc::new(new)),
             Err(why) => {
@@ -673,6 +676,7 @@ async fn keep_up<S: Session>(
     next.facts = Some(Arc::new(facts));
     next.link = LinkState::Online;
     shared.edit(|s| s.take_over(next));
+    shared.look.notify_one();
     shared.attempted();
 
     loop {
@@ -739,6 +743,8 @@ async fn keep_up<S: Session>(
         }
         next.set_states(&session.states(&next.services()).await?);
         shared.edit(|s| s.take_over(next));
+        // Other quadlets can have other images.
+        shared.look.notify_one();
     }
 }
 
@@ -784,9 +790,13 @@ struct RealSource {
 }
 
 impl Source for RealSource {
-    async fn supplies(&self, last: Option<&Reading>) -> Result<Option<Reading>> {
+    async fn supplies(
+        &self,
+        images: BTreeSet<String>,
+        last: Option<&Reading>,
+    ) -> Result<Option<Reading>> {
         let environment = self.systemd.environment().await?;
-        self.transport.supplies(environment, last).await
+        self.transport.supplies(environment, images, last).await
     }
 }
 

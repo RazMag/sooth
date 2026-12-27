@@ -1,5 +1,5 @@
 import { addEnv, checkFile, checkUnit, createUnit, Problem, saveFile, saveUnit } from "../api/client.ts";
-import type { Check, Conflict, FileText } from "../api/types.ts";
+import type { Check, Conflict, FileText, Suggestion } from "../api/types.ts";
 import { NEW, router, unitHref, unitOf, type UnitAddress } from "../router.svelte.ts";
 
 /** How long nothing has to be typed before the text is checked. */
@@ -31,6 +31,7 @@ class Edit {
   #folder = $state.raw<string>();
   #beside = $state.raw<Beside>();
   #new = $state(false);
+  #harmless = $state.raw<string>();
   #checked = $state.raw<Checked>();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #checking = false;
@@ -57,6 +58,8 @@ class Edit {
   readonly isNew = $derived(this.#new);
   /** What the review compares with. */
   readonly before = $derived(this.isNew ? "" : this.base.text);
+  /** Whether what runs is the same without a restart. */
+  readonly harmless = $derived(this.text === this.#harmless);
   /** A new file is worth creating as it was suggested. */
   readonly reviewable = $derived(this.changed || this.isNew);
   /** Only what is about the text as it is now. */
@@ -81,6 +84,14 @@ class Edit {
 
   begin(unit: UnitAddress, file: Pick<FileText, "text" | "hash">, beside?: Beside) {
     this.#open(unit, file, beside);
+  }
+
+  /** Begins with a change that sooth suggests, and its review. It's one that what
+   *  runs doesn't notice. */
+  suggest(unit: UnitAddress, { text, hash, suggested }: Suggestion) {
+    this.begin(unit, { text, hash });
+    this.text = this.#harmless = suggested;
+    this.review();
   }
 
   /** Begins a quadlet that doesn't exist yet. `text` is a suggestion. */
@@ -113,7 +124,7 @@ class Edit {
   close() {
     clearTimeout(this.#timer);
     this.#past.clear();
-    this.#at = this.#beside = this.#folder = this.#checked = this.failure = this.newer = undefined;
+    this.#at = this.#beside = this.#folder = this.#checked = this.#harmless = this.failure = this.newer = undefined;
     this.#new = false;
     this.base = { text: "", hash: "" };
     this.text = "";
@@ -163,7 +174,7 @@ class Edit {
     this.#past.add(this.base.hash);
     this.#past.delete(this.newer.hash);
     this.base = { text: this.newer.text, hash: this.newer.hash };
-    this.newer = undefined;
+    this.newer = this.#harmless = undefined;
     this.failure = undefined;
     // What podman already complains about may be something else now.
     this.#checked = undefined;

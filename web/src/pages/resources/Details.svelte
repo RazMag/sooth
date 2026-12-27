@@ -15,6 +15,7 @@
   import ConfirmDialog from "../apps/ConfirmDialog.svelte";
   import MachineNotice from "../MachineNotice.svelte";
   import type { Asked } from "./Dialogs.svelte";
+  import PortDetails from "./PortDetails.svelte";
   import RestartNotice from "./RestartNotice.svelte";
   import SecretValue from "./SecretValue.svelte";
 
@@ -33,7 +34,7 @@
 
   const machine = $derived(machines.all.find(({ id }) => id === address.machine));
   const old = $derived(machines.link === "lost" || machine?.link.state !== "online");
-  const waiting = $derived(machines.link === "connecting" || (!!machine && !machine.supplies && !old));
+  const waiting = $derived(machines.link === "connecting" || (!!machine && !(kind === "ports" ? machine.facts : machine.supplies) && !old));
   const { secret, variable, login, users = [], problem } = $derived(resource ?? ({} as Partial<Resource>));
   const missing = $derived(!!resource && !secret && !variable && !login);
   /** Sooth leaves alone what others have set. */
@@ -49,15 +50,18 @@
   let removing = $state(false);
   async function remove() {
     if (kind === "registries") await signOut(address.machine, address.name);
-    else await removeValue(address.machine, kind, address.name);
+    else if (kind !== "ports") await removeValue(address.machine, kind, address.name);
     router.go(close);
   }
-  const again = () => ask({ what: "change", kind, ...address, user: login?.user ?? undefined });
+  const add = () => kind !== "ports" && ask({ what: "add", kind, ...address });
+  const again = () => kind !== "ports" && ask({ what: "change", kind, ...address, user: login?.user ?? undefined });
 </script>
 
 <div class="flex items-start gap-2">
   <!-- Gets the focus when the list is hidden. -->
-  <h2 class="min-w-0 flex-1 text-panel tracking-[-0.015em] outline-none wrap-anywhere" tabindex="-1" data-title>{address.name}</h2>
+  <h2 class="min-w-0 flex-1 text-panel tracking-[-0.015em] outline-none wrap-anywhere" tabindex="-1" data-title>
+    {resource?.label ? `${resource.label} port` : kind === "ports" ? `Port ${address.name}` : address.name}
+  </h2>
   <a
     href={close}
     title="Close"
@@ -68,7 +72,12 @@
   </a>
 </div>
 
-{#if resource && machine}
+{#if resource?.opened && machine}
+  <div class="mt-2 flex flex-col gap-4">
+    <div class="empty:hidden"><MachineNotice {machine} /></div>
+    <PortDetails {resource} opened={resource.opened} {old} />
+  </div>
+{:else if resource && machine}
   <div class="mt-2 flex flex-col gap-4">
     <div class="empty:hidden"><MachineNotice {machine} /></div>
     {#if missing}
@@ -83,7 +92,7 @@
             {/if}
           </p>
           <div class="mt-2">
-            <Button look="main" disabled={old} onclick={() => ask({ what: "add", kind, ...address })}>{RESOURCES[kind].add}</Button>
+            <Button look="main" disabled={old} onclick={add}>{RESOURCES[kind].add}</Button>
           </div>
         </Notice>
       </div>
@@ -120,7 +129,7 @@
       {#if ours}
         <div class="flex flex-wrap items-center gap-2">
           <Button look={problem ? "main" : "normal"} disabled={old} onclick={again}>
-            {{ secrets: "Replace", variables: "Change", registries: login?.saved ? "Change login" : "Sign in again" }[kind]}
+            {secret ? "Replace" : variable ? "Change" : login?.saved ? "Change login" : "Sign in again"}
           </Button>
           <Button disabled={old || (kind !== "registries" && users.length > 0)} onclick={() => (removing = true)}>
             {kind === "registries" ? "Sign out" : "Remove"}
@@ -158,7 +167,7 @@
   <p class="mt-2 text-muted">Looking…</p>
 {:else}
   <p class="mt-2">
-    {machine ? `There is no ${RESOURCES[kind].one} of this name on ${machine.id}.` : `There is no machine called ${address.machine}.`}
+    {machine ? `${kind === "ports" ? "No quadlet opens this port" : `There is no ${RESOURCES[kind].one} of this name`} on ${machine.id}.` : `There is no machine called ${address.machine}.`}
   </p>
 {/if}
 

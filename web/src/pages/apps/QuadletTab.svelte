@@ -71,7 +71,7 @@
   {/if}
   <SavedNotice {saved} {unit} />
   {#if edit.is(address)}
-    <FileEditor machine={address.machine} {path} then={restartable ? "restart" : undefined} {save} />
+    <FileEditor machine={address.machine} {path} then={restartable && !edit.harmless ? "restart" : undefined} {save} />
   {:else if details}
     {#if details.problems.length > 0}
       <Notice tone="bad" title="Podman can't read this file">

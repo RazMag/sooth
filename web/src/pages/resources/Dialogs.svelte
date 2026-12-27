@@ -1,10 +1,10 @@
 <script module lang="ts">
-  import type { ResourceKind } from "../../resources.ts";
+  import type { SupplyKind } from "../../resources.ts";
 
   /** Another one, or another value for one there is. */
   export interface Asked {
     what: "add" | "change";
-    kind: ResourceKind;
+    kind: SupplyKind;
     /** What it's about, if that is known. */
     machine?: string;
     name?: string;
@@ -24,7 +24,7 @@
   interface Props {
     asked: Asked;
     close: () => void;
-    done: (now: { kind: ResourceKind; machine: string; name: string }) => void;
+    done: (now: { kind: SupplyKind; machine: string; name: string }) => void;
   }
   let { asked, close, done }: Props = $props();
   const form = $props.id();

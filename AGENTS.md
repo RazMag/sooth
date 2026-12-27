@@ -29,7 +29,7 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, secrets, registry logins, variables, the live model |
 | `crates/sync` | Empty | Git update and applying it |
 | `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines, Resources with secrets, variables and registries, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines, Resources with ports, secrets, variables and registries, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -50,6 +50,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   trusted when offering to delete.
 - `refs::variables` are those podman or systemd fill in from the machine; `needed_variables`
   leaves out what a service may get in another way, and only that may be called missing.
+- `ports::by_unit` says who can be reached where, who answers in a pod and who else wants the
+  port. What the files don't say comes in as `Known`. A value it can't read or fill in is left out.
 - `dropins` says which drop-ins apply and in which order, `env` what podman makes of an env
   file. Both follow podman, not systemd: an env file's values are literal, quotes included.
 - `tests/properties.rs` checks any file round-trips and an edit changes only its
@@ -74,7 +76,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `move_to` and `remove` take a list of files to go `along`. Nothing is moved if something is
   in the way of any of them.
 - `LiveUnit.ports` is worked out from all files of a machine, because a pod's ports are
-  also those of its members.
+  also those of its members, and from `Reading`: the variables, and the `EXPOSE` of the images
+  in `images_to_ask`. So `set_tree` and `supply` both do it.
 - `Systemd::usage` asks for three properties of each unit, so ask only for units someone
   sees. It isn't in the snapshot: it changes all the time. Without cgroup v2 systemd
   doesn't count CPU time, unless told to, and `cpu` is `None`.
@@ -157,6 +160,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   in the folder down. It never restarts anything.
 - `supplies.rs` answers from the snapshot what is used and what is there already, and refuses to
   remove what is used. Values and names come in the body, never in an address.
+- `units::answers` only suggests a text. Whoever changes a quadlet for the user, without them
+  typing it, does it this way: `edit.suggest` in `web/` opens it as a review.
 - `beside::own` decides which files are only about one quadlet, and so move and go with it.
   In doubt a file isn't its own. `beside` writes only drop-ins and env files that a container
   names: anything else in the folder may be config or data.

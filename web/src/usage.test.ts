@@ -29,7 +29,9 @@ test("numbers stay short", () => {
 });
 
 test("ports", () => {
-  const port = (host: string | null, container: string, protocol = "tcp") => ({ host, container, protocol });
+  const port = (host: string | null, container: string, protocol = "tcp") => ({
+    host, container, protocol, address: null, by: "a.container", hostNetwork: false, answering: [], clashes: [],
+  });
   const dns = [port("53", "53"), port("53", "53", "udp"), port("8080", "80"), port("8080", "80"), port(null, "90")];
   expect(shortPorts(dns)).toBe("53, 53/udp, 8080, random");
   expect(longPorts(dns.slice(1, 3))).toBe("53 → 53/udp\n8080 → 80/tcp");

@@ -12,6 +12,7 @@ const unit = (file: string, sub: string): Unit => ({
   secrets: [],
   variables: [],
   neededVariables: [],
+  onHostNetwork: false,
   state: { loaded: true, active: "active", sub },
 });
 

@@ -319,7 +319,7 @@ A menu item that changes the file, such as start at boot, goes straight to step 
 Kinds on the left, with counts and an amber mark where something needs attention;
 the table in the middle; details on the right. All have machine, name and used by.
 
-Built so far: Secrets, Variables and Registries, at `/resources/secrets/nas/name`. With
+Built so far: Ports, Secrets, Variables and Registries, at `/resources/secrets/nas/name`. With
 room for more than the kinds, `/resources` shows the first one. Without much room, the
 details take the place of the table. The filter goes by name, machine and what uses it.
 A name that is needed but doesn't exist has a row too, and **Add** there asks only for the
@@ -340,7 +340,14 @@ an `EnvironmentFile=`, isn't said to be missing.
 - A secret's value is fetched only when **Show** or **Copy** is pressed, is never in
   the event stream or an address, and is forgotten when the panel closes.
 - Choosing the container for a pod port writes `ExposeHostPort=` to its quadlet, so
-  it goes through review like any other edit.
+  it goes through review like any other edit. It opens there with the line added, and
+  doesn't offer a restart: what runs stays the same. Without a choice, the ports that an
+  image names decide, if the image is on the machine.
+- A port that two quadlets want has one row, "Used twice". Two different addresses don't
+  clash. A port that podman picks is called "Random".
+- Below the table are the containers on their machine's network whose quadlet doesn't
+  say which ports they use. **Say which** asks for one, and also ends in a review.
+- Ports have no **Add**: they are opened in a quadlet.
 - **Back up** and **Restore** first say which containers they stop. "Last backup" is
   the date of the newest file in the machine's backup folder; if that folder can't be
   read it says so, rather than "Never".

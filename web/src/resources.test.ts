@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { Machine, Supplies, Unit } from "./api/types.ts";
+import type { Machine, Port, Supplies, Unit } from "./api/types.ts";
 import { missing, names, resources, sentence } from "./resources.ts";
 
 const unit = (name: string, more: Partial<Unit> = {}): Unit => ({
@@ -14,6 +14,7 @@ const unit = (name: string, more: Partial<Unit> = {}): Unit => ({
   secrets: [],
   variables: [],
   neededVariables: [],
+  onHostNetwork: false,
   state: null,
   ...more,
 });
@@ -64,6 +65,25 @@ test("a login is for the images of its registry", () => {
     "nas docker.io: c2, c3 and c4 (Lost)",
     "nas ghcr.io/team: c0",
   ]);
+});
+
+const port = (by: string, host: string | null, container: string, more: Partial<Port> = {}): Port => ({
+  host, container, protocol: "tcp", address: null, by: `${by}.container`, hostNetwork: false, answering: [], clashes: [], ...more,
+});
+
+test("each port once, with who answers and who else wants it", () => {
+  const shared = port("app", "80", "80", { by: "app.pod", answering: [{ file: "web.container", declared: true }] });
+  const units = [
+    unit("app", { file: "app.pod", kind: "pod", ports: [shared] }),
+    unit("web", { pod: "app.pod", ports: [shared] }),
+    unit("a", { ports: [port("a", "8080", "80", { clashes: ["b.container"] })] }),
+    unit("b", { ports: [port("b", "8080", "90", { clashes: ["a.container"] }), port("b", null, "70")] }),
+  ];
+  // Podman isn't needed to know them.
+  const all = resources("ports", [machine("nas", units, null)]);
+  expect(shown(all)).toEqual(["nas 80/tcp: web", "nas 8080/tcp: a and b (Used twice)", "nas b.container:70/tcp: b"]);
+  expect(all.map(({ label }) => label)).toEqual([undefined, undefined, "Random"]);
+  expect(sentence(all[1]!)).toBe("a and b want the same port on nas: 8080/tcp.");
 });
 
 test("not too many names", () => {
