@@ -28,8 +28,9 @@ test-podman:
     cargo test -p quadlet --test podman -- --ignored
 
 # Test crates/host on this machine, or on another one: `just test-machine me@nas`.
+# With more tests at once an SSH server turns some of their connections away.
 test-machine HOST="":
-    SOOTH_TEST_HOST={{quote(HOST)}} cargo test -p host --test machine --test connection -- --ignored
+    SOOTH_TEST_HOST={{quote(HOST)}} cargo test -p host --test machine --test connection -- --ignored --test-threads=4
 
 # Regenerate web/src/api/types.ts after a change to crates/server/src/types.rs.
 types:

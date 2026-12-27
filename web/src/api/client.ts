@@ -1,9 +1,9 @@
 // Requests to the server. No Svelte here.
 
 import type {
-  Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, AddMachine, ApiError, Check, CheckFile, CheckRequest, Create, EnvFiles,
+  Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, AddMachine, Answers, ApiError, Check, CheckFile, CheckRequest, Create, EnvFiles,
   ErrorCode, HostKey, LogOut, Move, Named, Place, RegistryLogin, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Save,
-  SaveFile, SecretValue, SetValue, SshAddress, Tested, TrustKey, UnitDetails, UnitName, Usage,
+  SaveFile, SecretValue, SetValue, SshAddress, Suggestion, Tested, TrustKey, UnitDetails, UnitName, Usage,
 } from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
@@ -66,6 +66,12 @@ export async function checkUnit(machine: string, file: string, text: string, pla
  *  has another one by now. */
 export const saveUnit = (machine: string, file: string, text: string, hash: string) =>
   call("PUT", unitPath(machine, file), { text, hash } satisfies Save);
+
+/** A container's quadlet, and what it would be if it said that it answers on this port, or
+ *  didn't. Writes nothing. */
+export async function suggestAnswer(machine: string, file: string, port: string, answers: boolean): Promise<Suggestion> {
+  return (await call("POST", `${unitPath(machine, file)}/answers`, { port, answers } satisfies Answers)).json();
+}
 
 /** Fails with `exists` if the name is taken. */
 export const createUnit = (machine: string, unit: Create) =>

@@ -2,12 +2,12 @@
 // the interface. All names and addresses are invented; keep it that way.
 
 import type {
-  ActiveState, Facts, Kind, Link, LinkProblem, Problem, SavedLogin, Unit, UnitState, Variable,
+  ActiveState, Facts, Kind, Link, LinkProblem, Port, Problem, SavedLogin, Unit, UnitState, Variable,
 } from "../src/api/types.ts";
 import { SECTION } from "../src/templates.ts";
 
-/** Which drop-ins it has is worked out from the files. */
-export interface MockUnit extends Omit<Unit, "dropIns"> {
+/** Which drop-ins it has is worked out from the files, and its ports from all quadlets. */
+export interface MockUnit extends Omit<Unit, "dropIns" | "ports" | "onHostNetwork"> {
   text: string;
   problems: Problem[];
   log: Log;
@@ -77,17 +77,64 @@ interface More {
   log?: Log;
 }
 
-/** What sooth reads from the text. A pod's ports are only its own here. */
-export function about(text: string): Pick<MockUnit, "pod" | "ports" | "secrets" | "variables" | "neededVariables"> {
-  const all = (key: string) => [...text.matchAll(new RegExp(`^${key}=(.*)$`, "gm"))].map((found) => found[1]!);
-  const ports = all("PublishPort").map((value) => {
-    const [rest, protocol = "tcp"] = value.split("/") as [string, string?];
-    const [container, host = null] = rest.split(":").reverse() as [string, string?];
-    return { host, container, protocol };
-  });
+/** What sooth reads from the text. */
+export function about(text: string): Pick<MockUnit, "pod" | "secrets" | "variables" | "neededVariables"> {
+  const all = (key: string) => valuesOf(text, key);
   const secrets = [...new Set(all("Secret").map((value) => value.split(",")[0]!))].sort();
   const variables = [...new Set([...text.matchAll(/\$\{(\w+)\}/g)].map((found) => found[1]!))].sort();
-  return { pod: all("Pod")[0] ?? null, ports, secrets, variables, neededVariables: variables };
+  return { pod: all("Pod")[0] ?? null, secrets, variables, neededVariables: variables };
+}
+
+const valuesOf = (text: string, key: string) =>
+  [...text.matchAll(new RegExp(`^${key}=(.*)$`, "gm"))].map((found) => found[1]!);
+
+/** What the images that are there say. */
+const EXPOSED: Record<string, string[]> = {
+  "docker.io/library/nextcloud:31-apache": ["80/tcp"],
+  "docker.io/library/postgres:16": ["5432/tcp"],
+};
+
+const portOf = (value: string) => (value.includes("/") ? value : `${value}/tcp`);
+
+/** Without ranges and variables. */
+export function portsOf(units: MockUnit[], unit: MockUnit): Pick<Unit, "ports" | "onHostNetwork"> {
+  const onHost = (one: MockUnit): boolean =>
+    valuesOf(one.text, "Network").includes("host") || units.some((pod) => pod.file === one.pod && onHost(pod));
+  const says = (one: MockUnit) => valuesOf(one.text, "ExposeHostPort").map(portOf);
+  const opened = (one: MockUnit): Port[] => {
+    const hostNetwork = onHost(one);
+    const port = { by: one.file, hostNetwork, answering: [], clashes: [] };
+    if (hostNetwork) {
+      return says(one).map((value) => {
+        const [container, protocol] = value.split("/") as [string, string];
+        return { ...port, host: container, address: null, container, protocol };
+      });
+    }
+    return valuesOf(one.text, "PublishPort").map((value) => {
+      const [rest, protocol] = portOf(value).split("/") as [string, string];
+      const [container, host = null, address = null] = rest.split(":").reverse() as [string, string?, string?];
+      const inside = `${container}/${protocol}`;
+      const members = units.filter(({ pod }) => pod === one.file);
+      const declared = members.filter((member) => says(member).includes(inside));
+      const answering = declared.length > 0 ? declared : members.filter(({ image }) => EXPOSED[image ?? ""]?.includes(inside));
+      return { ...port, host, address, container, protocol, answering: answering.map(({ file }) => ({ file, declared: declared.length > 0 })) };
+    });
+  };
+  const all = units.flatMap(opened);
+  const ports = all.filter(({ by, answering }) => by === unit.file || answering.some(({ file }) => file === unit.file));
+  const rivals = (port: Port) =>
+    all.filter(
+      (other) =>
+        port.host !== null &&
+        other.by !== port.by &&
+        other.host === port.host &&
+        other.protocol === port.protocol &&
+        (!other.address || !port.address || other.address === port.address),
+    );
+  return {
+    ports: ports.map((port) => ({ ...port, clashes: [...new Set(rivals(port).map(({ by }) => by))] })),
+    onHostNetwork: onHost(unit),
+  };
 }
 
 /** A container with a line or two of its own. */
@@ -169,6 +216,8 @@ Volume=/srv/home:/config
 Restart=always
 `;
 
+const LONG = "registry.example.org/some-team/with-a-long-name/and-an-image-with-a-long-name-too:2026.12.24-alpine";
+
 /** Every state, and every kind of log. */
 function nas(): MockMachine {
   return {
@@ -205,7 +254,10 @@ function nas(): MockMachine {
     units: [
       unit("media/jellyfin.container", "docker.io/jellyfin/jellyfin:10", { text: JELLYFIN, log: "chatty" }),
       unit("media/sonarr.container", "lscr.io/linuxserver/sonarr:4", { state: state("activating", "start") }),
-      unit("media/transcoder.container", "docker.io/example/transcoder:2.1", { log: "flood" }),
+      unit("media/transcoder.container", "docker.io/example/transcoder:2.1", {
+        log: "flood",
+        text: having("docker.io/example/transcoder:2.1", "PublishPort=9000"),
+      }),
       unit("media/library-scan.container", "docker.io/example/library-scan:1", {
         state: state("active", "exited"),
       }),
@@ -230,7 +282,7 @@ function nas(): MockMachine {
       }),
       unit("home/worker@.container", "docker.io/example/worker:1", { state: null, log: "silent" }),
       unit("cloud/nextcloud.pod", null, {
-        text: "[Pod]\nPublishPort=8443:443\nNetwork=cloud.network\n\n[Install]\nWantedBy=default.target\n",
+        text: "[Pod]\nPublishPort=8443:443\nPublishPort=8081:80\nNetwork=cloud.network\n\n[Install]\nWantedBy=default.target\n",
       }),
       ...[
         ["nextcloud", "docker.io/library/nextcloud:31-apache", "./db.env"],
@@ -242,12 +294,13 @@ function nas(): MockMachine {
       ),
       unit("cloud/cloud.network", null),
       unit("cloud/office.kube", null, {
-        text: "[Kube]\nYaml=office.yaml\nPublishPort=9980:9980\n",
+        text: "[Kube]\nYaml=office.yaml\nPublishPort=127.0.0.1:9980:9980\n",
       }),
       unit(
         "cloud/a-container-with-a-very-long-name-that-has-to-be-cut-somewhere.container",
-        "registry.example.org/some-team/with-a-long-name/and-an-image-with-a-long-name-too:2026.12.24-alpine",
-        { state: STOPPED },
+        LONG,
+        // The dns container has this port already.
+        { state: STOPPED, text: having(LONG, "PublishPort=8053:8080") },
       ),
       unit("caddy.container", "docker.io/library/caddy:2", {
         log: "chatty",
@@ -276,7 +329,9 @@ function vps(): MockMachine {
     },
     units: [
       unit("web/website.container", "ghcr.io/example/website:3", { log: "chatty" }),
-      unit("web/analytics.container", "ghcr.io/plausible/community-edition:v3"),
+      unit("web/analytics.container", "ghcr.io/plausible/community-edition:v3", {
+        text: having("ghcr.io/plausible/community-edition:v3", "Network=host"),
+      }),
       // In a folder of the same name as one on the other machine.
       unit("media/jellyfin.container", "docker.io/jellyfin/jellyfin:10", { state: STOPPED }),
       unit("caddy.container", "docker.io/library/caddy:2", { log: "chatty" }),

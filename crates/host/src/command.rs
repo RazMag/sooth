@@ -92,12 +92,23 @@ impl Cmd {
     fn preamble(&self) -> String {
         let args: String = self.args.iter().map(|a| format!(" {}", quote(a))).collect();
         format!(
-            "export LC_ALL=C.UTF-8 \
+            "printf '\\036' >&2\n\
+             export LC_ALL=C.UTF-8 \
              XDG_RUNTIME_DIR=\"${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}\"\n\
              export DBUS_SESSION_BUS_ADDRESS=\"unix:path=$XDG_RUNTIME_DIR/bus\"\n\
              set --{args}\n"
         )
     }
+}
+
+/// What the script itself said on standard error. Before the mark it begins with
+/// comes what `ssh` or the login shell had to say, as when `ssh` can't share a
+/// connection. Without a mark the script never ran, and all of it matters.
+pub(crate) fn own(stderr: &str) -> &str {
+    stderr
+        .split_once('\u{1e}')
+        .map_or(stderr, |(_, own)| own)
+        .trim()
 }
 
 /// `value` as one word of shell. A NUL can't be passed to a program at all, so
@@ -130,6 +141,18 @@ mod tests {
         assert_eq!(quote("a b"), "'a b'");
         assert_eq!(quote("it's"), r"'it'\''s'");
         assert_eq!(quote("$(rm) `x` \\ \"\n"), "'$(rm) `x` \\ \"\n'");
+    }
+
+    #[test]
+    fn only_the_scripts_own_words() {
+        assert_eq!(own("mux: refused\n\u{1e}no such image\n"), "no such image");
+        assert_eq!(own("Connection refused\n"), "Connection refused");
+        let script = Cmd::script("test", "echo no >&2").text();
+        let sh = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .output();
+        let stderr = String::from_utf8(sh.unwrap().stderr).unwrap();
+        assert_eq!(stderr, "\u{1e}no\n");
     }
 
     #[test]

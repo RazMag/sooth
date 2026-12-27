@@ -201,6 +201,7 @@ fails if the generated file is out of date.
 | `GET /api/machines/{m}/units/{file}` | Text, its hash, the lines podman can't read, what it uses and what uses it, its drop-ins, and the files that are only about it. Later also the generated service |
 | `POST .../units/{file}/check` | What a text would do in place of the file, in another folder or in a new file: unreadable lines, podman's errors and warnings, services that would be gone or different. Writes nothing. The browser works out the diff |
 | `PUT .../units/{file}` | Write, with the base hash, and reload systemd. `conflict` with the current text if the file has another hash, `unreadable` if podman couldn't read it, `notReloaded` if it's written but systemd still has the old one |
+| `POST /api/machines/{m}/units/{file}/answers` | What a container's quadlet would be if it said that it answers on a port, or didn't. For the editor: writes nothing |
 | `POST /api/machines/{m}/units` | Write a new quadlet. `exists` if the name, or the service it would make, is taken |
 | `POST .../units/{file}/move` | Put it into another folder, with the files that are only about it. What runs isn't touched |
 | `DELETE .../units/{file}` | With the hash: stop the service, remove the file, reload. `own` also removes the files that are only about it. `inUse` if another quadlet refers to it. 202 if it takes longer than 45 s |
@@ -599,7 +600,10 @@ or updates.
       in Resources, tried on this machine and over SSH, with a small registry that asks for
       a password. What a quadlet needs and its machine doesn't have is marked in Apps,
       Overview and Resources. A secret or variable that is used can't be removed.
-- [ ] Ports with conflicts; timers; machine defaults; alerts.
+- [x] Ports with conflicts: in Resources, with who answers in a pod, and a mark in Apps
+      and Overview where two quadlets want the same one. Two different addresses don't
+      clash. Tried on this machine and over SSH, with an image that comes and goes.
+- [ ] Timers; machine defaults; alerts.
 
 **Done when** v1's host pages work for every machine.
 

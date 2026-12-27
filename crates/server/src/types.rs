@@ -10,7 +10,7 @@ use host::journal;
 use host::model::{self, LinkState, LiveUnit, Snapshot};
 use host::systemd::{self, Active};
 use host::{Error, SshProblem};
-use quadlet::ports::Mapping;
+use quadlet::ports::{Source, UnitPort, Why};
 use quadlet::{FileName, QuadletFile, UnitKind, env, refs};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
@@ -356,6 +356,10 @@ pub(crate) struct Unit {
     pub pod: Option<String>,
     /// Where it can be reached.
     pub ports: Vec<Port>,
+    /// Whether it shares the machine's network. Then only `ExposeHostPort=` says
+    /// which ports it has.
+    #[serde(rename = "onHostNetwork")]
+    pub on_host_network: bool,
     /// The drop-ins that apply to it, in the order podman adds them.
     #[serde(rename = "dropIns")]
     pub drop_ins: Vec<String>,
@@ -375,9 +379,46 @@ pub(crate) struct Unit {
 pub(crate) struct Port {
     /// On the machine: a number or a range. Null if podman picks one.
     pub host: Option<String>,
+    /// The only address of the machine it's open on. Null for all.
+    pub address: Option<String>,
     /// Inside the container.
     pub container: String,
     pub protocol: String,
+    /// The quadlet that opens it: the unit itself or its pod.
+    pub by: String,
+    /// Whether that is because it shares the machine's network.
+    #[serde(rename = "hostNetwork")]
+    pub host_network: bool,
+    /// The containers in the pod that answer. Empty if nobody knows, and
+    /// without a pod.
+    pub answering: Vec<Answering>,
+    /// Other quadlets that want the same port.
+    pub clashes: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Answering {
+    pub file: String,
+    /// Whether its quadlet says so. Otherwise it's its image.
+    pub declared: bool,
+}
+
+/// `80`, `53/udp` or `5000-5010/tcp`, and whether this container answers on it.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Answers {
+    pub port: String,
+    pub answers: bool,
+}
+
+/// A quadlet and what it could be. Nothing is written.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Suggestion {
+    pub text: String,
+    pub hash: String,
+    pub suggested: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -850,6 +891,7 @@ impl From<&LiveUnit> for Unit {
                 .filter(|pod| unit.kind() == UnitKind::Container && pod.ends_with(".pod"))
                 .map(str::to_string),
             ports: live.ports.iter().map(Port::from).collect(),
+            on_host_network: live.on_host_network,
             drop_ins: strings(&live.drop_ins),
             secrets: strings(&refs::secrets(unit)),
             variables: strings(&refs::variables(unit)),
@@ -863,9 +905,19 @@ impl From<&LiveUnit> for Unit {
     }
 }
 
-impl From<&Mapping> for Port {
-    fn from(mapping: &Mapping) -> Self {
+impl From<&UnitPort> for Port {
+    fn from(port: &UnitPort) -> Self {
+        let mapping = &port.mapping;
+        let answering = port.answering.iter().map(|(file, why)| Answering {
+            file: file.to_string(),
+            declared: *why == Why::Declared,
+        });
         Self {
+            address: mapping.address.clone(),
+            by: mapping.unit.to_string(),
+            host_network: mapping.source == Source::HostNetwork,
+            answering: answering.collect(),
+            clashes: strings(&port.clashes),
             host: mapping.host.map(|range| range.to_string()),
             container: mapping.container.range.to_string(),
             protocol: mapping.container.protocol.as_str().to_string(),
@@ -1065,6 +1117,9 @@ mod tests {
             Variable,
             Unit,
             Port,
+            Answering,
+            Answers,
+            Suggestion,
             Kind,
             UnitState,
             ActiveState,

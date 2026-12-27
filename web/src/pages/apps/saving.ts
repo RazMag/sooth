@@ -5,6 +5,8 @@ import { edit } from "../../state/edit.svelte.ts";
 export interface Saved {
   /** Whether a restart was asked for too. */
   restart: boolean;
+  /** Whether what runs is the same without one. */
+  harmless?: boolean;
   /** Why systemd doesn't know it yet. */
   problem?: Error;
 }
@@ -13,10 +15,10 @@ export interface Saved {
  *  Undefined if it isn't written: the editor says why. */
 export async function finish(unit: UnitAddress, restart: boolean, reread: () => Promise<void>): Promise<Saved | undefined> {
   if (!(await edit.save())) return;
-  const problem = edit.failure;
+  const { failure: problem, harmless } = edit;
   // First, or the old text would be shown for a moment.
   await reread().catch(() => {});
   edit.close();
   if (restart && !problem) void actions.run(unit, "restart");
-  return { restart, problem };
+  return { restart, harmless, problem };
 }

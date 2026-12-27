@@ -1,6 +1,7 @@
 //! What a unit uses, and what uses a unit.
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{FileName, Unit, UnitKind, image};
 
@@ -103,6 +104,27 @@ pub fn variables(unit: &Unit) -> BTreeSet<&str> {
 pub fn needed_variables(unit: &Unit) -> BTreeSet<&str> {
     let more = !unit.file.get_all("Service", "EnvironmentFile").is_empty();
     variables_where(unit, |section| section != "Service" && !more)
+}
+
+/// A value from the unit's own section with the machine's variables filled in.
+/// `None` if one has no value, or nobody can say which: see
+/// [`needed_variables`].
+pub fn filled_in<'a>(
+    unit: &Unit,
+    value: &'a str,
+    machine: &BTreeMap<String, String>,
+) -> Option<Cow<'a, str>> {
+    let names = variables_in(value);
+    if names.is_empty() {
+        return Some(value.into());
+    }
+    let known = needed_variables(unit);
+    let mut out = value.to_string();
+    for name in names {
+        let new = machine.get(name).filter(|_| known.contains(name))?;
+        out = out.replace(&format!("${{{name}}}"), new);
+    }
+    Some(out.into())
 }
 
 fn variables_where(unit: &Unit, wanted: impl Fn(&str) -> bool) -> BTreeSet<&str> {

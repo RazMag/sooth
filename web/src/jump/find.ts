@@ -59,7 +59,9 @@ export function find(query: string, machines: Machine[], live: (machine: Machine
   // Only when asked for: they aren't what most people look for.
   for (const kind of words.length > 0 ? KINDS : []) {
     for (const resource of resources(kind, machines)) {
-      const { name, machine } = resource;
+      const { label, name, machine } = resource;
+      // There is nothing to look for in one that podman picks.
+      if (label) continue;
       const by = rank(words, name, `${RESOURCES[kind].one} ${machine.id}`);
       add({ what: "resource", key: `${kind} ${machine.id}/${name}`, label: name, resource }, 2, by);
     }

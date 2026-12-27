@@ -17,7 +17,7 @@
     </Notice>
   {:else if saved}
     <p class="rounded-box bg-accent-soft px-4 py-2">
-      Saved.{#if running && !saved.restart}{" "}{nameOf(unit.file)} uses the old version until you restart it.{/if}
+      Saved.{#if running && !saved.restart && !saved.harmless}{" "}{nameOf(unit.file)} uses the old version until you restart it.{/if}
     </p>
   {/if}
 </div>

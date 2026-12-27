@@ -7,11 +7,11 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type {
-  Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
+  Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, Answers, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
   Event, FileText, HostKey, Link, LinkProblem, LogEvent, LogLine, LogOut, Machine, Move, Named, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder,
-  RegistryLogin, RenameFolder, Save, SaveFile, SetValue, SshAddress, Supplies, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, Usage,
+  RegistryLogin, RenameFolder, Save, SaveFile, SetValue, SshAddress, Suggestion, Supplies, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, Usage,
 } from "../src/api/types.ts";
-import { about, facts, offline, type MockMachine, type MockSupplies, type MockUnit, type Scenario, SCENARIOS, unit as newUnit } from "./data.ts";
+import { about, facts, offline, type MockMachine, type MockSupplies, type MockUnit, portsOf, type Scenario, SCENARIOS, unit as newUnit } from "./data.ts";
 
 const HOUR = 3_600_000;
 const BEGAN = Date.now();
@@ -333,7 +333,8 @@ class Mock {
     machine.mock.units = machine.mock.units.filter((other) => other !== unit);
     machine.journals.delete(unit.file);
     if (unit.folder) (machine.mock.emptyFolders ??= []).push(unit.folder);
-    this.#update(machine, { removed: [unit.file], folder: folderOf(machine.mock) });
+    const units = machine.mock.units.map((unit) => sent(machine.mock, unit));
+    this.#update(machine, { units, removed: [unit.file], folder: folderOf(machine.mock) });
   }
 
   #meddled = false;
@@ -356,7 +357,8 @@ class Mock {
     unit.image = /^Image=(.*)$/m.exec(text)?.[1] ?? null;
     if (unit.state) unit.state = { ...unit.state, loaded: errors.length + problems.length === 0 };
     const machine = this.#machines.find(({ mock }) => mock.id === machineId)!;
-    this.#update(machine, { units: [sent(machine.mock, unit)] });
+    // Other quadlets can have other ports now.
+    this.#update(machine, { units: machine.mock.units.map((unit) => sent(machine.mock, unit)) });
   }
 
   /** Null if it worked, or else what was wrong. */
@@ -506,7 +508,7 @@ const uses = (one: MockUnit, other: MockUnit) =>
   one !== other && one.text.split(/[\n=,:]/).includes(other.file);
 
 const KEYS =
-  "Image AddDevice LogDriver ContainerName Pod PublishPort Volume Network Environment EnvironmentFile Secret Label AutoUpdate Exec HealthCmd Notify User UserNS Pull Yaml Driver ServiceName ImageTag SetWorkingDirectory".split(" ");
+  "Image AddDevice LogDriver ContainerName Pod PublishPort ExposeHostPort Volume Network Environment EnvironmentFile Secret Label AutoUpdate Exec HealthCmd Notify User UserNS Pull Yaml Driver ServiceName ImageTag SetWorkingDirectory".split(" ");
 
 /** Roughly what podman would say. */
 function check({ file, service }: Pick<MockUnit, "file" | "service">, text: string): Check {
@@ -543,7 +545,7 @@ function check({ file, service }: Pick<MockUnit, "file" | "service">, text: stri
 /** Without what the event stream doesn't have. */
 function sent(mock: MockMachine, unit: MockUnit): Unit {
   const { text: _, problems: __, log: ___, ...rest } = unit;
-  return { ...rest, dropIns: dropInsOf(mock, unit) };
+  return { ...rest, ...portsOf(mock.units, unit), dropIns: dropInsOf(mock, unit) };
 }
 
 function json(response: ServerResponse, status: number, body: unknown) {
@@ -826,6 +828,23 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
     if (!current) return response.writeHead(204).end();
     const message = "the file has changed in the meantime";
     return json(response, 409, { code: "conflict", message, details: { current } satisfies Conflict });
+  }
+
+  const answers = /^POST \/api\/machines\/([^/]+)\/units\/([^/]+)\/answers$/.exec(route);
+  if (answers) {
+    const [id, name] = [answers[1]!, answers[2]!].map(decodeURIComponent) as [string, string];
+    const there = mock.find(id, name);
+    if (!there) return refuse(response, 404, "notFound", `there is no ${name} on ${id}`);
+    const { port, answers: yes } = JSON.parse(await read(request)) as Answers;
+    if (!/^[1-9]\d*(-\d+)?\/(tcp|udp|sctp)$/.test(port)) return refuse(response, 400, "badRequest", `"${port}" isn't a port`);
+    const { text, hash, problems } = detailsOf(there.unit);
+    if (problems.length > 0) {
+      return refuse(response, 400, "badRequest", `the file has to be fixed first: line ${problems[0]!.line}: ${problems[0]!.message}`);
+    }
+    const line = `ExposeHostPort=${port.replace("/tcp", "")}\n`;
+    if (yes === text.includes(line)) return refuse(response, 400, "badRequest", `${name} ${yes ? "says" : "doesn't say"} so already`);
+    const suggested = yes ? text.replace("\n\n[Install]", `\n${line}\n[Install]`) : text.replace(line, "");
+    return json(response, 200, { text, hash, suggested } satisfies Suggestion);
   }
 
   const unit = /^GET \/api\/machines\/([^/]+)\/units\/([^/]+)(\/logs)?$/.exec(route);

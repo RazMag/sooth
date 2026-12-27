@@ -14,20 +14,21 @@ use host::journal::{self, Logs};
 use host::model::{LiveUnit, Snapshot};
 use host::systemd::Outcome;
 use host::{ChangeError, Machine, Result};
+use quadlet::ports::{Port, declare};
 use quadlet::refs::references;
-use quadlet::{FileName, FolderPath, InvalidName, QuadletFile, Unit};
+use quadlet::{FileName, FolderPath, InvalidName, QuadletFile, Unit, UnitKind};
 use tokio::sync::mpsc;
 
 use crate::App;
 use crate::api::Json;
 use crate::auth::Session;
-use crate::beside::{drop_ins, own, own_at};
+use crate::beside::{bad, drop_ins, not_edited, own, own_at};
 use crate::error::ApiError;
 use crate::events::respond;
 use crate::types::{
-    Action, ActionRequest, ActionResult, ActionsRequest, Check, CheckRequest, Create, ErrorBody,
-    ErrorCode, FileText, LogEvent, Move, Place, Problem, Remove, Save, UnitDetails, UnitName,
-    problems,
+    Action, ActionRequest, ActionResult, ActionsRequest, Answers, Check, CheckRequest, Create,
+    ErrorBody, ErrorCode, FileText, LogEvent, Move, Place, Problem, Remove, Save, Suggestion,
+    UnitDetails, UnitName, problems,
 };
 
 /// How much of the past a log begins with.
@@ -85,6 +86,42 @@ pub(crate) async fn unit(
     // It can hold passwords, so no browser should keep it.
     let headers = [(header::CACHE_CONTROL, "no-store")];
     Ok((headers, axum::Json(details)))
+}
+
+/// The container's quadlet with or without a line that says it answers on a port.
+/// It's for the editor: nothing is written before someone has seen it.
+pub(crate) async fn answers(
+    State(app): State<Arc<App>>,
+    address: Address,
+    Json(wanted): Json<Answers>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (_, live) = find(&app, &address)?;
+    let headers = [(header::CACHE_CONTROL, "no-store")];
+    Ok((headers, axum::Json(suggest(&live, &wanted)?)))
+}
+
+fn suggest(live: &LiveUnit, wanted: &Answers) -> Result<Suggestion, ApiError> {
+    let Answers { port, answers } = wanted;
+    let file = &live.unit.name;
+    if file.kind() != UnitKind::Container {
+        return Err(bad("only a container can answer on a port".to_string()));
+    }
+    let port = Port::parse(port.trim())
+        .filter(|port| port.range.start > 0)
+        .ok_or_else(|| bad(format!("\"{port}\" isn't a port")))?;
+    let mut unit = Unit::clone(&live.unit);
+    if !declare(&mut unit, port, *answers).map_err(not_edited)? {
+        return Err(bad(match answers {
+            true => format!("{file} says so already"),
+            false => format!("{file} doesn't say so itself: look in its drop-ins"),
+        }));
+    }
+    let FileText { text, hash, .. } = FileText::from(&live.unit.file);
+    Ok(Suggestion {
+        text,
+        hash,
+        suggested: unit.file.to_string(),
+    })
 }
 
 /// The files of the quadlets that need this one.
@@ -521,6 +558,35 @@ mod tests {
         let of = |name: &str| users(&s, &s.units[&FileName::parse(name).unwrap()].whole);
         assert_eq!(of("data.volume"), ["one.container", "two.container"]);
         assert!(of("one.container").is_empty());
+    }
+
+    #[test]
+    fn who_answers_is_only_suggested() {
+        let app = "[Container]\nPod=p.pod\n";
+        let says = "[Container]\nExposeHostPort=443\n";
+        let s = snapshot(&[
+            ("", "app.container", app),
+            ("", "app.container.d/a.conf", says),
+            ("", "p.pod", "[Pod]\nPublishPort=8080:80\n"),
+        ]);
+        let ask = |file: &str, port: &str, answers| {
+            let live = &s.units[&FileName::parse(file).unwrap()];
+            let port = port.to_string();
+            suggest(live, &Answers { port, answers }).map_err(|e| e.message().to_string())
+        };
+        let found = ask("app.container", " 53/udp ", true).unwrap();
+        assert_eq!(found.text, app);
+        assert_eq!(found.hash, Revision::of(app).as_str());
+        let line = "ExposeHostPort=53/udp\n";
+        assert_eq!(found.suggested, format!("{app}{line}"));
+        for (file, port, answers) in [
+            ("p.pod", "80", true),
+            ("app.container", "http", true),
+            ("app.container", "0", true),
+            ("app.container", "443", false),
+        ] {
+            assert!(ask(file, port, answers).is_err(), "{file} {port}");
+        }
     }
 
     #[test]

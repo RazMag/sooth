@@ -10,6 +10,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use zbus::connection::Builder;
 
+use crate::command::own;
 use crate::ssh::Ssh;
 use crate::{Cmd, Error, Output, Result, SshHost, SshProblem};
 
@@ -81,7 +82,7 @@ impl Transport {
             child.process.wait().await
         };
         let status = status.await.map_err(|source| self.cannot_spawn(source))?;
-        let stderr = String::from_utf8_lossy(&stderr).into_owned();
+        let stderr = own(&String::from_utf8_lossy(&stderr)).to_string();
         match status.code() {
             Some(255) if self.is_ssh() => Err(Error::Ssh(SshProblem::from_stderr(&stderr))),
             code => Ok(Output {
@@ -230,13 +231,14 @@ impl Lines {
         }
         let code = self.process.wait().await.ok().and_then(|s| s.code());
         let stderr = self.stderr.clone().await;
+        let stderr = own(&stderr);
         match code {
             Some(0) => Ok(None),
-            Some(255) if self.ssh => Err(Error::Ssh(SshProblem::from_stderr(&stderr))),
+            Some(255) if self.ssh => Err(Error::Ssh(SshProblem::from_stderr(stderr))),
             code => Err(Error::Failed {
                 what: self.what.clone(),
                 code: code.unwrap_or(254),
-                message: stderr.trim().to_string(),
+                message: stderr.to_string(),
             }),
         }
     }

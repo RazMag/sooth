@@ -22,7 +22,7 @@ use crate::machines;
 use crate::ssh;
 use crate::supplies;
 use crate::types::{ErrorCode, Login};
-use crate::units::{act, act_on_all, check, create, logs, relocate, remove, save, unit};
+use crate::units::{act, act_on_all, answers, check, create, logs, relocate, remove, save, unit};
 use crate::web::web;
 use crate::{Config, Machines};
 
@@ -108,6 +108,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/machines/{machine}/units/{file}/move", post(relocate))
         .route("/api/machines/{machine}/units/{file}/actions", post(act))
         .route("/api/machines/{machine}/units/{file}/logs", get(logs))
+        .route(
+            "/api/machines/{machine}/units/{file}/answers",
+            post(answers),
+        )
         .route(
             "/api/machines/{machine}/units/{file}/env",
             get(beside::env)

@@ -3,6 +3,8 @@
 
 use std::sync::Mutex;
 
+use quadlet::FileName;
+use quadlet::ports::Port;
 use tokio::sync::mpsc;
 
 use super::*;
@@ -142,7 +144,11 @@ impl Connect for Fake {
 }
 
 impl Source for Fake {
-    async fn supplies(&self, last: Option<&Reading>) -> Result<Option<Reading>> {
+    async fn supplies(
+        &self,
+        images: BTreeSet<String>,
+        last: Option<&Reading>,
+    ) -> Result<Option<Reading>> {
         let (environment, (pause, works)) = {
             let world = self.world();
             (world.environment.clone(), world.podman)
@@ -153,6 +159,8 @@ impl Source for Fake {
         }
         let mut new = Reading::default();
         new.environment = environment;
+        let port = |image| (image, vec![Port::parse("80").unwrap()]);
+        new.exposed = images.into_iter().map(port).collect();
         Ok(Some(new).filter(|new| last != Some(new)))
     }
 }
@@ -484,6 +492,30 @@ async fn supplies_come_by_themselves() {
     fake.world().podman.1 = true;
     fake.world().environment.clear();
     assert_eq!(value(next(&mut follower).await), (None, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn images_say_who_answers() {
+    let fake = Fake::new();
+    fake.world().podman.0 = Duration::ZERO;
+    let pod = ("p.pod", "[Pod]\nPublishPort=${PORT}:80\n");
+    fake.world().environment = BTreeMap::from([("PORT".to_string(), "8080".to_string())]);
+    fake.world().files = vec![pod];
+    let shared = fake.start();
+    let mut follower = shared.follow();
+    let ports = |s: &Snapshot, name| {
+        let live = s.units.get(&FileName::parse(name).unwrap());
+        live.map_or(0, |live| live.ports.len())
+    };
+    while ports(follower.snapshot(), "p.pod") == 0 {
+        next(&mut follower).await;
+    }
+    let member = "[Container]\nPod=p.pod\nImage=x/web:1\n";
+    fake.world().files = vec![pod, ("web.container", member)];
+    fake.send(Ok(Event::Files));
+    while ports(follower.snapshot(), "web.container") == 0 {
+        next(&mut follower).await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

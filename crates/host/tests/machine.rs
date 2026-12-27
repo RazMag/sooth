@@ -816,6 +816,40 @@ async fn podman() {
 /// Nothing to do with the machine under test, but it needs `ssh`.
 #[tokio::test]
 #[ignore = "needs a machine"]
+async fn who_answers_in_a_pod() {
+    let t = Folder::new().await;
+    let image = format!("localhost/sooth-test-{}:1", std::process::id());
+    let pod = "[Pod]\nPublishPort=127.0.0.1:8080:80\n";
+    t.files.write(&path("p.pod"), pod, None).await.unwrap();
+    let web = format!("[Container]\nPod=p.pod\nImage={image}\n");
+    let file = path("web.container");
+    t.files.write(&file, &web, None).await.unwrap();
+
+    let machine = Machine::start(t.files.clone());
+    let mut follower = machine.follow();
+    let has = |f: &Follower| f.snapshot().supplies.is_some();
+    until(&mut follower, "the supplies", has).await;
+    let ports = |s: &host::model::Snapshot| {
+        let live = &s.units[&quadlet::FileName::parse("web.container").unwrap()];
+        live.ports.len()
+    };
+    assert_eq!(ports(follower.snapshot()), 0);
+
+    let import = "mkdir ../empty; tar -C ../empty -cf ../image.tar .\n\
+                  podman import -q -c 'EXPOSE 80' ../image.tar";
+    t.sh(&format!("{import} {image}")).await;
+    until(&mut follower, "an image", |f| ports(f.snapshot()) == 1).await;
+
+    let began = Instant::now();
+    t.sh(&format!("podman rmi {image}")).await;
+    until(&mut follower, "no image", |f| ports(f.snapshot()) == 0).await;
+    println!("a missing image was noticed after {:?}", began.elapsed());
+    // Not `stop`, which ends the connection that the other tests share.
+    t.remove().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
 async fn secrets_logins_and_variables() {
     let transport = machine();
     let conf = "f=${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/50-sooth.conf\n";

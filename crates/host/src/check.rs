@@ -54,6 +54,8 @@ impl Files {
 [ -n "$g" ] || exit 5
 w=$(mktemp -d -- "$XDG_RUNTIME_DIR/sooth-check-XXXXXX") || exit 1
 trap 'rm -rf -- "$w"' EXIT
+# The generator says where a link leads.
+w=$(cd -- "$w" && pwd -P) || exit 1
 mkdir "$w/old" "$w/new" || exit 1
 if [ -d "$q" ]; then
   (cd "$q" && pack) > "$w/tar"

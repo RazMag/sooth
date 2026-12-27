@@ -1,10 +1,12 @@
 //! Which ports reach the host, what answers on them, and which collide.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::net::IpAddr;
 
-use crate::refs::{Reference, references, users_of};
-use crate::{FileName, Unit, UnitKind};
+use crate::image::image_name;
+use crate::refs::{Reference, filled_in, references, users_of};
+use crate::{EditError, FileName, Unit, UnitKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Protocol {
@@ -81,7 +83,7 @@ impl Port {
         })
     }
 
-    fn overlaps(self, other: Self) -> bool {
+    pub fn overlaps(self, other: Self) -> bool {
         self.protocol == other.protocol && self.range.overlaps(other.range)
     }
 }
@@ -96,6 +98,8 @@ impl fmt::Display for Port {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mapping {
     pub unit: FileName,
+    /// The only address of the host it can be reached at. `None` for all.
+    pub address: Option<String>,
     /// The port on the host. `None` when podman picks one at each start.
     pub host: Option<PortRange>,
     pub container: Port,
@@ -111,28 +115,46 @@ pub enum Source {
     HostNetwork,
 }
 
+/// What the files don't say about ports.
+#[derive(Debug, Clone, Copy)]
+pub struct Known<'a> {
+    /// The machine's variables, by name.
+    pub variables: &'a BTreeMap<String, String>,
+    /// The `EXPOSE` of the images from [`images_to_ask`] that are there.
+    pub exposed: &'a BTreeMap<String, Vec<Port>>,
+}
+
 /// The ports of every unit in `all`. Lines podman wouldn't understand are left
-/// out; its own check reports those.
-pub fn mappings(all: &[Unit]) -> Vec<Mapping> {
+/// out; its own check reports those. So are lines with a variable nobody knows
+/// the value of.
+pub fn mappings(all: &[Unit], variables: &BTreeMap<String, String>) -> Vec<Mapping> {
     let mut out = Vec::new();
     for unit in all {
-        if matches!(
-            unit.kind(),
-            UnitKind::Container | UnitKind::Pod | UnitKind::Kube
-        ) {
-            let values = unit.get_all("PublishPort");
-            out.extend(values.into_iter().filter_map(|v| published(unit, v)));
-        }
         if on_host_network(unit, all) {
             out.extend(declared(unit).into_iter().map(|port| Mapping {
                 unit: unit.name.clone(),
+                address: None,
                 host: Some(port.range),
                 container: port,
                 source: Source::HostNetwork,
             }));
+        } else if publishes(unit) {
+            let values = unit.get_all("PublishPort").into_iter();
+            let values = values.filter_map(|value| filled_in(unit, value, variables));
+            out.extend(values.filter_map(|value| published(unit, &value)));
         }
     }
     out
+}
+
+/// Whether podman heeds its `PublishPort=`. With the host's network it doesn't.
+fn publishes(unit: &Unit) -> bool {
+    use UnitKind::{Container, Kube, Pod};
+    matches!(unit.kind(), Container | Pod | Kube) && !names_host_network(unit)
+}
+
+fn names_host_network(unit: &Unit) -> bool {
+    unit.get_all("Network").contains(&"host")
 }
 
 /// `[[ip:][host port]:]container port[/protocol]`
@@ -142,20 +164,25 @@ fn published(unit: &Unit, value: &str) -> Option<Mapping> {
         Some((rest, container)) => (Some(rest), container),
         None => (None, value),
     };
-    let host = rest.map(|r| match r.rsplit_once(':') {
-        Some((ip, port)) if ip.starts_with('[') == ip.ends_with(']') => {
-            (ip.starts_with('[') || !ip.contains(':')).then_some(port)
-        }
-        Some(_) => None,
-        None => Some(r),
-    });
+    let (address, host) = match rest.map(|r| r.rsplit_once(':').unwrap_or(("", r))) {
+        None => ("", ""),
+        Some((ip, port)) => match ip.strip_prefix('[') {
+            Some(ip) => (ip.strip_suffix(']')?, port),
+            None if ip.contains([':', ']']) => return None,
+            None => (ip, port),
+        },
+    };
     let host = match host {
-        Some(None) => return None,
-        None | Some(Some("")) => None,
-        Some(Some(port)) => Some(PortRange::parse(port)?),
+        "" => None,
+        port => Some(PortRange::parse(port)?),
+    };
+    let everywhere = match address.parse::<IpAddr>() {
+        Ok(ip) => ip.is_unspecified(),
+        Err(_) => address.is_empty(),
     };
     Some(Mapping {
         unit: unit.name.clone(),
+        address: (!everywhere).then(|| address.to_string()),
         host,
         container: Port {
             range: PortRange::parse(container)?,
@@ -181,11 +208,10 @@ pub fn on_host_network(container: &Unit, all: &[Unit]) -> bool {
     if container.kind() != UnitKind::Container {
         return false;
     }
-    let host = |u: &Unit| u.get_all("Network").contains(&"host");
-    host(container)
+    names_host_network(container)
         || references(container).iter().any(|r| match r {
             Reference::Quadlet(name) if name.kind() == UnitKind::Pod => {
-                all.iter().any(|u| u.name == *name && host(u))
+                all.iter().any(|u| u.name == *name && names_host_network(u))
             }
             _ => false,
         })
@@ -225,32 +251,77 @@ pub fn answering<'a>(mapping: &Mapping, members: &[Member<'a>]) -> Vec<(&'a File
     }
 }
 
+/// The images whose `EXPOSE` can say which container in a pod answers.
+pub fn images_to_ask(all: &[Unit], variables: &BTreeMap<String, String>) -> BTreeSet<String> {
+    let pods = all.iter().filter(|u| u.kind() == UnitKind::Pod);
+    let pods = pods.filter(|pod| publishes(pod) && !pod.get_all("PublishPort").is_empty());
+    let members = pods.flat_map(|pod| users_of(pod, all));
+    members
+        .filter_map(|member| image_of(member, all, variables))
+        .collect()
+}
+
+fn image_of(
+    container: &Unit,
+    all: &[Unit],
+    variables: &BTreeMap<String, String>,
+) -> Option<String> {
+    let name = image_name(container, all)?;
+    // In the quadlet that says so, but a variable means the same in all of them.
+    filled_in(container, name, variables)
+        .filter(|name| !name.contains('$'))
+        .map(Into::into)
+}
+
+/// A port as a unit has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitPort {
+    /// Of a pod if the unit is one of its members.
+    pub mapping: Mapping,
+    /// The members of the pod that answer. Empty if nobody knows, and for
+    /// anything but a pod.
+    pub answering: Vec<(FileName, Why)>,
+    /// The other units that want the port too.
+    pub clashes: Vec<FileName>,
+}
+
 /// Where each unit can be reached. A pod's port is listed for the pod, and also
-/// for the members that claim it. Units without any are left out.
-pub fn by_unit(all: &[Unit]) -> BTreeMap<&FileName, Vec<Mapping>> {
+/// for the members that answer on it. Units without any are left out.
+pub fn by_unit(all: &[Unit], known: Known<'_>) -> BTreeMap<FileName, Vec<UnitPort>> {
+    let mappings = mappings(all, known.variables);
     let mut out: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for mapping in mappings(all) {
-        let Some(unit) = all.iter().find(|u| u.name == mapping.unit) else {
-            continue;
-        };
-        if unit.kind() == UnitKind::Pod {
-            let members = users_of(unit, all).into_iter().map(|member| Member {
+    for mapping in &mappings {
+        let mut answers = Vec::new();
+        let pod = all
+            .iter()
+            .find(|u| u.name == mapping.unit && u.kind() == UnitKind::Pod);
+        if let Some(pod) = pod {
+            let members = users_of(pod, all).into_iter().map(|member| Member {
                 unit: &member.name,
                 declared: declared(member),
-                image: Vec::new(),
+                image: image_of(member, all, known.variables)
+                    .and_then(|image| known.exposed.get(&image).cloned())
+                    .unwrap_or_default(),
             });
             let members: Vec<_> = members.collect();
-            for (member, _) in answering(&mapping, &members) {
-                out.entry(member).or_default().push(mapping.clone());
-            }
+            let found = answering(mapping, &members).into_iter();
+            answers = found.map(|(name, why)| (name.clone(), why)).collect();
         }
-        out.entry(&unit.name).or_default().push(mapping);
+        let port = UnitPort {
+            mapping: mapping.clone(),
+            answering: answers,
+            clashes: clashes(mapping, &mappings).into_iter().cloned().collect(),
+        };
+        for (member, _) in &port.answering {
+            out.entry(member.clone()).or_default().push(port.clone());
+        }
+        out.entry(mapping.unit.clone()).or_default().push(port);
     }
     out
 }
 
-/// The other units that want the same port on the host. The address in
-/// `PublishPort=` is ignored: a false alarm is better than a missed clash.
+/// The other units that want the same port on the host, except on another
+/// address. An address nobody can read may be any.
 pub fn clashes<'a>(mapping: &Mapping, all: &'a [Mapping]) -> Vec<&'a FileName> {
     let Some(host) = mapping.host else {
         return Vec::new();
@@ -260,11 +331,40 @@ pub fn clashes<'a>(mapping: &Mapping, all: &'a [Mapping]) -> Vec<&'a FileName> {
         .filter(|o| o.unit != mapping.unit)
         .filter(|o| o.container.protocol == mapping.container.protocol)
         .filter(|o| o.host.is_some_and(|h| h.overlaps(host)))
+        .filter(|o| !apart(mapping, o))
         .map(|o| &o.unit)
         .collect();
     out.sort();
     out.dedup();
     out
+}
+
+/// Whether they are for two addresses that can't be the same.
+fn apart(a: &Mapping, b: &Mapping) -> bool {
+    let ip = |m: &Mapping| m.address.as_ref()?.parse::<IpAddr>().ok();
+    ip(a).zip(ip(b)).is_some_and(|(a, b)| a != b)
+}
+
+/// Takes the port out of a container's `ExposeHostPort=`, or puts it in. False
+/// if there is nothing to do.
+pub fn declare(container: &mut Unit, port: Port, answers: bool) -> Result<bool, EditError> {
+    let section = container.kind().section();
+    let having = |value: &&str| Port::parse(value).is_some_and(|p| p.overlaps(port));
+    let values = container.get_all("ExposeHostPort");
+    let values: Vec<String> = values.into_iter().filter(having).map(Into::into).collect();
+    if answers == !values.is_empty() {
+        return Ok(false);
+    }
+    if answers {
+        let text = port.to_string();
+        let text = text.strip_suffix("/tcp").unwrap_or(&text);
+        container.file.add(section, "ExposeHostPort", text)?;
+    }
+    for value in values {
+        let file = &mut container.file;
+        file.remove_value(section, "ExposeHostPort", &value)?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -275,7 +375,7 @@ mod tests {
     fn publish(file: &str, value: &str) -> Option<Mapping> {
         let section = FileName::parse(file).unwrap().kind().section();
         let unit = unit(file, &format!("[{section}]\nPublishPort={value}\n"));
-        mappings(&[unit]).pop()
+        mappings(&[unit], &BTreeMap::new()).pop()
     }
 
     fn port(s: &str) -> Port {
@@ -349,13 +449,14 @@ mod tests {
                 "b.container",
                 "[Container]\nPublishPort=8080:80\nExposeHostPort=80\n",
             ),
-            unit("h.pod", "[Pod]\nNetwork=host\n"),
+            // Podman throws these ports away.
+            unit("h.pod", "[Pod]\nNetwork=host\nPublishPort=1:1\n"),
             unit(
                 "m.container",
                 "[Container]\nPod=h.pod\nExposeHostPort=9000\n",
             ),
         ];
-        let found = mappings(&all);
+        let found = mappings(&all, &BTreeMap::new());
         let list: Vec<_> = found
             .iter()
             .map(|m| (m.unit.as_str(), m.container.to_string(), m.source))
@@ -416,21 +517,87 @@ mod tests {
                 "app.container",
                 "[Container]\nPod=p.pod\nExposeHostPort=80\n",
             ),
-            unit("db.container", "[Container]\nPod=p.pod\n"),
+            unit("db.container", "[Container]\nPod=p.pod\nImage=x/app:1\n"),
             unit(
                 "alone.container",
                 "[Container]\nExposeHostPort=80\nPublishPort=9000:80\n",
             ),
         ];
-        let found = by_unit(&all);
-        let of = |i: usize| -> Vec<String> {
-            let ports = found.get(&all[i].name).into_iter().flatten();
-            ports.map(|m| m.host.unwrap().to_string()).collect()
+        let none = BTreeMap::new();
+        let asked = images_to_ask(&all, &none);
+        assert_eq!(asked, BTreeSet::from(["x/app:1".to_string()]));
+        let exposed = BTreeMap::from([("x/app:1".to_string(), vec![port("443")])]);
+        let known = |exposed| Known {
+            variables: &none,
+            exposed,
         };
-        assert_eq!(of(0), ["8080", "8443"]);
-        assert_eq!(of(1), ["8080"]);
-        assert!(of(2).is_empty());
-        assert_eq!(of(3), ["9000"]);
+        let of = |i: usize, exposed| -> Vec<String> {
+            let found = by_unit(&all, known(exposed));
+            let ports = found.get(&all[i].name).into_iter().flatten();
+            ports.map(|p| p.mapping.host.unwrap().to_string()).collect()
+        };
+        let empty = BTreeMap::new();
+        assert_eq!(of(0, &empty), ["8080", "8443"]);
+        assert_eq!(of(1, &empty), ["8080"]);
+        assert!(of(2, &empty).is_empty());
+        assert_eq!(of(3, &empty), ["9000"]);
+        assert_eq!(of(2, &exposed), ["8443"]);
+        let ports = &by_unit(&all, known(&exposed))[&all[0].name];
+        let app = &all[1].name;
+        assert_eq!(ports[0].answering, [(app.clone(), Why::Declared)]);
+        assert_eq!(ports[1].answering, [(all[2].name.clone(), Why::Image)]);
+    }
+
+    #[test]
+    fn variables_and_addresses_count() {
+        let all = [
+            unit("a.container", "[Container]\nPublishPort=${IP}:${PORT}:80\n"),
+            unit("b.container", "[Container]\nPublishPort=8080:80\n"),
+            unit(
+                "c.container",
+                "[Container]\nPublishPort=127.0.0.2:8080:80\n",
+            ),
+            unit("d.container", "[Container]\nPublishPort=${NO}:80\n"),
+            unit(
+                "e.container",
+                "[Container]\nPublishPort=${PORT}:80\n[Service]\nEnvironment=PORT=1\n",
+            ),
+        ];
+        let set = [("IP", "127.0.0.1"), ("PORT", "8080")];
+        let variables = set.map(|(name, value)| (name.to_string(), value.to_string()));
+        let found = mappings(&all, &BTreeMap::from(variables));
+        let who: Vec<_> = found.iter().map(|m| m.unit.stem()).collect();
+        assert_eq!(who, ["a", "b", "c"]);
+        assert_eq!(found[0].address.as_deref(), Some("127.0.0.1"));
+        let clash = |i: usize| clashes(&found[i], &found).len();
+        // The one that is open everywhere is in the way of both others.
+        assert_eq!([clash(0), clash(1), clash(2)], [1, 2, 1]);
+        for (value, address) in [
+            ("0.0.0.0:1:1", None),
+            ("[::]:1:1", None),
+            ("[::1]:1:1", Some("::1")),
+        ] {
+            let found = publish("a.container", value).unwrap();
+            assert_eq!(found.address.as_deref(), address);
+        }
+    }
+
+    #[test]
+    fn who_answers_can_be_written_down() {
+        let mut app = unit("app.container", "[Container]\nImage=x\n");
+        let mut declare = |port: &str, answers| {
+            let done = declare(&mut app, Port::parse(port).unwrap(), answers).unwrap();
+            (done, app.file.to_string())
+        };
+        let with = |lines: &str| format!("[Container]\nImage=x\n{lines}");
+        let one = with("ExposeHostPort=80\n");
+        assert_eq!(declare("80", true), (true, one.clone()));
+        assert_eq!(declare("80/tcp", true), (false, one));
+        let two = with("ExposeHostPort=80\nExposeHostPort=50-59/udp\n");
+        assert_eq!(declare("50-59/udp", true), (true, two.clone()));
+        assert_eq!(declare("80/udp", false), (false, two));
+        let left = with("ExposeHostPort=80\n");
+        assert_eq!(declare("55/udp", false), (true, left));
     }
 
     #[test]
