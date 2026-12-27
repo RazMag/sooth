@@ -2,13 +2,13 @@
 // the interface. All names and addresses are invented; keep it that way.
 
 import type {
-  ActiveState, Alerts, ContainerImage, ContainerTag, Facts, ImageUpdate, Kind, Link, LinkProblem, Port, Problem, SavedLogin, Timer, Unit, UnitState, Variable,
+  ActiveState, Alerts, Backup, ContainerImage, ContainerTag, Facts, ImageUpdate, Kind, Link, LinkProblem, Port, Problem, SavedLogin, Timer, Unit, UnitState, Variable,
 } from "../src/api/types.ts";
 import { ALERT } from "../src/defaults.ts";
 import { KINDS, SECTION } from "../src/templates.ts";
 
-/** Which drop-ins it has is worked out from the files, and its ports and image from all quadlets. */
-export interface MockUnit extends Omit<Unit, "dropIns" | "ports" | "onHostNetwork" | "runs" | "imageFrom"> {
+/** Which drop-ins it has is worked out from the files, and its ports, image and volumes from all quadlets. */
+export interface MockUnit extends Omit<Unit, "dropIns" | "ports" | "volumes" | "onHostNetwork" | "runs" | "imageFrom"> {
   text: string;
   problems: Problem[];
   log: Log;
@@ -19,6 +19,8 @@ export type Log = "chatty" | "flood" | "quiet" | "silent" | "unreadable";
 
 export interface MockSupplies {
   secrets?: { name: string; value: string; changed: string }[];
+  /** Those that no container uses. The others are there if one of theirs has run. */
+  volumes?: string[];
   problem?: string;
   logins?: SavedLogin[];
   variables?: Variable[];
@@ -41,6 +43,7 @@ export interface MockMachine {
   alerts?: Alerts;
   /** None if it isn't said. */
   timers?: Timer[];
+  backups?: MockBackups;
   /** Podman's own updates are off if it isn't said, and have never run. */
   updates?: MockUpdates;
   /** Goes offline and comes back, over and over. */
@@ -49,6 +52,20 @@ export interface MockMachine {
    *  is trusted. */
   solved?: Facts;
 }
+
+export interface MockBackups {
+  /** If it isn't the usual one. */
+  folder?: string;
+  problem?: string;
+  files?: Backup[];
+}
+
+export const copyOf = (volume: string, at: number, size: number): Backup => ({
+  volume,
+  at,
+  size,
+  file: `${volume}-${new Date(at).toISOString().slice(0, 19).replace(/:/g, "").replace("T", "-")}.tar`,
+});
 
 export interface MockUpdates {
   /** Podman came without its timer. */
@@ -74,6 +91,8 @@ export const TAGS: Record<string, Partial<ContainerTag> & { stale?: boolean }> =
   "docker.io/library/postgres:16": {
     upgrades: [{ tag: "18", newest: "18.1", moves: true }, { tag: "17", newest: "17.7", moves: true }],
   },
+  // Its volume is too big to be backed up: see `backUp` in server.ts.
+  "docker.io/library/eclipse-mosquitto:2": { upgrades: [{ tag: "3", newest: "3.0.1", moves: true }] },
   "docker.io/library/caddy:2": { upgrades: [{ tag: "3", newest: "3.0.2", moves: true }] },
   "ghcr.io/plausible/community-edition:v3": {
     upgrades: [{ tag: "v4", newest: "v4.1.0", moves: true }, { tag: "v4.1.0", newest: "v4.1.0", moves: false }],
@@ -213,6 +232,18 @@ const EXPOSED: Record<string, string[]> = {
 
 const portOf = (value: string) => (value.includes("/") ? value : `${value}/tcp`);
 
+/** By the names podman has for them. */
+export function volumesOf(units: MockUnit[], unit: MockUnit): string[] {
+  const made = (one: MockUnit) => valuesOf(one.text, "VolumeName")[0] ?? `systemd-${one.file.replace(/\.volume$/, "")}`;
+  if (unit.kind === "volume") return [made(unit)];
+  const sources = valuesOf(unit.text, "Volume").filter((value) => /^\w/.test(value)).map((value) => value.split(":")[0]!);
+  return sources.flatMap((source) => {
+    if (!source.endsWith(".volume")) return source;
+    const other = units.find(({ file }) => file === source);
+    return other ? made(other) : [];
+  });
+}
+
 /** Without ranges and variables. */
 export function portsOf(units: MockUnit[], unit: MockUnit): Pick<Unit, "ports" | "onHostNetwork"> {
   const onHost = (one: MockUnit): boolean =>
@@ -343,6 +374,7 @@ function nas(): MockMachine {
     facts: facts("nas"),
     emptyFolders: ["archive"],
     supplies: {
+      volumes: ["old-wiki"],
       secrets: [
         { name: "backup-password", value: "made-up, too", changed: daysAgo(400) },
         { name: "caddy-origin-key", value: CERTIFICATE, changed: daysAgo(12) },
@@ -358,6 +390,15 @@ function nas(): MockMachine {
         { name: "EDITOR", value: "vim", file: "10-mine.conf", ours: false },
         { name: "HOME", value: "/home/me", file: null, ours: false },
         { name: "OLD_DATA_DIR", value: "/srv/data", file: "50-sooth.conf", ours: true },
+      ],
+    },
+    backups: {
+      files: [
+        copyOf("systemd-cloud-db", Date.now() - 5 * HOUR, 214e6),
+        copyOf("systemd-jellyfin-config", Date.now() - 26 * HOUR, 1.31e9),
+        copyOf("systemd-cloud-db", Date.now() - 9 * 24 * HOUR, 209e6),
+        copyOf("old-wiki", Date.now() - 40 * 24 * HOUR, 48e3),
+        copyOf("systemd-photos-that-nobody-has-any-more", Date.now() - 500 * 24 * HOUR, 38.4e9),
       ],
     },
     timers: timers(),
@@ -403,7 +444,10 @@ function nas(): MockMachine {
         log: "silent",
       }),
       // Fails again however often it's started: see `HOPELESS` in server.ts.
-      unit("home/mosquitto.container", "docker.io/library/eclipse-mosquitto:2", { state: FAILED }),
+      unit("home/mosquitto.container", "docker.io/library/eclipse-mosquitto:2", {
+        state: FAILED,
+        text: having("docker.io/library/eclipse-mosquitto:2", "Volume=mosquitto-data:/mosquitto/data"),
+      }),
       unit("home/zigbee2mqtt.container", "docker.io/koenkk/zigbee2mqtt:2.1.3-alpine", {
         // Never stays up: see `FLAKY` in server.ts.
         state: state("activating", "auto-restart"),
@@ -416,13 +460,15 @@ function nas(): MockMachine {
         text: "[Pod]\nPublishPort=8443:443\nPublishPort=8081:80\nNetwork=cloud.network\n\n[Install]\nWantedBy=default.target\n",
       }),
       ...[
-        ["nextcloud", "docker.io/library/nextcloud:31-apache", "./db.env"],
-        ["nextcloud-db", "docker.io/library/postgres:16", "./db.env\nSecret=cloud-db-password,type=env,target=POSTGRES_PASSWORD"],
+        ["nextcloud", "docker.io/library/nextcloud:31-apache", "./db.env\nVolume=nextcloud-html:/var/www/html"],
+        ["nextcloud-db", "docker.io/library/postgres:16", "./db.env\nSecret=cloud-db-password,type=env,target=POSTGRES_PASSWORD\nVolume=cloud-db.volume:/var/lib/postgresql/data"],
         // It has a line podman can't read.
         ["nextcloud-redis", "docker.io/library/redis:7-alpine", "./redis.env\nAutoUpdate=registry"],
       ].map(([name, image, file]) =>
         unit(`cloud/${name}.container`, image!, { text: having(image!, `Pod=nextcloud.pod\nEnvironmentFile=${file}`), log: "chatty" }),
       ),
+      unit("cloud/cloud-db.volume", null),
+      unit("cloud/new-data.volume", null, { state: STOPPED }),
       unit("cloud/cloud.network", null),
       unit("cloud/office.kube", null, {
         text: "[Kube]\nYaml=office.yaml\nPublishPort=127.0.0.1:9980:9980\n",
@@ -454,6 +500,8 @@ function vps(): MockMachine {
     id: "vps",
     link: { state: "online" },
     facts: facts("vps", { system: "Fedora CoreOS 43", podman: "5.7.0", systemd: "258", selinux: true }),
+    // The disk isn't connected.
+    backups: { folder: "/mnt/backup-disk/vps", problem: "there is no folder /mnt/backup-disk/vps" },
     supplies: {
       secrets: [{ name: "cloud-db-password", value: "another one", changed: daysAgo(30) }],
       logins: [{ registry: "ghcr.io", user: "me", session: true, saved: true }],
@@ -464,7 +512,7 @@ function vps(): MockMachine {
         text: having("ghcr.io/example/website:3", "AutoUpdate=registry"),
       }),
       unit("web/analytics.container", "ghcr.io/plausible/community-edition:v3", {
-        text: having("ghcr.io/plausible/community-edition:v3", "Network=host"),
+        text: having("ghcr.io/plausible/community-edition:v3", "Network=host\nVolume=analytics:/data"),
       }),
       // In a folder of the same name as one on the other machine.
       unit("media/jellyfin.container", "docker.io/jellyfin/jellyfin:10", { state: STOPPED }),

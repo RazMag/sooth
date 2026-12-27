@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use quadlet::image::{image_line, image_name};
 use quadlet::ports::{self, Known, UnitPort};
-use quadlet::{FileName, FolderPath, QuadletFile, ServiceName, Unit, UnitKind, dropins};
+use quadlet::{FileName, FolderPath, QuadletFile, ServiceName, Unit, UnitKind, dropins, refs};
 
 use crate::Error;
 use crate::facts::Facts;
@@ -67,6 +67,8 @@ pub struct LiveUnit {
     pub on_host_network: bool,
     /// What a container runs. `None` for anything else.
     pub image: Option<Image>,
+    /// The volumes it uses, as podman calls them. For a `.volume` the one it makes.
+    pub volumes: Vec<String>,
 }
 
 /// The image a container runs, which another quadlet can decide.
@@ -248,6 +250,7 @@ impl Snapshot {
                 ports: Vec::new(),
                 on_host_network: false,
                 image: None,
+                volumes: Vec::new(),
             };
             self.units.insert(live.unit.name.clone(), Arc::new(live));
         }
@@ -293,12 +296,17 @@ impl Snapshot {
             let ports = found.remove(&unit.name).unwrap_or_default();
             let on_host_network = ports::on_host_network(unit, &all);
             let image = Image::of(unit, &all);
-            if live.ports != ports || live.on_host_network != on_host_network || live.image != image
+            let volumes = refs::volumes(unit, &all);
+            if live.ports != ports
+                || live.on_host_network != on_host_network
+                || live.image != image
+                || live.volumes != volumes
             {
                 let live = Arc::make_mut(live);
                 live.ports = ports;
                 live.on_host_network = on_host_network;
                 live.image = image;
+                live.volumes = volumes;
             }
         }
     }

@@ -8,7 +8,6 @@
   import Button from "../../ui/Button.svelte";
   import Dialog from "../../ui/Dialog.svelte";
   import Diff from "../../ui/Diff.svelte";
-  import Notice from "../../ui/Notice.svelte";
   import Select from "../../ui/Select.svelte";
   import ProblemNotice from "../apps/ProblemNotice.svelte";
 
@@ -71,6 +70,22 @@
   const loading = $derived(ticked.some((one) => !found[askedFor(one, tag)]));
   const total = $derived(changes.reduce((sum, { users }) => sum + users.length, 0));
 
+  /** Those not to back up. */
+  let unsaved = $state.raw<string[]>([]);
+  /** What the containers have in volumes that are there. */
+  const volumesOf = ({ one: { machine }, users }: Change): string[] => {
+    const own = machine.units.filter(({ kind, file }) => kind === "container" && users.includes(nameOf(file)));
+    // Those of its pod are also its own.
+    const pods = machine.units.filter(({ file }) => own.some(({ pod }) => pod === file));
+    const there = new Set(machine.supplies?.volumes.map(({ name }) => name));
+    return [...new Set([...own, ...pods].flatMap(({ volumes }) => volumes))].filter((name) => there.has(name));
+  };
+  const volumes = $derived(
+    [...Map.groupBy(changes.flatMap((change) => volumesOf(change).map((name) => ({ machine: change.one.machine.id, name, by: change.users }))), ({ machine, name }) => `${machine}/${name}`).values()].map(
+      (same) => ({ ...same[0]!, by: [...new Set(same.flatMap(({ by }) => by))] }),
+    ),
+  );
+
   function toggle(one: Outdated, on: boolean) {
     without = on ? without.filter((key) => key !== keyOf(one)) : [...without, keyOf(one)];
   }
@@ -78,7 +93,11 @@
   function submit() {
     void switching.start(
       `${name} ${tag}`,
-      changes.map(({ one, suggestion }) => ({ machine: one.machine.id, file: one.unit.file, tag, hash: suggestion.hash })),
+      changes.map((change) => {
+        const { machine, unit } = change.one;
+        const backup = volumesOf(change).filter((name) => !unsaved.includes(`${machine.id}/${name}`));
+        return { machine: machine.id, file: unit.file, tag, hash: change.suggestion.hash, backup };
+      }),
     );
     close();
   }
@@ -101,9 +120,6 @@
       <a href={page.url} target="_blank" rel="noreferrer" class="underline">{page.releases ? "Release notes" : "About the image"}<span class="sr-only">, in a new tab</span></a>
     {/if}
   </p>
-  <Notice tone="warn" title="Sooth makes no backup">
-    <p>Some apps change their data when a new version starts, and then the old version can't read it any more. Make a copy of what matters first.</p>
-  </Notice>
 
   <ul class="flex flex-col gap-3">
     {#each containers as one (keyOf(one))}
@@ -141,9 +157,32 @@
       </li>
     {/each}
   </ul>
+  <fieldset class="rounded-box border border-line-strong px-4 pt-2 pb-3">
+    <legend class="px-1 font-medium">Back up first</legend>
+    <p class="text-label text-muted">
+      Some apps change their data when a new version starts, and then the old version can't read it any more. With a backup you can still go back.
+    </p>
+    {#each volumes as { machine, name: volume, by } (`${machine}/${volume}`)}
+      <label class="flex min-h-11 cursor-pointer items-center gap-3 mid:min-h-8">
+        <input
+          type="checkbox"
+          bind:checked={() => !unsaved.includes(`${machine}/${volume}`), (on) => (unsaved = on ? unsaved.filter((one) => one !== `${machine}/${volume}`) : [...unsaved, `${machine}/${volume}`])}
+          class="size-4 shrink-0 cursor-[inherit] accent-accent-fill"
+        />
+        <span class="wrap-anywhere"><span class="font-medium">{volume}</span> of {by.join(", ")} on {machine}</span>
+      </label>
+    {:else}
+      {#if changes.length > 0}<p class="mt-2">{total === 1 ? "It has" : "They have"} no volume to back up.</p>{/if}
+    {/each}
+    <p class="mt-1 text-label text-muted">
+      {#if volumes.length > 0}What uses them is stopped while Sooth copies them.{/if}
+      Folders of the machine that a container uses aren't backed up: copy those yourself.
+    </p>
+  </fieldset>
   <p class="text-label text-muted">
-    Sooth downloads the image first. If that doesn't work, nothing changes. Then it saves the change and restarts what is running. If the new
-    version doesn't start, it stays as it is, and nothing goes back by itself.
+    Sooth downloads the image first. If that or the backup doesn't work, nothing changes. Then it saves the change and restarts what is running.
+    If the new version doesn't start, the container stays down until you fix it or put the old tag back. Sooth doesn't go back by itself, because
+    the new version may have changed the data already.
   </p>
 
   {#snippet buttons()}

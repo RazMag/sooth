@@ -14,6 +14,7 @@ use host::{Machine, SshHost, Transport};
 use tokio::sync::{Mutex, watch};
 
 use crate::api::Json;
+use crate::backups::Place;
 use crate::error::ApiError;
 use crate::types::{AddMachine, ErrorCode, UnitUsage, Usage};
 use crate::units::change;
@@ -27,6 +28,7 @@ pub(crate) struct One {
     /// What to give `ssh`. `None` for the one sooth runs on.
     pub ssh: Option<String>,
     pub updates: Arc<Found>,
+    pub backups: Arc<Place>,
 }
 
 pub(crate) type List = BTreeMap<MachineId, One>;
@@ -45,13 +47,14 @@ impl Machines {
     /// tokio runtime.
     pub fn start(config: &Config) -> anyhow::Result<Self> {
         let machines = config.machines()?.into_iter();
-        let list = machines.map(|(id, ssh, files)| {
+        let list = machines.map(|found| {
             let one = One {
-                machine: Arc::new(Machine::start(files)),
-                ssh: ssh.map(|host| host.to_string()),
+                machine: Arc::new(Machine::start(found.files)),
+                ssh: found.ssh.map(|host| host.to_string()),
                 updates: Arc::default(),
+                backups: Arc::new(Place::new(found.backups)),
             };
-            (id, one)
+            (found.id, one)
         });
         Ok(Self {
             list: watch::Sender::new(list.collect()),
@@ -108,6 +111,7 @@ impl Machines {
             machine: Arc::new(Machine::start(files)),
             ssh: Some(ssh),
             updates: Arc::default(),
+            backups: Arc::default(),
         };
         self.list.send_modify(|list| {
             list.insert(name, one);
@@ -137,6 +141,31 @@ impl Machines {
         if let Some(one) = gone {
             one.machine.stop().await;
         }
+        Ok(())
+    }
+
+    /// Writes to the config where a machine's backups are, and goes by it from now on.
+    /// `None` is the usual folder.
+    pub(crate) async fn set_backups(
+        &self,
+        id: &str,
+        folder: Option<String>,
+    ) -> Result<(), ApiError> {
+        let _changing = self.changing.lock().await;
+        let one = self.one(id)?;
+        let name = MachineId::try_from(id.to_string());
+        let name = name.map_err(|e| ApiError::new(ErrorCode::BadRequest, e))?;
+        let new = folder.clone();
+        self.write(move |text| {
+            let text = config_file::with_backups(text, &name, new.as_deref())?;
+            ensure!(
+                Config::backups_in(&text, &name)? == new,
+                "a variable that begins with SOOTH_ says where the backups are"
+            );
+            Ok(text)
+        })
+        .await?;
+        one.backups.set(folder.unwrap_or_default());
         Ok(())
     }
 
@@ -174,7 +203,11 @@ pub(crate) async fn add(
 ) -> Result<StatusCode, ApiError> {
     let host = ssh::host(&ssh)?;
     let name = MachineId::try_from(name).map_err(|e| ApiError::new(ErrorCode::BadRequest, e))?;
-    let new = MachineConfig { name, ssh };
+    let new = MachineConfig {
+        name,
+        ssh,
+        backups: None,
+    };
     let id = new.name.to_string();
     let work = {
         let app = app.clone();

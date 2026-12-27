@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Machine, Port, Supplies, Unit } from "./api/types.ts";
-import { missing, names, resources, sentence } from "./resources.ts";
+import { missing, names, RESOURCES, resources, sentence } from "./resources.ts";
 
 const unit = (name: string, more: Partial<Unit> = {}): Unit => ({
   file: `${name}.container`,
@@ -13,12 +13,12 @@ const unit = (name: string, more: Partial<Unit> = {}): Unit => ({
   dropIns: [],
   secrets: [],
   variables: [],
-  neededVariables: [],
+  neededVariables: [], volumes: [],
   onHostNetwork: false,
   state: null,
   ...more,
 });
-const none: Supplies = { secrets: [], problem: null, logins: [], variables: [] };
+const none: Supplies = { secrets: [], volumes: [], problem: null, logins: [], variables: [] };
 const machine = (id: string, units: Unit[], supplies: Partial<Supplies> | null = {}): Machine => ({
   id,
   ssh: null,
@@ -88,4 +88,30 @@ test("each port once, with who answers and who else wants it", () => {
 
 test("not too many names", () => {
   expect(names(["a", "b", "c", "d"].map((name) => unit(name)))).toBe("a, b, c and 1 more");
+});
+
+test("volumes are those of podman and those a quadlet asks for", () => {
+  const files = [
+    unit("db", { file: "db.volume", kind: "volume", volumes: ["systemd-db"] }),
+    unit("db", { volumes: ["systemd-db"] }),
+    unit("new", { volumes: ["fresh"] }),
+  ];
+  const nas = machine("nas", files, { volumes: [{ name: "old", driver: "local" }, { name: "systemd-db", driver: "local" }] });
+  const all = resources("volumes", [nas, machine("away", files, null)]);
+  expect(all.map(({ name, quadlet, users }) => [name, quadlet?.file, users.length])).toEqual([
+    ["fresh", undefined, 1],
+    ["old", undefined, 0],
+    ["systemd-db", "db.volume", 1],
+  ]);
+  const [{ cell, alone }] = RESOURCES.volumes.columns as [(typeof RESOURCES.volumes.columns)[0]];
+  const at = Date.UTC(2026, 0, 10);
+  const said = (more: object) => [cell({ ...all[2]!, ...more }, at), alone!({ ...all[2]!, ...more }, at)];
+  // Not asked yet, nothing there, one there, and not known.
+  expect(said({})).toEqual(["", ""]);
+  expect(said({ copies: { files: [] } })).toEqual(["Never", "No backup"]);
+  expect(said({ copies: { files: [{ file: "", volume: "", size: 1, at: at - 5 * 3_600_000 }] } })).toEqual(["5 h ago", "Backed up 5 h ago"]);
+  expect(said({ copies: { files: [], problem: new Error() } })).toEqual(["Can't tell", "Can't read its backups"]);
+  expect(cell(all[0]!, at)).toBe("Not made yet");
+  // Podman makes them.
+  expect(missing(nas, files[2]!).volumes).toEqual([]);
 });

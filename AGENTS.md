@@ -26,10 +26,10 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | Crate | State | Contains |
 |---|---|---|
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
-| `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, secrets, registry logins, variables, podman's own updates, the live model |
+| `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, secrets, registry logins, variables, volumes and their backups, podman's own updates, the live model |
 | `crates/sync` | Empty | Git update and applying it |
-| `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, machine defaults, timers, alerts, image updates, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines with their defaults, timers and alerts, Resources with ports, secrets, variables and registries, Updates, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, machine defaults, timers, alerts, image updates, backups, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
+| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines with their defaults, backups, timers and alerts, Resources with volumes, ports, secrets, variables and registries, Updates, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -97,6 +97,12 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   finds out is asked of systemd, never of podman. After a change to any of these files, machines say
   "Incomplete" until alerts are set up again. The address and the token are secrets: they stay in
   `alert.conf` (mode 600), go to `curl` over stdin, and are never sent to the browser.
+- `backups.rs` runs `backup.sh` as a service of the machine's systemd, so that it's finished, and the
+  containers start again, without sooth. The service's name is also what keeps a second one from running.
+  Whatever can be checked is checked before anything is stopped. After the volume was emptied a failure
+  leaves the containers stopped (exit code 3). The files are the only list there is. A copy has a name that
+  isn't a backup's until it's whole. The usual folder is made when needed, a chosen one never is.
+- `volume_size` reads every file of a volume, so ask only for one that someone looks at.
 - `timers.rs` reads timers when asked, because their dates change with every run. The dates come from
   `systemctl list-timers`, never from D-Bus: there some of them are of a clock that only the machine has.
 - `updates.rs` is about podman's own updates. What a run did is read from its log, because the service
@@ -149,10 +155,10 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `cargo run -p server` starts it, with the same `config.toml` and `SOOTH_`
   variables as v1. Use `SOOTH_CONFIG` and another `bind_addr` to try things.
 - Requests read the live models (`Machines`) and never wait for a machine. The
-  exceptions are a unit's log, which is only on the machine, `usage`, `timers`, `alerts`, `updates`, `retry`, `/api/ssh`, and actions.
+  exceptions are a unit's log, which is only on the machine, `usage`, `timers`, `alerts`, `backups`, `updates`, `retry`, `/api/ssh`, and actions.
 - `Machines` can change while it runs. Never keep a list of machines: take
   `find` or `list` each time. After a change the event stream begins again with a snapshot.
-- `config_file.rs` is the only thing that writes `config.toml`, and only `[[machines]]`. It
+- `config_file.rs` is the only thing that writes `config.toml`, and only `[[machines]]` and `backup_dir`. It
   changes the text, so comments and v1's keys stay where they are. If `SOOTH_MACHINES`
   is set nothing can be changed, because that wins at the next start.
 - `ssh.rs` is about machines that sooth doesn't have yet. It never closes a connection it
@@ -177,6 +183,9 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   remove what is used. Values and names come in the body, never in an address.
 - `switch.rs` gives containers another tag. It downloads the image before it writes anything, and
   writes only what `updates::suggestion` gives, if the file still has the text that was looked at.
+  If it's asked to, it backs up volumes after the download, and doesn't switch if that fails.
+- `backups.rs` has one turn for each machine (`Place`), so a second backup waits. It answers with a stream,
+  and goes on if the browser leaves.
 - `images.rs` reads an image's labels. Anyone can write anything there, so a link is put together only
   from the parts that are known, and a version counts only if it fits the tag.
 - `updates.rs` keeps what registries say in memory, for each machine, and asks for it in the background.
@@ -227,6 +236,9 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `updates.ts` decides which group on the Updates page a container is in, and what still counts of
   podman's last run. `pages/updates/review.ts` opens a change of the tag or of `AutoUpdate=` as a review. `decisions` groups what could be switched to a
   later version; `state/switching.svelte.ts` does that and knows how far it is, also while other pages are open.
+- `backups.ts` puts backups into words, and says who is stopped for one. `state/backups.svelte.ts` does them
+  (`jobs`, also while other pages are open) and knows which there are (`Copies`, for as long as a page shows them).
+  `pages/backups/` is what Resources and Machines share.
 - `state/usage.svelte.ts` asks for CPU and memory of what is on screen: attach
   `usage.watch(unit)` to the element that shows them.
 - `pages/apps/filters.svelte.ts` has what the list shows, read from the address. Links
@@ -263,7 +275,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   has the focus goes away for another reason, send it somewhere: at best to `[data-title]`,
   with `ui/focus.ts`.
 - On a touch screen nothing that is typed in may be smaller than 16 px, or an iPhone zooms in.
-- `api/`, `status.ts`, `resources.ts`, `defaults.ts`, `timers.ts`, `highlight.ts`, `editor/suggest.ts`, `jump/find.ts`, `diff.ts`, `templates.ts`, `usage.ts`, `updates.ts` and `log.ts` know nothing about Svelte, so
+- `api/`, `status.ts`, `backups.ts`, `resources.ts`, `defaults.ts`, `timers.ts`, `highlight.ts`, `editor/suggest.ts`, `jump/find.ts`, `diff.ts`, `templates.ts`, `usage.ts`, `updates.ts` and `log.ts` know nothing about Svelte, so
   they can be tested in Node.
 - What is open is in the address, and only there: `router.unit` and `router.query`.
   Build a unit's address with `unitHref`.

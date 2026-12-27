@@ -14,7 +14,10 @@ use crate::{Cmd, Error, Result, Transport, environment};
 pub struct Supplies {
     /// By name.
     pub secrets: Vec<Secret>,
-    /// Why nobody knows which secrets there are, or what was last known of it.
+    /// By name. Those that podman made for one container only, and that go with it,
+    /// aren't in here.
+    pub volumes: Vec<Volume>,
+    /// Why nobody knows which of these there are, or what was last known of it.
     pub problem: Option<String>,
     pub logins: Vec<Login>,
     /// Those someone has set for this user, and all others that quadlets use, as
@@ -30,6 +33,12 @@ pub struct Secret {
     pub changed: String,
     driver: String,
     labels: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Volume {
+    pub name: String,
+    pub driver: String,
 }
 
 /// Where podman can log in by itself, without the password.
@@ -66,13 +75,15 @@ impl Variable {
 /// What the machine said. [`Supplies`] also depend on the quadlets.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Reading {
-    /// Podman's list of secrets. Asked for only once, because that is slow.
+    /// Podman's list of secrets, and on the next line its folder of volumes. Asked for only
+    /// once, because that is slow.
     store: String,
     stamp: Vec<u8>,
     pub(crate) environment: BTreeMap<String, String>,
     /// The names each of its files sets, in the order systemd reads them.
     files: Vec<(String, BTreeSet<String>)>,
     secrets: Vec<Secret>,
+    volumes: Vec<Volume>,
     pub(crate) problem: Option<String>,
     logins: Vec<Login>,
     /// The images that were asked for their ports.
@@ -99,6 +110,7 @@ impl Reading {
         Supplies {
             variables: variables.collect(),
             secrets: self.secrets.clone(),
+            volumes: self.volumes.clone(),
             problem: self.problem.clone(),
             logins: self.logins.clone(),
         }
@@ -110,7 +122,9 @@ impl Reading {
 const PRELUDE: &str = r#"
 c=${XDG_CONFIG_HOME:-$HOME/.config}
 saved=$c/containers/auth.json session=$XDG_RUNTIME_DIR/containers/auth.json e=$c/environment.d
-stamp() { stat -L -c '%n %i %s %y' -- "$store" "${store%/secrets/*}"/*-images/images.json "$saved" "$session" "$e" "$e"/*.conf 2>/dev/null; }
+nl='
+'
+stamp() { stat -L -c '%n %i %s %y' -- "${store%%"$nl"*}" "${store#*"$nl"}" "${store%/secrets/*}"/*-images/images.json "$saved" "$session" "$e" "$e"/*.conf 2>/dev/null; }
 "#;
 
 /// A registry's answer can take a while. Less than the browser waits for ours.
@@ -142,12 +156,12 @@ impl Transport {
         // The stamp comes first: a change in between makes it look old. What is
         // in the logins besides their names stays there.
         let read = r#"
-store=$1 ids= problem=
+store=$1 ids= volumes= problem=
 hide() {
   sed -E 's/"(auth|password|identitytoken|registrytoken)"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"/"\1":""/g' "$1" 2>/dev/null
 }
 if ! command -v podman >/dev/null; then problem='podman is missing on this machine'
-elif [ -z "$store" ]; then store=$(podman info --format '{{.Store.GraphRoot}}/secrets/secrets.json' 2>/dev/null)
+elif [ -z "$store" ]; then store=$(podman info --format '{{.Store.GraphRoot}}/secrets/secrets.json{{"\n"}}{{.Store.VolumePath}}' 2>/dev/null)
 fi
 printf '%s\0' "$store"
 stamp
@@ -156,10 +170,14 @@ if [ -z "$problem" ] && ! ids=$(podman secret ls -q 2>/dev/null); then
   ids= problem=$(podman secret ls -q 2>&1 >/dev/null)
   problem=${problem:-podman secret ls failed}
 fi
+if [ -z "$problem" ] && ! volumes=$(podman volume ls --format json 2>/dev/null); then
+  volumes= problem=$(podman volume ls 2>&1 >/dev/null)
+  problem=${problem:-podman volume ls failed}
+fi
 printf '%s\0' "$problem"
 # One may be gone already. The others are listed all the same.
 [ -z "$ids" ] || podman secret inspect $ids 2>/dev/null
-printf '\0'
+printf '\0%s\0' "$volumes"
 hide "$saved"; printf '\0'
 hide "$session"; printf '\0'
 for f in "$e"/*.conf; do
@@ -175,6 +193,7 @@ exit 0
         let (store, stamp) = (text(next()?), next()?.to_vec());
         let problem = Some(text(next()?)).filter(|p| !p.is_empty());
         let secrets = read_secrets(next()?).map_err(|e| unexpected(&e.to_string()))?;
+        let volumes = read_volumes(next()?).map_err(|e| unexpected(&e.to_string()))?;
         let (saved, session) = (registries(next()?), registries(next()?));
         let mut files = Vec::new();
         while let (Some(name), Some(content)) = (parts.next(), parts.next()) {
@@ -193,6 +212,7 @@ exit 0
             environment,
             files,
             secrets,
+            volumes,
             problem,
             logins: self.logins(saved, session).await?,
             images,
@@ -360,6 +380,28 @@ fn read_secrets(json: &[u8]) -> serde_json::Result<Vec<Secret>> {
     Ok(secrets)
 }
 
+fn read_volumes(json: &[u8]) -> serde_json::Result<Vec<Volume>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Found {
+        name: String,
+        driver: String,
+        #[serde(default)]
+        anonymous: bool,
+    }
+    if json.trim_ascii().is_empty() {
+        return Ok(Vec::new());
+    }
+    // Podman may have none, and says null then.
+    let found: Option<Vec<Found>> = serde_json::from_slice(json)?;
+    let named = found.into_iter().flatten().filter(|found| !found.anonymous);
+    let mut volumes: Vec<_> = named
+        .map(|Found { name, driver, .. }| Volume { name, driver })
+        .collect();
+    volumes.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(volumes)
+}
+
 /// Those in an `auth.json`. None if there is no such file, or it isn't one:
 /// podman can't log in with it either.
 fn registries(json: &[u8]) -> BTreeSet<String> {
@@ -385,6 +427,11 @@ mod tests {
         assert_eq!((&*secrets[0].name, &*secrets[0].driver), ("a", "pass"));
         assert_eq!(secrets[1].labels["k"], "v");
         assert!(read_secrets(b"\n").unwrap().is_empty());
+        let json = br#"[{"Name": "b", "Driver": "local", "Options": {}}, {"Name": "7b", "Driver": "local", "Anonymous": true}, {"Name": "a", "Driver": "image"}]"#;
+        let volumes = read_volumes(json).unwrap();
+        let volumes: Vec<_> = volumes.iter().map(|v| (&*v.name, &*v.driver)).collect();
+        assert_eq!(volumes, [("a", "image"), ("b", "local")]);
+        assert!(read_volumes(b"").unwrap().is_empty() && read_volumes(b"null").unwrap().is_empty());
         let json = br#"{"auths": {"ghcr.io": {"auth": ""}, "a.io/x": {}}, "credHelpers": {}}"#;
         assert_eq!(registries(json).len(), 2);
         assert!(registries(b"").is_empty() && registries(b"no").is_empty());

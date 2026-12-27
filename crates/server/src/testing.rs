@@ -38,6 +38,7 @@ pub(crate) fn snapshot(files: &[(&str, &str, &str)]) -> Snapshot {
             ports: Vec::new(),
             on_host_network: false,
             image: None,
+            volumes: Vec::new(),
         };
         (live.unit.name.clone(), Arc::new(live))
     });

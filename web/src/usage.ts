@@ -33,8 +33,10 @@ export function percent(cpu: number): string {
 }
 
 export function bytes(count: number): string {
+  if (count < 1e5) return `${Math.ceil(count / 1_000)} KB`;
   let [number, unit] = [count / 1e6, "MB"];
   if (number >= 999.5) [number, unit] = [number / 1_000, "GB"];
+  if (number >= 999.5) [number, unit] = [number / 1_000, "TB"];
   return `${number < 9.95 ? number.toFixed(1) : Math.round(number)} ${unit}`;
 }
 

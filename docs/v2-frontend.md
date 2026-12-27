@@ -319,7 +319,7 @@ A menu item that changes the file, such as start at boot, goes straight to step 
 Kinds on the left, with counts and an amber mark where something needs attention;
 the table in the middle; details on the right. All have machine, name and used by.
 
-Built so far: Ports, Secrets, Variables and Registries, at `/resources/secrets/nas/name`. With
+Built so far: Volumes, Ports, Secrets, Variables and Registries, at `/resources/secrets/nas/name`. With
 room for more than the kinds, `/resources` shows the first one. Without much room, the
 details take the place of the table. The filter goes by name, machine and what uses it.
 A name that is needed but doesn't exist has a row too, and **Add** there asks only for the
@@ -351,7 +351,10 @@ an `EnvironmentFile=`, isn't said to be missing.
 - **Back up** and **Restore** first say which containers they stop. "Last backup" is
   the date of the newest file in the machine's backup folder; if that folder can't be
   read it says so, rather than "Never".
-- Sizes are slow to work out. They load after the table does and never delay it.
+- **Restore** offers to back up what is in the volume first, which is ticked. Afterwards it
+  names what uses the volume and isn't running, because only what was up is started again.
+- The size of a volume is slow to work out, so it's asked for only when one is opened.
+- Volumes without a name aren't listed. Deleting a volume isn't built yet.
 
 ### 4.5 New, Updates, Machines, Settings
 
@@ -361,10 +364,11 @@ an `EnvironmentFile=`, isn't said to be missing.
   networks. For a pod, which containers join it.
 - **Updates:** decisions on top, each with release notes and **Review switch**,
   which offers a volume backup and shows the diff. Then a switch and **Run now** per
-  machine, then a table of what each container follows and runs. Built, without the
-  backup: decisions, one for each image with all containers it's about, on any machine.
+  machine, then a table of what each container follows and runs. Built:
+  decisions, one for each image with all containers it's about, on any machine.
   **Review switch** is a dialog with the versions to choose from, a box to tick and a diff
-  for each container, and a reminder that Sooth makes no backup. How far each one is
+  for each container, and one for each of their volumes, ticked, to back it up first. If
+  the backup fails the tag stays. How far each one is
   stands at the top of the page, also after going to another page and back. A card for each machine with its switch, schedule, last run and what has a new
   image. **Update now** says first what restarts. If podman went back to an old image, the
   card says that it will try again each time. Below, the containers in four groups: those
@@ -394,8 +398,9 @@ an `EnvironmentFile=`, isn't said to be missing.
   (built) lists what systemd starts by the clock: when it last ran and how that went, when
   it runs next, and its schedule, in words if it's a usual one. What failed comes first,
   then what runs next. Those that come with the system are shown only if they're on.
-  Later: more in
-  Overview (the backup folder and the space it uses), and a tab for Git syncs
+  **Backups** (built) has the folder, how much room there is, and all backups, also those
+  of volumes that are gone. Another folder can be chosen; what is in the old one stays
+  there. Later: a tab for Git syncs
   (state, last check, **Sync now**, edit, remove, missing secrets).
 - **Settings:** one page. Settings that need a restart say so.
 
@@ -485,7 +490,7 @@ Beyond the API in the architecture plan:
 
 - The model also holds volumes, networks, images, ports, secret *names*, variables,
   registry logins and timers, with who uses what worked out by `crates/quadlet`.
-- On demand: volume and image sizes, running version, activity, one secret's value.
+- On demand: volume and image sizes, backups, running version, activity, one secret's value.
 - CPU and memory: only for visible rows, as in the architecture plan. Overview counts
   its bars as rows.
 
@@ -528,7 +533,6 @@ Settle these when they are built, or mock them up first if they turn out awkward
 - Offering to pull an image that isn't there yet, to find its ports
 - Signing in, and setting the first password
 - Settings on a phone
-- Restoring a volume, and changing the backup folder
 - Empty, loading and offline states
 
 ## 10. Open questions

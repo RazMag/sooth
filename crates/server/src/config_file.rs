@@ -5,7 +5,7 @@ use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use anyhow::{Context, bail, ensure};
-use toml_edit::{DocumentMut, ImDocument, InlineTable, Item, Value};
+use toml_edit::{DocumentMut, ImDocument, InlineTable, Item, TableLike, Value};
 
 use crate::{MachineConfig, MachineId};
 
@@ -75,6 +75,53 @@ pub(crate) fn without(text: &str, name: &MachineId) -> anyhow::Result<String> {
     Ok(format!("{before}{}", &text[end..]))
 }
 
+/// The text with this folder for a machine's backups, or without any.
+pub(crate) fn with_backups(
+    text: &str,
+    id: &MachineId,
+    folder: Option<&str>,
+) -> anyhow::Result<String> {
+    let mut document: DocumentMut = text.parse()?;
+    let is_it = |name: Option<&str>| name == Some(id.as_str());
+    let (table, key): (&mut dyn TableLike, _) = if *id == MachineId::local() {
+        (document.as_table_mut(), "backup_dir")
+    } else {
+        let table = match document.get_mut(KEY) {
+            Some(Item::ArrayOfTables(all)) => all
+                .iter_mut()
+                .find(|table| is_it(table.get("name").and_then(Item::as_str)))
+                .map(|table| table as &mut dyn TableLike),
+            Some(Item::Value(Value::Array(all))) => all
+                .iter_mut()
+                .filter_map(Value::as_inline_table_mut)
+                .find(|table| is_it(table.get("name").and_then(Value::as_str)))
+                .map(|table| table as &mut dyn TableLike),
+            _ => None,
+        };
+        (
+            table.with_context(|| format!("it has no machine called {id}"))?,
+            "backups",
+        )
+    };
+    match folder {
+        // What is behind the old one, such as a note, stays.
+        Some(folder) => match table.get_mut(key).and_then(Item::as_value_mut) {
+            Some(old) => {
+                let decor = old.decor().clone();
+                *old = Value::from(folder);
+                *old.decor_mut() = decor;
+            }
+            None => {
+                table.insert(key, Item::Value(Value::from(folder)));
+            }
+        },
+        None => {
+            table.remove(key);
+        }
+    }
+    Ok(document.to_string())
+}
+
 /// What it says, or nothing if there is no file: all of it can also come from
 /// variables.
 pub(crate) fn read(path: &Path) -> anyhow::Result<String> {
@@ -117,11 +164,44 @@ mod tests {
         MachineConfig {
             name: MachineId::try_from(name.to_string()).unwrap(),
             ssh: ssh.to_string(),
+            backups: None,
         }
     }
 
     const OLD: &str =
         "# Mine.\nbind_addr = \"127.0.0.1:8420\" # only here\n\n[image_tags]\nenabled = true\n";
+
+    #[test]
+    fn a_folder_for_backups() {
+        let id = |name: &str| MachineId::try_from(name.to_string()).unwrap();
+        let local = with_backups(OLD, &id("local"), Some("/mnt/a")).unwrap();
+        assert_eq!(
+            local,
+            OLD.replace("here\n", "here\nbackup_dir = \"/mnt/a\"\n")
+        );
+        assert_eq!(with_backups(&local, &id("local"), None).unwrap(), OLD);
+
+        let nas = with(OLD, &machine("nas", "me@nas")).unwrap();
+        let two = with(&nas, &machine("box", "box")).unwrap();
+        let set = with_backups(&two, &id("nas"), Some("/b")).unwrap();
+        let line = "ssh = \"me@nas\"\n";
+        assert_eq!(set, two.replace(line, &format!("{line}backups = \"/b\"\n")));
+        let noted = set.replace("\"/b\"", "\"/b\" # the big disk");
+        let other = with_backups(&noted, &id("nas"), Some("/c")).unwrap();
+        assert_eq!(other, noted.replace("/b", "/c"));
+        assert_eq!(
+            without(&other, &id("box")).unwrap(),
+            other.replace("\n[[machines]]\nname = \"box\"\nssh = \"box\"\n", "")
+        );
+        assert_eq!(with_backups(&set, &id("nas"), None).unwrap(), two);
+        assert!(with_backups(&two, &id("gone"), Some("/b")).is_err());
+
+        let inline = "machines = [{ name = \"nas\", ssh = \"nas\" }]\n";
+        assert_eq!(
+            with_backups(inline, &id("nas"), Some("/b")).unwrap(),
+            "machines = [{ name = \"nas\", ssh = \"nas\" , backups = \"/b\" }]\n"
+        );
+    }
 
     #[test]
     fn the_rest_of_the_file_stays() {

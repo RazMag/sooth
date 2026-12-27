@@ -1,12 +1,13 @@
 //! Switching containers to another version, on several machines at once.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::Extension;
 use axum::extract::{Path, State};
 use axum::response::Response;
 use futures_util::{StreamExt, stream};
+use host::backups::Job;
 use host::files::FilePath;
 use host::model::{LiveUnit, Snapshot};
 use host::systemd::{Action, Active};
@@ -16,6 +17,7 @@ use tokio::sync::mpsc;
 use crate::App;
 use crate::api::Json;
 use crate::auth::Session;
+use crate::backups::{back_up, volumes};
 use crate::error::ApiError;
 use crate::events::respond;
 use crate::types::{
@@ -43,6 +45,8 @@ pub(crate) async fn switch(
     for switches in by_machine.into_values() {
         let (app, send) = (app.clone(), send.clone());
         tokio::spawn(async move {
+            // Several can use the same one. The first copy is of what was there before all this.
+            let mut copied = BTreeSet::new();
             for switch in switches {
                 let say = |step, problem| {
                     // Nobody may be listening any more.
@@ -56,7 +60,7 @@ pub(crate) async fn switch(
                 let Switch {
                     machine, file, tag, ..
                 } = &switch;
-                match switch_one(&app, &switch, |step| say(step, None)).await {
+                match switch_one(&app, &switch, &mut copied, |step| say(step, None)).await {
                     Ok(()) => {
                         tracing::info!(%machine, %file, %tag, "switched");
                         say(SwitchStep::Done, None);
@@ -78,10 +82,12 @@ pub(crate) async fn switch(
 }
 
 /// Or else what went wrong, and at which step. The quadlet is as before
-/// if that is [`SwitchStep::Downloading`].
+/// if that is [`SwitchStep::Downloading`] or [`SwitchStep::BackingUp`]. `copied` are the
+/// volumes that don't have to be backed up any more.
 async fn switch_one(
     app: &App,
     switch: &Switch,
+    copied: &mut BTreeSet<String>,
     say: impl Fn(SwitchStep),
 ) -> Result<(), (SwitchStep, ApiError)> {
     let Switch {
@@ -89,9 +95,11 @@ async fn switch_one(
         file,
         tag,
         hash,
+        backup,
     } = switch;
     say(SwitchStep::Downloading);
     let prepare = async {
+        volumes(backup)?;
         let (machine, live) = find(app, &Path((machine.clone(), file.clone())))?;
         let transport = machine.transport()?;
         let full = full_name(transport, &live).await?;
@@ -114,6 +122,20 @@ async fn switch_one(
     let (machine, suggested) = prepare
         .await
         .map_err(|why| (SwitchStep::Downloading, why))?;
+
+    let left = backup.iter().filter(|name| !copied.contains(*name));
+    let left: Vec<_> = left.cloned().collect();
+    if !left.is_empty() {
+        say(SwitchStep::BackingUp);
+        let failed = |why| (SwitchStep::BackingUp, why);
+        let one = app.machines.one(&switch.machine).map_err(failed)?;
+        let job = Job::BackUp {
+            volumes: left.clone(),
+        };
+        let done = back_up(&one, &job, |_| ()).await;
+        done.map_err(|why| failed(why.into()))?;
+        copied.extend(left);
+    }
 
     say(SwitchStep::Saving);
     let target = FileName::parse(&suggested.file).ok();

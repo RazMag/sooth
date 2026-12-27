@@ -1,12 +1,12 @@
 // What a machine has for its quadlets, and who uses it. No Svelte here.
 
-import type { Machine, Port, SavedLogin, Secret, Unit, Variable } from "./api/types.ts";
+import type { Backup, Machine, Port, SavedLogin, Secret, Unit, Variable, Volume } from "./api/types.ts";
 import { ago, nameOf } from "./status.ts";
 
-export type ResourceKind = "ports" | "secrets" | "variables" | "registries";
+export type ResourceKind = "volumes" | "ports" | "secrets" | "variables" | "registries";
 
 /** Those that can be added here, without a quadlet. */
-export type SupplyKind = Exclude<ResourceKind, "ports">;
+export type SupplyKind = Exclude<ResourceKind, "volumes" | "ports">;
 
 export interface Resource {
   kind: ResourceKind;
@@ -23,8 +23,22 @@ export interface Resource {
   secret?: Secret;
   variable?: Variable;
   login?: SavedLogin;
+  volume?: Volume;
+  /** The `.volume` that makes it. */
+  quadlet?: Unit;
+  /** A volume's backups, once they are known. */
+  copies?: Copies;
   /** For a port: who opens it, and how. */
   opened?: Opened[];
+}
+
+export interface Copies {
+  /** The newest first. */
+  files: Backup[];
+  /** Why nobody knows which there are. */
+  problem?: Error;
+  /** Such as "Backing up…". */
+  doing?: string;
 }
 
 export interface Opened {
@@ -35,6 +49,8 @@ export interface Opened {
 interface Column {
   label: string;
   cell: (resource: Resource, now: number) => string;
+  /** What is said where there is no room for its label. */
+  alone?: (resource: Resource, now: number) => string;
   /** Where the problem is said instead. */
   problem?: boolean;
 }
@@ -51,8 +67,18 @@ interface About {
   columns: Column[];
 }
 
+/** Whether one can add it here, without a quadlet. */
+export const canAdd = (kind: ResourceKind): kind is SupplyKind => "add" in RESOURCES[kind];
+
 /** In the order of the page. */
-export const RESOURCES: Record<SupplyKind, About & { add: string }> & { ports: About } = {
+export const RESOURCES: Record<SupplyKind, About & { add: string }> & { volumes: About; ports: About } = {
+  volumes: {
+    label: "Volumes",
+    one: "volume",
+    mark: "",
+    what: "Podman keeps the data of containers in volumes. Those without a name aren't listed: podman removes them with their container.",
+    columns: [{ label: "Last backup", cell: (resource, now) => lastBackup(resource, now), alone: (resource, now) => lastBackup(resource, now, true) }],
+  },
   ports: {
     label: "Ports",
     one: "port",
@@ -96,6 +122,16 @@ export const RESOURCES: Record<SupplyKind, About & { add: string }> & { ports: A
 };
 export const KINDS = Object.keys(RESOURCES) as ResourceKind[];
 
+function lastBackup({ machine, volume, copies }: Resource, now: number, alone = false): string {
+  if (!volume) return machine.supplies?.problem ? "Can't tell" : "Not made yet";
+  if (!copies) return "";
+  if (copies.doing) return copies.doing;
+  if (copies.problem) return alone ? "Can't read its backups" : "Can't tell";
+  const last = copies.files[0] && ago(copies.files[0].at, now);
+  if (alone) return last ? `Backed up ${last}` : "No backup";
+  return last ?? "Never";
+}
+
 export const setBy = ({ file, ours }: Variable): string => (ours ? "Sooth" : (file ?? "The system"));
 
 export const openOn = ({ address }: Port): string => (address ? `Only ${address}` : "All addresses");
@@ -123,6 +159,20 @@ function ofMachine(kind: ResourceKind, machine: Machine): Resource[] {
   if (kind === "ports") return ports(machine);
   // Then nobody knows what is missing either.
   if (!supplies) return [];
+  if (kind === "volumes") {
+    const names = new Set([...supplies.volumes.map(({ name }) => name), ...units.flatMap((unit) => unit.volumes)]);
+    return [...names].map((name) => {
+      const all = units.filter((unit) => unit.volumes.includes(name));
+      return {
+        kind,
+        machine,
+        name,
+        volume: supplies.volumes.find((one) => one.name === name),
+        quadlet: all.find((unit) => unit.kind === "volume"),
+        users: all.filter((unit) => unit.kind !== "volume"),
+      };
+    });
+  }
   if (kind === "registries") {
     return supplies.logins.map((login) => ({
       kind,
@@ -170,11 +220,13 @@ function ports(machine: Machine): Resource[] {
 }
 
 /** What a quadlet needs and its machine doesn't have, as far as anyone knows. */
-export function missing({ supplies }: Machine, unit: Unit): { secrets: string[]; variables: string[] } {
-  if (!supplies || supplies.problem) return { secrets: [], variables: [] };
+export function missing({ supplies }: Machine, unit: Unit): { secrets: string[]; variables: string[]; volumes: string[] } {
+  // Podman makes a volume that isn't there, so none is ever missing.
+  if (!supplies || supplies.problem) return { secrets: [], variables: [], volumes: [] };
   const secrets = new Set(supplies.secrets.map(({ name }) => name));
   const variables = new Set(supplies.variables.filter(({ value }) => value !== null).map(({ name }) => name));
   return {
+    volumes: [],
     secrets: unit.secrets.filter((name) => !secrets.has(name)),
     variables: unit.neededVariables.filter((name) => !variables.has(name)),
   };
@@ -197,6 +249,8 @@ export function sentence({ kind, name, machine, users }: Resource): string {
       return `${who} ${needs} the secret ${name}, which isn't on ${machine.id}.`;
     case "variables":
       return `${who} ${uses} the variable ${name}, which isn't set on ${machine.id}.`;
+    case "volumes":
+      return "";
     case "registries":
       return `The login for ${name} on ${machine.id} is gone after a restart.`;
   }

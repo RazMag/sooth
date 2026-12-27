@@ -1,9 +1,11 @@
 <script lang="ts">
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
-  import { onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import type { Machine } from "../../api/types.ts";
-  import { KINDS, RESOURCES, type Resource, type ResourceKind, resources } from "../../resources.ts";
+  import { doing } from "../../backups.ts";
+  import { canAdd, KINDS, RESOURCES, type Resource, type ResourceKind, resources } from "../../resources.ts";
   import { type ResourceAddress, resourceHref, router } from "../../router.svelte.ts";
+  import { Copies, jobs } from "../../state/backups.svelte.ts";
   import { machines } from "../../state/machines.svelte.ts";
   import { screen } from "../../state/screen.svelte.ts";
   import { plural } from "../../status.ts";
@@ -21,10 +23,30 @@
 
   /** With room for more than the kinds, the first one is shown without being asked for. */
   const kind = $derived(address.kind ?? (screen.mid ? KINDS[0] : undefined));
-  const all = $derived(Object.fromEntries(KINDS.map((kind) => [kind, resources(kind, machines.all)])) as Record<ResourceKind, Resource[]>);
+  const live = (machine: Machine) => machines.link !== "lost" && machine.link.state === "online";
+  const all = $derived(Object.fromEntries(KINDS.map((kind) => [kind, resources(kind, machines.all).map(withCopies)])) as Record<ResourceKind, Resource[]>);
   const open = $derived(all[kind ?? "secrets"].find((one) => one.name === address.name && one.machine.id === address.machine));
 
-  const live = (machine: Machine) => machines.link !== "lost" && machine.link.state === "online";
+  const copies = new Copies();
+  onDestroy(() => copies.stop());
+  function withCopies(resource: Resource): Resource {
+    const { kind, name, machine } = resource;
+    const job = kind === "volumes" ? jobs.of(machine.id, name) : undefined;
+    const known = kind === "volumes" ? copies.all[machine.id] : undefined;
+    if (!known && !job) return resource;
+    const { found, failed } = known ?? {};
+    const problem = failed ?? (found?.problem ? new Error(found.problem) : undefined);
+    return { ...resource, copies: { files: found?.files.filter(({ volume }) => volume === name) ?? [], problem, doing: job && !job.over ? doing(job) : undefined } };
+  }
+  /** Those to ask for their backups, and again when something was backed up. */
+  const asking = $derived(
+    kind !== "volumes" ? "[]" : JSON.stringify(machines.all.filter(live).map(({ id }) => [id, jobs.all.filter((job) => job.machine === id && job.over).map((job) => job.id)])),
+  );
+  $effect(() => {
+    const ids = (JSON.parse(asking) as [string, number[]][]).map(([id]) => id);
+    untrack(() => ids.forEach((id) => void copies.load(id)));
+  });
+
   /** Of a machine that is away nobody knows it. */
   const wrong = (kind: ResourceKind) => all[kind].filter((one) => one.problem && live(one.machine));
 
@@ -39,7 +61,7 @@
   const href = (to: ResourceAddress) => resourceHref(to) + (q ? `?${new URLSearchParams({ q })}` : "");
   const reading = $derived(machines.all.filter((m) => m.link.state !== "offline" && !(kind === "ports" ? m.facts : m.supplies)));
   /** Podman isn't asked for the others. */
-  const unread = $derived(kind !== "secrets" && kind !== "registries" ? [] : machines.all.filter((m) => live(m) && m.supplies?.problem));
+  const unread = $derived(kind !== "secrets" && kind !== "registries" && kind !== "volumes" ? [] : machines.all.filter((m) => live(m) && m.supplies?.problem));
 
   let asked = $state.raw<Asked>();
   /** What has just been changed, for as long as it's open. */
@@ -123,20 +145,20 @@
       {@render back({}, "Resources", "mid:hidden")}
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h2 class="text-panel tracking-[-0.015em] outline-none" tabindex="-1" data-title={address.name ? undefined : ""}>{about.label}</h2>
-        {#if kind !== "ports"}
+        {#if canAdd(kind)}
           {const one = $derived(kind)}
           <Button
             look={address.name ? "normal" : "main"}
             disabled={!machines.all.some((m) => live(m) && m.supplies)}
             onclick={() => (asked = { what: "add", kind: one })}
           >
-            {about.add}
+            {RESOURCES[one].add}
           </Button>
         {/if}
       </div>
       <div class="mt-4 flex flex-col gap-4">
         {#each unread as machine (machine.id)}
-          <Notice tone="warn" title={kind === "secrets" ? `Can't read the secrets on ${machine.id}` : `Podman doesn't work on ${machine.id}`}>
+          <Notice tone="warn" title={kind === "secrets" || kind === "volumes" ? `Can't read the ${kind} on ${machine.id}` : `Podman doesn't work on ${machine.id}`}>
             <ErrorText text={machine.supplies!.problem!} />
           </Notice>
         {/each}
@@ -181,6 +203,7 @@
             changed={changed?.machine === address.machine && changed.name === address.name}
             close={href({ kind })}
             ask={(what) => (asked = what)}
+            {copies}
           />
         {/key}
       </section>

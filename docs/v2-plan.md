@@ -57,8 +57,8 @@ Any change that breaks one of these is wrong, however convenient.
 | Host variables | `environment.d` | Unchanged |
 | Secrets, registry logins | podman | Unchanged |
 | Metadata podman has no key for | none | `[X-Sooth]` section, only if it is purely for display |
-| Machine list, login, listen address, GitHub push token | `config.toml` | `config.toml`, where sooth adds and removes only `[[machines]]`; SSH details stay in `~/.ssh/config` |
-| Backup folder, if not `~/sooth-backups` | none | `config.toml`, per machine |
+| Machine list, login, listen address, GitHub push token | `config.toml` | `config.toml`, where sooth changes only `[[machines]]` and `backup_dir`; SSH details stay in `~/.ssh/config` |
+| Backup folder, if not `~/sooth-backups` | none | `config.toml`: `backups` of a machine, `backup_dir` for the one sooth runs on |
 | Volume backups | none | Plain `.tar` files in that folder |
 
 `[X-Sooth]` passes through podman's generator untouched. An unknown key in
@@ -226,6 +226,9 @@ fails if the generated file is out of date.
 | `POST`, `DELETE /api/machines/{m}/registries` | Sign in to a registry, kept after a restart; sign out |
 | `GET .../units/{file}/logs` | Log stream: the last 500 lines, then new ones. Says in the stream why it failed |
 | `GET /api/machines/{m}/updates` | Podman's update timer, what its last run did, which containers have a new image, which series each could follow, which later versions there are, and what each runs now. Never waits for a registry: `checking` says that there is more to come |
+| `GET`, `POST`, `DELETE /api/machines/{m}/backups`, `POST .../backups/restore` | The files in the backup folder; back up volumes; remove a file; put one back into its volume. Backing up and restoring answer with a stream of steps, and are finished if the browser leaves |
+| `PUT /api/machines/{m}/backups/folder` | Another folder for a machine's backups, or the usual one |
+| `GET /api/machines/{m}/volumes/{volume}/size` | How big a volume is. Reads all of it, so only for one that is looked at |
 | `PUT /api/machines/{m}/updates/timer`, `POST .../updates/check`, `POST .../updates/run` | Turn podman's timer on or off; ask the registries again; update now. The last two go on in the background |
 | `GET .../units/{file}/series?tag=…` | Whether that tag is the same image as the newest version it covers |
 | `POST .../units/{file}/updates` | What a container's quadlet, or its `.image`, would be with another tag, or with automatic updates on or off. For the editor: writes nothing |
@@ -415,16 +418,24 @@ user, so the guide says to protect the branch it follows.
     their releases. Otherwise the link goes to the image's page at its registry.
 - **Volume backup** is offered before a major switch, and available for any volume at
   any time. It stops every running container that uses the volume, runs `podman volume
-  export`, and starts them again.
+  export`, and starts them again, with whatever went down with them.
+  - The machine does all of it by itself, in one script that systemd runs, so the
+    containers come up again even if sooth or the connection is gone meanwhile. Only one
+    runs at a time on each machine.
+  - Who uses it is found in the quadlets and by asking podman. A running container that
+    systemd doesn't know can't be started again, so with one of those nothing is done.
   - Files go to `~/sooth-backups` on the machine that has the volume, named
     `<volume>-<date>-<time>.tar`. Each machine can use another folder, such as a second
-    disk or a network drive. Only the user can read them.
+    disk or a network drive. Only the user can read them. A chosen folder that is gone
+    isn't made again: its disk may not be connected.
   - Check first that the folder can be written and has room. Write to a temporary name
     and rename when complete, so a broken copy never looks like a backup. If the backup
     fails, the switch doesn't happen.
   - sooth keeps no list: the files are the list. It never deletes one by itself, and
     shows how much space they use.
-  - **Restore** stops the containers, empties the volume and imports the file.
+  - **Restore** stops the containers, empties the volume and imports the file. That the
+    file is whole is checked before. If it goes wrong after the volume was emptied, the
+    containers stay stopped, so that none starts with half of its data.
     `podman volume import` merges into what is there, so emptying matters. It offers a
     backup of the current contents first.
   - This is for undoing an update. On the same disk it is no replacement for regular
@@ -656,7 +667,11 @@ or updates.
 - [x] Major versions to decide on, Switch, running version, health check hint. Tried with
       real podman, locally and over SSH at once: a switch that worked, one of an `.image`,
       one that didn't start, and one of a file that had changed meanwhile.
-- [ ] Volume backup and restore, with a backup folder per machine.
+- [x] Volume backup and restore, with a backup folder per machine: for each volume in
+      Resources, before a switch, and a tab on each machine. Tried with real podman, locally
+      and over SSH: an app whose new version changed its data and didn't start, brought back
+      with the old tag and the backup; a lost connection while copying; a file that isn't
+      whole; no room; and rootless, where the files keep their owners.
 
 **Done when** a patch update arrives with sooth stopped, and a major switch works
 across two machines.

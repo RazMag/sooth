@@ -11,7 +11,7 @@ const unit = (file: string, sub: string): Unit => ({
   dropIns: [],
   secrets: [],
   variables: [],
-  neededVariables: [],
+  neededVariables: [], volumes: [],
   onHostNetwork: false,
   state: { loaded: true, active: "active", sub },
 });
@@ -45,7 +45,7 @@ test("only what an update names changes", () => {
 });
 
 test("secrets, logins and variables come together", () => {
-  const supplies = { secrets: [], problem: null, logins: [], variables: [] };
+  const supplies = { secrets: [], volumes: [], problem: null, logins: [], variables: [] };
   const now = merge(machine, { ...update, supplies })!;
   expect(now.supplies).toEqual(supplies);
   expect(merge(now, { ...update, since: 5, rev: 6 })?.supplies).toEqual(supplies);

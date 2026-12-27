@@ -9,6 +9,7 @@
 
   const lacks = $derived(missing(machine, unit));
   const all = [
+    { title: "Volumes", kind: "volumes" },
     { title: "Secrets", kind: "secrets" },
     { title: "Variables", kind: "variables" },
   ] as const;
@@ -43,7 +44,7 @@
         {#each unit[kind] as name (name)}
           {const gone = $derived(lacks[kind].includes(name))}
           <li class="flex min-h-11 items-center gap-2 mid:min-h-7">
-            {#if gone || known.has(name)}
+            {#if gone || kind === "volumes" || known.has(name)}
               <a href={resourceHref({ kind, machine: machine.id, name })} class="font-medium text-accent wrap-anywhere hover:underline">{name}</a>
             {:else}
               <span class="wrap-anywhere">{name}</span>

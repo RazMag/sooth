@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { Problem } from "../../api/client.ts";
-  import { unitHref } from "../../router.svelte.ts";
+  import { resourceHref, unitHref } from "../../router.svelte.ts";
   import { type Progress, switching } from "../../state/switching.svelte.ts";
   import { nameOf, type Tone } from "../../status.ts";
   import { STEPS } from "../../updates.ts";
@@ -22,7 +22,11 @@
 
   /** What is true now, whatever went wrong. */
   function title({ step, problem }: Progress): string {
-    if (step === "restarting") return "The tag is changed, but it isn't well";
+    if (step === "restarting") return "The new version didn't start, so the container is down";
+    if (step === "backingUp") {
+      const up = !(problem instanceof Problem && problem.code === "unitFailed");
+      return up ? "The backup didn't work, so nothing was changed" : "The backup is made, but not everything is up again. The tag wasn't changed";
+    }
     if (problem instanceof Problem && problem.code === "notReloaded") return "The tag is changed, but nothing was restarted";
     return "Nothing was changed";
   }
@@ -58,7 +62,15 @@
               <ProblemNotice title={title(one)} problem={one.problem} />
               {#if one.step === "restarting"}
                 <p class="mt-1 max-w-150 text-label text-muted">
-                  Its log may say why. You can put the old tag back in its quadlet, but only if the app can still read its data.
+                  Its log may say why. To go back, put the old tag back in its quadlet.
+                  {#if one.backup.length > 0}
+                    If the app can't read its data any more then, restore the backup of
+                    {#each one.backup as name, i (name)}
+                      {i > 0 ? ", " : ""}<a href={resourceHref({ kind: "volumes", machine: one.machine, name })} class="font-medium text-accent wrap-anywhere hover:underline">{name}</a>
+                    {/each} too.
+                  {:else}
+                    That helps only if the app can still read its data.
+                  {/if}
                 </p>
               {/if}
             </div>

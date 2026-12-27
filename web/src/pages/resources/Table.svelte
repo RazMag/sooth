@@ -65,7 +65,7 @@
             </a>
             {#if compact}
               {const first = $derived(
-                kind === "ports" ? names(users) : problem && columns[0]!.problem ? "" : columns[0]!.cell(resource, clock.now),
+                kind === "ports" ? names(users) : problem && columns[0]!.problem ? "" : (columns[0]!.alone ?? columns[0]!.cell)(resource, clock.now),
               )}
               <div class="truncate text-label text-muted">{[several && machine.id, first].filter(Boolean).join(" · ")}</div>
             {/if}

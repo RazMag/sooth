@@ -5,7 +5,7 @@ import { find } from "./find.ts";
 const unit = (file: string, more: Partial<Unit> = {}): Unit => {
   const state = { loaded: true, active: "active", sub: "running" } as const;
   const kind = file.split(".").pop() as Kind;
-  return { file, folder: "", kind, service: "", image: null, runs: null, imageFrom: null, autoUpdate: null, pod: null, ports: [], dropIns: [], secrets: [], variables: [], neededVariables: [], onHostNetwork: false, state, ...more };
+  return { file, folder: "", kind, service: "", image: null, runs: null, imageFrom: null, autoUpdate: null, pod: null, ports: [], dropIns: [], secrets: [], variables: [], neededVariables: [], volumes: [], onHostNetwork: false, state, ...more };
 };
 const machine = (id: string, units: Unit[]): Machine => ({
   id,
@@ -60,7 +60,7 @@ test("secrets and the like only if asked for", () => {
   const supplies = {
     secrets: [{ name: "caddy-key", changed: "2026-01-01T00:00:00Z" }],
     problem: null,
-    logins: [],
+    volumes: [], logins: [],
     variables: [{ name: "CADDY_DIR", value: "/srv", file: null, ours: false }],
   };
   const labels = (query: string) => find(query, [{ ...all[0]!, supplies }], () => true).targets.map(({ label }) => label);

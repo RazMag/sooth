@@ -184,6 +184,27 @@ fn image_reference(value: &str) -> Option<Reference> {
     quadlet(value, image::quadlet_kind(value)?)
 }
 
+/// The volumes it uses, by the names podman has for them. For a `.volume` it's the one it
+/// makes. Those whose name only systemd knows are left out.
+pub fn volumes(unit: &Unit, all: &[Unit]) -> Vec<String> {
+    if unit.kind() == UnitKind::Volume {
+        return unit.podman_name().into_iter().collect();
+    }
+    let mut names = Vec::new();
+    for reference in references(unit) {
+        let name = match reference {
+            Reference::Volume(name) => Some(name),
+            Reference::Quadlet(file) if file.kind() == UnitKind::Volume => {
+                let made = all.iter().find(|unit| unit.name == file);
+                made.and_then(Unit::podman_name)
+            }
+            _ => None,
+        };
+        names.extend(name.filter(|name| !names.contains(name)));
+    }
+    names
+}
+
 fn volume_reference(source: &str) -> Option<Reference> {
     // Host paths, and names only systemd can fill in.
     if source.is_empty() || source.starts_with(['/', '.', '~', '%', '$']) {
@@ -284,6 +305,22 @@ mod tests {
             ]
         );
         assert_eq!(users("own.volume", &all), ["all.pod"]);
+    }
+
+    #[test]
+    fn volumes_by_the_name_podman_has_for_them() {
+        let all = [
+            unit("data.volume", ""),
+            unit("own.volume", "[Volume]\nVolumeName=shared\n"),
+            unit("odd.volume", "[Volume]\nVolumeName=%u\n"),
+            unit(
+                "web.container",
+                "[Container]\nVolume=own.volume:/a\nVolume=shared:/b\nVolume=/host:/c\nVolume=odd.volume:/d\nVolume=gone.volume:/e\nMount=type=volume,src=data.volume,dst=/f\nNetwork=x.network\n",
+            ),
+        ];
+        assert_eq!(volumes(&all[3], &all), ["shared", "systemd-data"]);
+        assert_eq!(volumes(&all[1], &all), ["shared"]);
+        assert!(volumes(&all[2], &all).is_empty());
     }
 
     #[test]
