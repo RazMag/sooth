@@ -5,6 +5,8 @@ import { type About, keyOf, reads, suggest } from "./suggest.ts";
 const about: About = {
   kind: "container",
   podman: "5.4.2",
+  secrets: () => ["db-password", "key"],
+  variables: () => ["HOME", "TAG"],
   quadlets: () => ["pg.volume", "web.network", "blog.pod", "db.container", "app.build"],
 };
 /** With `|` where the cursor is. */
@@ -62,6 +64,17 @@ test("dependencies take quadlets since podman 5.5", () => {
   expect(labels("[Unit]\nAfter=|")).toBeUndefined();
   expect(labels("[Unit]\nAfter=network.target d|", { podman: "5.5.0" })).toContain("db.container");
   expect(at("[Unit]\nAfter=network.target d|", { podman: "5.5.0" })).toMatchObject({ from: 21, to: 22 });
+});
+
+test("secrets and variables of the machine", () => {
+  expect(labels("[Container]\nSecret=|")).toEqual(["db-password", "key"]);
+  expect(labels("[Container]\nSecret=key,|")).toBeUndefined();
+  expect(at("[Container]\nImage=x:${T|}")).toEqual({
+    from: 10,
+    to: 12,
+    all: [{ label: "HOME", insert: "HOME}" }, { label: "TAG", insert: "TAG}" }],
+  });
+  expect(labels("[Container]\nExec=a $|")).toBeUndefined();
 });
 
 test("values, if there are only a few", () => {

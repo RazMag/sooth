@@ -2,7 +2,8 @@
   import Search from "@lucide/svelte/icons/search";
   import { tick } from "svelte";
   import type { Machine } from "../api/types.ts";
-  import { machineHref, NEW, router, unitHref } from "../router.svelte.ts";
+  import { RESOURCES } from "../resources.ts";
+  import { machineHref, NEW, resourceHref, router, unitHref } from "../router.svelte.ts";
   import { actions } from "../state/actions.svelte.ts";
   import { machines } from "../state/machines.svelte.ts";
   import { statusOf } from "../status.ts";
@@ -33,6 +34,10 @@
         return NEW;
       case "machine":
         return machineHref(target.id);
+      case "resource": {
+        const { kind, machine, name } = target.resource;
+        return resourceHref({ kind, machine: machine.id, name });
+      }
       default:
         return unitHref(
           { machine: target.machine.id, file: target.unit.file },
@@ -131,11 +136,15 @@
               <span class="block truncate text-label text-muted">
                 {[machines.all.length > 1 && target.machine.id, target.unit.image ?? target.unit.kind].filter(Boolean).join(" · ")}
               </span>
+            {:else if target.what === "resource" && machines.all.length > 1}
+              <span class="block truncate text-label text-muted">{target.resource.machine.id}</span>
             {/if}
           </span>
           <span class="shrink-0 text-label text-muted">
             {#if "unit" in target}
               <Status {...statusOf(target.unit.state, target.unit.kind)} old={!live(target.machine)} />
+            {:else if target.what === "resource"}
+              <span class="first-letter:uppercase">{RESOURCES[target.resource.kind].one}</span>
             {:else}
               {{ page: "Page", machine: "Machine", new: "Action" }[target.what]}
             {/if}

@@ -15,6 +15,7 @@ mod folders;
 mod machines;
 mod run;
 mod ssh;
+mod supplies;
 #[cfg(test)]
 mod testing;
 mod types;

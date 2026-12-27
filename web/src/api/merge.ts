@@ -12,6 +12,7 @@ export function merge(machine: Machine, update: Update): Machine | null {
     link: update.link ?? machine.link,
     facts: update.facts ?? machine.facts,
     folder: update.folder ?? machine.folder,
+    supplies: update.supplies ?? machine.supplies,
     units: [...units.values()],
   };
 }

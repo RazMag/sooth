@@ -742,8 +742,7 @@ async fn following_a_machine() {
     println!("a linked folder was noticed after {:?}", began.elapsed());
 
     drop(systemd);
-    machine.stop().await;
-    while follower.next().await.is_some() {}
+    // Not `stop`, which ends the connection that the other tests share.
     unit.remove().await;
     t.remove().await;
 }
@@ -815,6 +814,69 @@ async fn podman() {
 }
 
 /// Nothing to do with the machine under test, but it needs `ssh`.
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn secrets_logins_and_variables() {
+    let transport = machine();
+    let conf = "f=${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/50-sooth.conf\n";
+    let run = async |script: &str| sh(&transport, &format!("{conf}{script}"), &[]).await;
+    let before = run("cat \"$f\" 2>/dev/null; true").await;
+    let machine = Machine::start(Files::new(transport.clone()));
+    let mut follower = machine.follow();
+    let has = |f: &Follower| f.snapshot().supplies.is_some();
+    until(&mut follower, "the supplies", has).await;
+    let now = || machine.snapshot().supplies.clone().unwrap();
+    assert_eq!(now().problem, None);
+
+    let name = format!("sooth-test-{}", std::process::id());
+    let secret = || now().secrets.iter().find(|s| s.name == name).cloned();
+    let value = "it's \"a\" \\n $HOME `x` {{.ID}}\n\n";
+    machine.set_secret(&name, value, false).await.unwrap();
+    assert_eq!(machine.secret_value(&name).await.unwrap(), value);
+    let first = secret().unwrap();
+    let again = machine.set_secret(&name, "2", false).await.unwrap_err();
+    assert!(again.to_string().contains("in use"), "{again}");
+    machine.set_secret(&name, "2", true).await.unwrap();
+    assert_eq!(machine.secret_value(&name).await.unwrap(), "2");
+    assert_ne!(secret().unwrap().changed, first.changed);
+    machine.remove_secret(&name).await.unwrap();
+    assert_eq!(secret(), None);
+
+    let name = format!("SOOTH_TEST_{}", std::process::id());
+    let variable = || now().variables.iter().find(|v| v.name == name).cloned();
+    let value = r#" $HOME ${HOME} $$ "a" 'b' \n `c` # d ; é "#;
+    for value in [value, "x"] {
+        machine.set_variable(&name, Some(value)).await.unwrap();
+        let variable = variable().unwrap();
+        assert_eq!(variable.value.as_deref(), Some(value));
+        assert!(variable.is_ours());
+    }
+    // As older versions of sooth do. It must not win over the file.
+    let set = format!("systemctl --user set-environment {name}=old");
+    run(&set).await;
+    machine.set_variable(&name, Some("new")).await.unwrap();
+    assert_eq!(variable().unwrap().value.as_deref(), Some("new"));
+    run(&set).await;
+    machine.set_variable(&name, None).await.unwrap();
+    assert_eq!(variable(), None);
+    if before.is_empty() {
+        run("rm \"$f\"").await;
+    } else {
+        assert_eq!(run("cat \"$f\"").await, before);
+    }
+
+    // Nothing listens there.
+    let logins = now().logins.clone();
+    let refused = machine.log_in("localhost:1", "me", "geheim").await;
+    let refused = refused.unwrap_err().to_string();
+    assert!(
+        refused.contains("localhost:1") && !refused.contains("geheim"),
+        "{refused}"
+    );
+    assert_eq!(now().logins, logins);
+    // Not `stop`, which ends the connection that the other tests share.
+}
+
 #[tokio::test]
 #[ignore = "needs a machine"]
 async fn nobody_answers() {

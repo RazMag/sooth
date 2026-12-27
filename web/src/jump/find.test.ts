@@ -5,7 +5,7 @@ import { find } from "./find.ts";
 const unit = (file: string, more: Partial<Unit> = {}): Unit => {
   const state = { loaded: true, active: "active", sub: "running" } as const;
   const kind = file.split(".").pop() as Kind;
-  return { file, folder: "", kind, service: "", image: null, pod: null, ports: [], dropIns: [], state, ...more };
+  return { file, folder: "", kind, service: "", image: null, pod: null, ports: [], dropIns: [], secrets: [], variables: [], neededVariables: [], state, ...more };
 };
 const machine = (id: string, units: Unit[]): Machine => ({
   id,
@@ -15,6 +15,7 @@ const machine = (id: string, units: Unit[]): Machine => ({
   facts: null,
   units,
   folder: { folders: [], empty: [], dropIns: [], notText: [], ignored: [] },
+  supplies: null,
 });
 
 const stopped = { loaded: true, active: "inactive", sub: "dead" } as const;
@@ -53,6 +54,19 @@ test("actions only if asked for, and only those that are possible", () => {
   // A name can begin like one.
   expect(labels("rest")).toEqual(["restic"]);
   expect(labels("restart caddy", () => false)).toEqual([]);
+});
+
+test("secrets and the like only if asked for", () => {
+  const supplies = {
+    secrets: [{ name: "caddy-key", changed: "2026-01-01T00:00:00Z" }],
+    problem: null,
+    logins: [],
+    variables: [{ name: "CADDY_DIR", value: "/srv", file: null, ours: false }],
+  };
+  const labels = (query: string) => find(query, [{ ...all[0]!, supplies }], () => true).targets.map(({ label }) => label);
+  expect(labels("")).not.toContain("caddy-key");
+  expect(labels("secret caddy")).toEqual(["caddy-key"]);
+  expect(labels("caddy_d")).toEqual(["CADDY_DIR"]);
 });
 
 test("no more than fit", () => {

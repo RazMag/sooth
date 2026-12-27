@@ -11,7 +11,7 @@ use host::model::{self, LinkState, LiveUnit, Snapshot};
 use host::systemd::{self, Active};
 use host::{Error, SshProblem};
 use quadlet::ports::Mapping;
-use quadlet::{FileName, QuadletFile, UnitKind, env};
+use quadlet::{FileName, QuadletFile, UnitKind, env, refs};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use ts_rs::TS;
@@ -203,6 +203,8 @@ pub(crate) struct Machine {
     pub facts: Option<Facts>,
     pub units: Vec<Unit>,
     pub folder: Folder,
+    /// Null until podman has said what there is.
+    pub supplies: Option<Supplies>,
 }
 
 /// What has changed on a machine. What is missing is as it was.
@@ -225,6 +227,8 @@ pub(crate) struct Update {
     pub removed: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<Folder>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supplies: Option<Supplies>,
 }
 
 #[derive(Debug, Serialize)]
@@ -287,6 +291,54 @@ pub(crate) struct Folder {
     pub ignored: Vec<String>,
 }
 
+/// What quadlets get from the machine besides their files.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Supplies {
+    pub secrets: Vec<Secret>,
+    /// Why nobody knows which secrets there are, or only which there were.
+    pub problem: Option<String>,
+    /// The registries podman can log in to.
+    pub logins: Vec<SavedLogin>,
+    /// Those someone has set for this user, and others that quadlets use.
+    pub variables: Vec<Variable>,
+}
+
+/// A podman secret. Its value is only sent when asked for.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Secret {
+    pub name: String,
+    /// When it got its value, in the form of RFC 3339.
+    pub changed: String,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SavedLogin {
+    pub registry: String,
+    /// Null if podman can't say.
+    pub user: Option<String>,
+    /// Whether the login podman uses is gone after a restart.
+    pub session: bool,
+    /// Whether there is one that isn't. With `session` too, it's another one.
+    pub saved: bool,
+}
+
+/// Something quadlets can use as `${NAME}`.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Variable {
+    pub name: String,
+    /// What services get. Null if systemd hasn't read the file yet.
+    pub value: Option<String>,
+    /// The file in `environment.d` that sets it. Null if it comes from
+    /// somewhere else.
+    pub file: Option<String>,
+    /// Whether that is the one sooth writes. It changes no others.
+    pub ours: bool,
+}
+
 /// A quadlet. Its text isn't part of it: that can hold passwords, and is only
 /// sent when asked for.
 #[derive(Debug, Serialize)]
@@ -307,6 +359,13 @@ pub(crate) struct Unit {
     /// The drop-ins that apply to it, in the order podman adds them.
     #[serde(rename = "dropIns")]
     pub drop_ins: Vec<String>,
+    /// The podman secrets it gets.
+    pub secrets: Vec<String>,
+    /// The variables of the machine it uses.
+    pub variables: Vec<String>,
+    /// Those of them that are empty if the machine doesn't have them.
+    #[serde(rename = "neededVariables")]
+    pub needed_variables: Vec<String>,
     /// Null if systemd can't say, as for a template.
     pub state: Option<UnitState>,
 }
@@ -582,6 +641,41 @@ pub(crate) struct RemoveFolder {
     pub folder: String,
 }
 
+/// A value for a secret or a variable.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SetValue {
+    pub name: String,
+    pub value: String,
+}
+
+/// Which secret or variable.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Named {
+    pub name: String,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SecretValue {
+    pub value: String,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct RegistryLogin {
+    pub registry: String,
+    pub user: String,
+    pub password: String,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct LogOut {
+    pub registry: String,
+}
+
 /// More about [`ErrorCode::Conflict`].
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
@@ -627,6 +721,7 @@ impl Machine {
             facts: snapshot.facts.as_deref().map(Facts::from),
             units: units(snapshot.units.values()),
             folder: snapshot.folder.as_ref().into(),
+            supplies: snapshot.supplies.as_deref().map(Supplies::from),
         }
     }
 }
@@ -642,6 +737,7 @@ impl Update {
             units: units(&update.units),
             removed: strings(&update.removed),
             folder: update.folder.as_deref().map(Folder::from),
+            supplies: update.supplies.as_deref().map(Supplies::from),
         }
     }
 }
@@ -713,6 +809,33 @@ impl From<&model::Folder> for Folder {
     }
 }
 
+impl From<&host::supplies::Supplies> for Supplies {
+    fn from(supplies: &host::supplies::Supplies) -> Self {
+        let secrets = supplies.secrets.iter().map(|secret| Secret {
+            name: secret.name.clone(),
+            changed: secret.changed.clone(),
+        });
+        let logins = supplies.logins.iter().map(|login| SavedLogin {
+            registry: login.registry.clone(),
+            user: login.user.clone(),
+            session: login.session,
+            saved: login.saved,
+        });
+        let variables = supplies.variables.iter().map(|variable| Variable {
+            name: variable.name.clone(),
+            value: variable.value.clone(),
+            file: variable.file.clone(),
+            ours: variable.is_ours(),
+        });
+        Self {
+            secrets: secrets.collect(),
+            problem: supplies.problem.clone(),
+            logins: logins.collect(),
+            variables: variables.collect(),
+        }
+    }
+}
+
 impl From<&LiveUnit> for Unit {
     fn from(live: &LiveUnit) -> Self {
         let unit = &live.whole;
@@ -728,6 +851,9 @@ impl From<&LiveUnit> for Unit {
                 .map(str::to_string),
             ports: live.ports.iter().map(Port::from).collect(),
             drop_ins: strings(&live.drop_ins),
+            secrets: strings(&refs::secrets(unit)),
+            variables: strings(&refs::variables(unit)),
+            needed_variables: strings(&refs::needed_variables(unit)),
             state: live.state.as_ref().map(|state| UnitState {
                 loaded: state.loaded,
                 active: state.active.into(),
@@ -933,6 +1059,10 @@ mod tests {
             LinkProblem,
             Facts,
             Folder,
+            Supplies,
+            Secret,
+            SavedLogin,
+            Variable,
             Unit,
             Port,
             Kind,
@@ -959,6 +1089,11 @@ mod tests {
             RemoveFile,
             RenameFolder,
             RemoveFolder,
+            SetValue,
+            Named,
+            SecretValue,
+            RegistryLogin,
+            LogOut,
             Conflict,
             LogEvent,
             LogLine

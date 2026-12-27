@@ -1,6 +1,6 @@
 <script lang="ts">
   import { unitDetails } from "../../api/client.ts";
-  import type { Unit, UnitDetails } from "../../api/types.ts";
+  import type { Machine, Unit, UnitDetails } from "../../api/types.ts";
   import { highlight, link } from "../../highlight.ts";
   import type { UnitAddress } from "../../router.svelte.ts";
   import { edit } from "../../state/edit.svelte.ts";
@@ -14,15 +14,17 @@
   import LoadProblem from "./LoadProblem.svelte";
   import { finish, type Saved } from "./saving.ts";
   import SavedNotice from "./SavedNotice.svelte";
+  import SupplyLinks from "./SupplyLinks.svelte";
   import UnitLinks from "./UnitLinks.svelte";
 
   interface Props {
     address: UnitAddress;
+    machine: Machine;
     unit: Unit;
     /** Whether the machine can be asked. */
     online: boolean;
   }
-  let { address, unit, online }: Props = $props();
+  let { address, machine, unit, online }: Props = $props();
 
   let details = $state.raw<UnitDetails>();
   let failed = $state.raw<Error>();
@@ -82,6 +84,7 @@
         <Button onclick={begin} disabled={!online}>Edit</Button>
       {/snippet}
     </CodeBox>
+    <SupplyLinks {machine} {unit} {online} />
     {#each [{ title: "Uses", files: details.uses }, { title: "Used by", files: details.usedBy }] as { title, files }}
       {#if files.length > 0}
         <section>

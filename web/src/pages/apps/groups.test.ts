@@ -6,7 +6,7 @@ const unit = (path: string, more: Partial<Unit> = {}): Unit => {
   const [file, folder = ""] = path.split("/").reverse() as [string, string?];
   const state = { loaded: true, active: "active", sub: "running" } as const;
   const kind = file.split(".").pop() as Kind;
-  return { file, folder, kind, service: "", image: null, pod: null, ports: [], dropIns: [], state, ...more };
+  return { file, folder, kind, service: "", image: null, pod: null, ports: [], dropIns: [], secrets: [], variables: [], neededVariables: [], state, ...more };
 };
 
 const machine = (id: string, units: Unit[]): Machine => ({
@@ -17,6 +17,7 @@ const machine = (id: string, units: Unit[]): Machine => ({
   facts: null,
   units,
   folder: { folders: [], empty: [], dropIns: [], notText: [], ignored: [] },
+  supplies: null,
 });
 
 const plain: Filter = { q: "", machine: "", show: "containers", trouble: false, by: "folder" };

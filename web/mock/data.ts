@@ -2,7 +2,7 @@
 // the interface. All names and addresses are invented; keep it that way.
 
 import type {
-  ActiveState, Facts, Kind, Link, LinkProblem, Problem, Unit, UnitState,
+  ActiveState, Facts, Kind, Link, LinkProblem, Problem, SavedLogin, Unit, UnitState, Variable,
 } from "../src/api/types.ts";
 import { SECTION } from "../src/templates.ts";
 
@@ -16,6 +16,13 @@ export interface MockUnit extends Omit<Unit, "dropIns"> {
 /** What a unit has to say: `chatty` until it stops, `unreadable` can't be asked. */
 export type Log = "chatty" | "flood" | "quiet" | "silent" | "unreadable";
 
+export interface MockSupplies {
+  secrets?: { name: string; value: string; changed: string }[];
+  problem?: string;
+  logins?: SavedLogin[];
+  variables?: Variable[];
+}
+
 export interface MockMachine {
   id: string;
   /** How to get there: `me@` and its name if it isn't said. */
@@ -27,6 +34,8 @@ export interface MockMachine {
   emptyFolders?: string[];
   /** Drop-ins and env files, by their path. */
   files?: Record<string, string>;
+  /** None if it isn't said. */
+  supplies?: MockSupplies;
   /** Goes offline and comes back, over and over. */
   drops?: boolean;
   /** What is found when it's tried by hand for the second time, or once its key
@@ -69,14 +78,16 @@ interface More {
 }
 
 /** What sooth reads from the text. A pod's ports are only its own here. */
-export function about(text: string): Pick<MockUnit, "pod" | "ports"> {
+export function about(text: string): Pick<MockUnit, "pod" | "ports" | "secrets" | "variables" | "neededVariables"> {
   const all = (key: string) => [...text.matchAll(new RegExp(`^${key}=(.*)$`, "gm"))].map((found) => found[1]!);
   const ports = all("PublishPort").map((value) => {
     const [rest, protocol = "tcp"] = value.split("/") as [string, string?];
     const [container, host = null] = rest.split(":").reverse() as [string, string?];
     return { host, container, protocol };
   });
-  return { pod: all("Pod")[0] ?? null, ports };
+  const secrets = [...new Set(all("Secret").map((value) => value.split(",")[0]!))].sort();
+  const variables = [...new Set([...text.matchAll(/\$\{(\w+)\}/g)].map((found) => found[1]!))].sort();
+  return { pod: all("Pod")[0] ?? null, ports, secrets, variables, neededVariables: variables };
 }
 
 /** A container with a line or two of its own. */
@@ -111,6 +122,9 @@ WantedBy=default.target
     log: more.log ?? "quiet",
   };
 }
+
+const daysAgo = (days: number) => new Date(Date.now() - days * 24 * HOUR).toISOString();
+const CERTIFICATE = `-----BEGIN PRIVATE KEY-----\n${"TWFkZSB1cCwgYW5kIG5vdCBhIGtleSBhdCBhbGwu\n".repeat(6)}-----END PRIVATE KEY-----\n`;
 
 const JELLYFIN = `# Films and series. The library is on the big disk.
 [Unit]
@@ -162,6 +176,24 @@ function nas(): MockMachine {
     link: { state: "online" },
     facts: facts("nas"),
     emptyFolders: ["archive"],
+    supplies: {
+      secrets: [
+        { name: "backup-password", value: "made-up, too", changed: daysAgo(400) },
+        { name: "caddy-origin-key", value: CERTIFICATE, changed: daysAgo(12) },
+        { name: "cloud-db-password", value: "correct horse battery staple", changed: daysAgo(3) },
+        { name: "smtp-password-nobody-needs-any-more", value: "x", changed: daysAgo(900) },
+      ],
+      logins: [
+        { registry: "ghcr.io", user: "me", session: false, saved: true },
+        { registry: "registry.example.org/some-team", user: "deploy", session: true, saved: false },
+      ],
+      variables: [
+        { name: "BACKUP_DIR", value: "/srv/storage/backup", file: "50-sooth.conf", ours: true },
+        { name: "EDITOR", value: "vim", file: "10-mine.conf", ours: false },
+        { name: "HOME", value: "/home/me", file: null, ours: false },
+        { name: "OLD_DATA_DIR", value: "/srv/data", file: "50-sooth.conf", ours: true },
+      ],
+    },
     files: {
       "media/jellyfin.env": "# Asked for once, by the setup.\nJELLYFIN_ADMIN=me\nJELLYFIN_PASSWORD=not a real one = really\n",
       "media/jellyfin.container.d/gpu.conf": "# The graphics card, for converting films.\n[Container]\nAddDevice=/dev/dri/renderD128\n",
@@ -202,7 +234,7 @@ function nas(): MockMachine {
       }),
       ...[
         ["nextcloud", "docker.io/library/nextcloud:31-apache", "./db.env"],
-        ["nextcloud-db", "docker.io/library/postgres:16", "./db.env"],
+        ["nextcloud-db", "docker.io/library/postgres:16", "./db.env\nSecret=cloud-db-password,type=env,target=POSTGRES_PASSWORD"],
         // It has a line podman can't read.
         ["nextcloud-redis", "docker.io/library/redis:7-alpine", "./redis.env"],
       ].map(([name, image, file]) =>
@@ -217,11 +249,18 @@ function nas(): MockMachine {
         "registry.example.org/some-team/with-a-long-name/and-an-image-with-a-long-name-too:2026.12.24-alpine",
         { state: STOPPED },
       ),
-      unit("caddy.container", "docker.io/library/caddy:2", { log: "chatty" }),
+      unit("caddy.container", "docker.io/library/caddy:2", {
+        log: "chatty",
+        text: having("docker.io/library/caddy:2", "Secret=caddy-origin-key,target=/etc/origin.pem\nVolume=${HOME}/sites:/srv:ro"),
+      }),
       unit("dns.container", "docker.io/pihole/pihole:latest", {
         text: having("docker.io/pihole/pihole:latest", "PublishPort=53:53\nPublishPort=53:53/udp\nPublishPort=8053:80\nEnvironmentFile=./dns.env\nEnvironmentFile=/etc/dns.env %t/dns.env"),
       }),
-      unit("backup.container", "docker.io/restic/restic:0.18", { state: STOPPED, log: "unreadable" }),
+      unit("backup.container", "docker.io/restic/restic:0.18", {
+        state: STOPPED,
+        log: "unreadable",
+        text: having("docker.io/restic/restic:0.18", "Secret=backup-password,target=/run/password\nVolume=${BACKUP_DIR}:/repo\nVolume=${BACKUP_SOURCE}:/data:ro"),
+      }),
     ],
   };
 }
@@ -231,6 +270,10 @@ function vps(): MockMachine {
     id: "vps",
     link: { state: "online" },
     facts: facts("vps", { system: "Fedora CoreOS 43", podman: "5.7.0", systemd: "258", selinux: true }),
+    supplies: {
+      secrets: [{ name: "cloud-db-password", value: "another one", changed: daysAgo(30) }],
+      logins: [{ registry: "ghcr.io", user: "me", session: true, saved: true }],
+    },
     units: [
       unit("web/website.container", "ghcr.io/example/website:3", { log: "chatty" }),
       unit("web/analytics.container", "ghcr.io/plausible/community-edition:v3"),
@@ -315,6 +358,7 @@ export const SCENARIOS = {
       id: "no-podman",
       link: { state: "online" },
       facts: facts("no-podman", { podman: null, generator: false }),
+      supplies: { problem: "podman is missing on this machine" },
       units: [unit("web.container", "docker.io/library/caddy:2", { state: state("inactive", "dead", false), log: "silent" })],
     },
   ],

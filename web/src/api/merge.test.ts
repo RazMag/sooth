@@ -9,6 +9,9 @@ const unit = (file: string, sub: string): Unit => ({
   service: file.replace(".container", ".service"),
   image: null, pod: null, ports: [],
   dropIns: [],
+  secrets: [],
+  variables: [],
+  neededVariables: [],
   state: { loaded: true, active: "active", sub },
 });
 
@@ -20,6 +23,7 @@ const machine: Machine = {
   facts: null,
   units: [unit("a.container", "running"), unit("b.container", "running")],
   folder: { folders: [], empty: [], dropIns: [], notText: [], ignored: [] },
+  supplies: null,
 };
 
 const update: Update = { machine: "local", since: 4, rev: 5, units: [], removed: [] };
@@ -37,6 +41,13 @@ test("only what an update names changes", () => {
   ]);
   expect(now?.link).toEqual(machine.link);
   expect(machine.units).toHaveLength(2);
+});
+
+test("secrets, logins and variables come together", () => {
+  const supplies = { secrets: [], problem: null, logins: [], variables: [] };
+  const now = merge(machine, { ...update, supplies })!;
+  expect(now.supplies).toEqual(supplies);
+  expect(merge(now, { ...update, since: 5, rev: 6 })?.supplies).toEqual(supplies);
 });
 
 test("an update for another state is refused", () => {

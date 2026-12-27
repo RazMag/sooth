@@ -136,7 +136,7 @@
         {:else if tab === "drop-ins"}
           <DropInsTab {address} {unit} online={!old} />
         {:else}
-          <QuadletTab {address} {unit} online={!old} />
+          <QuadletTab {address} {machine} {unit} online={!old} />
         {/if}
       </div>
     {/key}

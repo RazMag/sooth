@@ -65,6 +65,8 @@
       kind,
       podman: here()?.facts?.podman ?? null,
       quadlets: () => (here()?.units ?? []).map((unit) => unit.file).filter((one) => one !== file),
+      secrets: () => (here()?.supplies?.secrets ?? []).map(({ name }) => name),
+      variables: () => (here()?.supplies?.variables ?? []).map(({ name }) => name),
     };
   }
 

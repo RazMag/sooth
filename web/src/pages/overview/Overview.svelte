@@ -1,12 +1,19 @@
 <script lang="ts">
-  import { machineHref } from "../../router.svelte.ts";
+  import { KINDS, resources, sentence } from "../../resources.ts";
+  import { machineHref, resourceHref } from "../../router.svelte.ts";
   import { machines } from "../../state/machines.svelte.ts";
   import { counts, health, linkStatus, plural, running as runs } from "../../status.ts";
+  import Notice from "../../ui/Notice.svelte";
   import Status from "../../ui/Status.svelte";
   import MachineNotice from "../MachineNotice.svelte";
 
   const old = $derived(machines.link === "lost");
   const { running, failed } = $derived(counts(machines.all));
+  /** What will fail later, if nobody looks at it. */
+  const later = $derived.by(() => {
+    const online = old ? [] : machines.all.filter(({ link }) => link.state === "online");
+    return KINDS.flatMap((kind) => resources(kind, online)).filter(({ problem }) => problem);
+  });
   const known = $derived(machines.all.some((m) => m.facts));
   const headline = $derived(
     failed > 0
@@ -21,6 +28,22 @@
     {#each machines.all as machine (machine.id)}
       <MachineNotice {machine} />
     {/each}
+    {#if later.length > 0}
+      <Notice tone="warn" title="{plural(later.length, "thing")} will go wrong later">
+        <ul class="mt-1">
+          {#each later as one (`${one.kind} ${one.machine.id}/${one.name}`)}
+            <li>
+              <a
+                href={resourceHref({ kind: one.kind, machine: one.machine.id, name: one.name })}
+                class="flex min-h-11 items-center wrap-anywhere hover:underline mid:min-h-7"
+              >
+                {sentence(one)}
+              </a>
+            </li>
+          {/each}
+        </ul>
+      </Notice>
+    {/if}
   </div>
   <ul class="mt-4 grid gap-4 mid:grid-cols-2 wide:grid-cols-3">
     {#each machines.all as machine (machine.id)}

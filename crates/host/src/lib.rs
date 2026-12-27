@@ -10,6 +10,7 @@
 //! to date for as long as it exists.
 
 mod command;
+mod environment;
 mod error;
 mod host_key;
 mod machine;
@@ -24,6 +25,7 @@ pub mod files;
 pub mod journal;
 pub mod model;
 pub mod podman;
+pub mod supplies;
 pub mod systemd;
 
 pub use command::{Cmd, Output};

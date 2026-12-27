@@ -50,6 +50,7 @@ type ListedUnit = (
 trait Manager {
     fn subscribe(&self) -> zbus::Result<()>;
     fn reload(&self) -> zbus::Result<()>;
+    fn unset_environment(&self, names: &[&str]) -> zbus::Result<()>;
     fn start_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
     fn stop_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
     fn restart_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
@@ -408,6 +409,11 @@ impl Systemd {
             .map(|e| e.split_once('=').unwrap_or((e, "")))
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect())
+    }
+
+    /// Forgets the value a program has set, but not one from a file.
+    pub async fn unset_variable(&self, name: &str) -> Result<()> {
+        Ok(self.manager.unset_environment(&[name]).await?)
     }
 
     /// Everything that changes from now on. Read the states after calling

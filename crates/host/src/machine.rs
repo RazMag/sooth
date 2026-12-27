@@ -20,9 +20,10 @@ use tokio::time::Instant;
 use crate::facts::Facts;
 use crate::files::{FilePath, Files, Revision, Stamp, Tree, WriteError};
 use crate::model::{LinkState, LiveUnit, Snapshot, Update};
+use crate::supplies::{Login, Reading, Supplies};
 use crate::systemd::{Action, Active, Change, Changes, Systemd, UnitState};
 use crate::watch::FolderWatch;
-use crate::{Cmd, Error, Result, SshProblem, Transport};
+use crate::{Cmd, Error, Result, SshProblem, Transport, environment};
 
 /// How often to look for changed files, while someone follows the machine and
 /// while nobody does.
@@ -252,6 +253,88 @@ impl Machine {
         .await
     }
 
+    /// Makes a secret, or gives one another value if `replace` says so. Neither
+    /// this nor any other change here restarts anything.
+    pub async fn set_secret(&self, name: &str, value: &str, replace: bool) -> Result<()> {
+        let old = |s: &Supplies| s.secrets.iter().find(|s| s.name == name).cloned();
+        let before = self.snapshot().supplies.as_deref().and_then(old);
+        let replaced = before.as_ref().filter(|_| replace);
+        let transport = self.transport()?;
+        transport.set_secret(name, value, replaced).await?;
+        self.shown(|s| old(s).is_some_and(|now| before.as_ref() != Some(&now)))
+            .await;
+        Ok(())
+    }
+
+    /// The value of a secret. It's kept nowhere.
+    pub async fn secret_value(&self, name: &str) -> Result<String> {
+        self.transport()?.secret_value(name).await
+    }
+
+    pub async fn remove_secret(&self, name: &str) -> Result<()> {
+        self.transport()?.remove_secret(name).await?;
+        self.shown(|s| s.secrets.iter().all(|s| s.name != name))
+            .await;
+        Ok(())
+    }
+
+    /// Logs in to a registry, for good. Podman asks the registry first.
+    pub async fn log_in(&self, registry: &str, user: &str, password: &str) -> Result<()> {
+        self.transport()?.log_in(registry, user, password).await?;
+        let is_it = |l: &Login| l.registry == registry && l.saved && !l.session;
+        self.shown(|s| {
+            let login = s.logins.iter().find(|l| is_it(l));
+            login.is_some_and(|l| l.user.as_deref() == Some(user))
+        })
+        .await;
+        Ok(())
+    }
+
+    pub async fn log_out(&self, login: &Login) -> Result<()> {
+        self.transport()?.log_out(login).await?;
+        self.shown(|s| s.logins.iter().all(|l| l.registry != login.registry))
+            .await;
+        Ok(())
+    }
+
+    /// Gives a variable a value, or none, in the file sooth writes. Systemd knows
+    /// it at once, and services when they start the next time. For systemd an
+    /// empty value is none.
+    pub async fn set_variable(&self, name: &str, value: Option<&str>) -> Result<(), ChangeError> {
+        let systemd = self.systemd().map_err(WriteError::from)?;
+        let folder = self.files.transport().environment_folder().await;
+        let folder = folder.map_err(WriteError::from)?;
+        let files = Files::at(self.files.transport().clone(), &folder);
+        let Some(path) = FilePath::parse(environment::FILE) else {
+            return Ok(());
+        };
+        let old = files.read(&path).await.map_err(WriteError::from)?;
+        let text = old.as_deref().unwrap_or_default();
+        let new = match value {
+            Some(value) => environment::with(text, name, value),
+            None => environment::without(text, name),
+        };
+        if new != text {
+            let revision = old.as_deref().map(Revision::of);
+            files.write(&path, &new, revision.as_ref()).await?;
+        }
+        // One that a program has set over D-Bus would win over the file.
+        let unset = systemd.unset_variable(name).await;
+        unset.map_err(ChangeError::NotReloaded)?;
+        reload(&systemd, self.follow(), |s| {
+            let now = s.reading.as_ref().and_then(|r| r.environment.get(name));
+            now.map(String::as_str) == value
+        })
+        .await
+    }
+
+    /// Has the supplies read again, and waits until the change is in there.
+    async fn shown(&self, is_shown: impl Fn(&Supplies) -> bool) {
+        let follower = self.follow();
+        self.shared.look.notify_one();
+        wait_for(follower, |s| s.supplies.as_deref().is_some_and(&is_shown)).await;
+    }
+
     /// To run something else. [`Error::Offline`] if there is no connection.
     pub fn transport(&self) -> Result<&Transport> {
         self.online()?;
@@ -312,15 +395,19 @@ async fn stop(systemd: &Systemd, service: &ServiceName) -> Result<(), ChangeErro
 /// snapshot too.
 async fn reload(
     systemd: &Systemd,
-    mut follower: Follower,
+    follower: Follower,
     is_shown: impl Fn(&Snapshot) -> bool,
 ) -> Result<(), ChangeError> {
     systemd.reload().await.map_err(ChangeError::NotReloaded)?;
+    wait_for(follower, is_shown).await;
+    Ok(())
+}
+
+async fn wait_for(mut follower: Follower, is_shown: impl Fn(&Snapshot) -> bool) {
     // Someone else may have changed it once more, so it can't be for ever.
     let shown =
         async { while !is_shown(follower.snapshot()) && follower.next().await.is_some() {} };
     let _ = tokio::time::timeout(SHOWN, shown).await;
-    Ok(())
 }
 
 fn unit_at<'a>(snapshot: &'a Snapshot, path: &FilePath) -> Option<&'a Unit> {
@@ -378,6 +465,8 @@ struct Shared {
     /// Someone has begun to follow.
     followed: Notify,
     retry: Notify,
+    /// The supplies may have changed.
+    look: Notify,
     /// Goes up when an attempt to connect has worked or failed, or when the
     /// facts were read again.
     attempts: watch::Sender<u64>,
@@ -391,6 +480,7 @@ impl Shared {
             snapshot: watch::Sender::new(Arc::new(Snapshot::new())),
             followed: Notify::new(),
             retry: Notify::new(),
+            look: Notify::new(),
             attempts: watch::Sender::new(0),
             stopped: watch::Sender::new(false),
         }
@@ -423,12 +513,10 @@ impl Shared {
         self.snapshot.send_if_modified(|current| {
             let mut next = Snapshot::clone(current);
             edit(&mut next);
-            if next.changes_since(current).is_empty() {
-                return false;
-            }
-            next.rev += 1;
+            let is_news = !next.changes_since(current).is_empty();
+            next.rev += u64::from(is_news);
             *current = Arc::new(next);
-            true
+            is_news
         });
     }
 }
@@ -443,6 +531,10 @@ trait Connect: Send + Sync + 'static {
 }
 
 trait Session: Send + Sync {
+    /// What the supplies are read with, beside everything else.
+    type Source: Source;
+
+    fn source(&self) -> Self::Source;
     /// The next thing to happen, or why the connection was lost. Has to be
     /// safe to use in `select!`.
     fn next(&mut self) -> impl Future<Output = Result<Event>> + Send;
@@ -457,6 +549,14 @@ trait Session: Send + Sync {
     ) -> impl Future<Output = Result<BTreeMap<ServiceName, UnitState>>> + Send;
 }
 
+trait Source: Send + Sync {
+    /// `None` if nothing has changed since the `last` time.
+    fn supplies(
+        &self,
+        last: Option<&Reading>,
+    ) -> impl Future<Output = Result<Option<Reading>>> + Send;
+}
+
 #[derive(Debug)]
 enum Event {
     Systemd(Change),
@@ -469,8 +569,12 @@ async fn run<C: Connect>(connect: C, shared: Arc<Shared>) {
     loop {
         let why = match connect.connect().await {
             Ok((session, facts, tree)) => {
-                let Err(why) = keep_up(&shared, session, facts, tree).await;
-                why
+                let source = session.source();
+                let up = keep_up(&shared, session, facts, tree);
+                tokio::select! {
+                    Err(why) = up => why,
+                    never = keep_supplied(&shared, source) => match never {},
+                }
             }
             Err(why) => why,
         };
@@ -531,6 +635,27 @@ impl Retry {
     }
 }
 
+/// Keeps the supplies up to date. By itself, because podman can take long, and a
+/// podman that doesn't work is no reason to know nothing else of a machine.
+async fn keep_supplied<S: Source>(shared: &Shared, source: S) -> Infallible {
+    let mut last: Option<Arc<Reading>> = None;
+    loop {
+        match source.supplies(last.as_deref()).await {
+            Ok(None) => {}
+            Ok(Some(new)) => last = Some(Arc::new(new)),
+            Err(why) => {
+                // The rest is as it was last seen.
+                let mut old = last.as_deref().cloned().unwrap_or_default();
+                old.problem = Some(why.to_string());
+                last = Some(Arc::new(old));
+            }
+        }
+        shared.edit(|s| s.supply(last.clone()));
+        // Each look for changed files sets this off too.
+        shared.look.notified().await;
+    }
+}
+
 /// Keeps the snapshot up to date until something fails, and says what. Any
 /// failure counts as a lost connection: connecting again reads everything, so
 /// nothing can stay wrong unnoticed.
@@ -547,7 +672,7 @@ async fn keep_up<S: Session>(
     next.set_states(&session.states(&next.services()).await?);
     next.facts = Some(Arc::new(facts));
     next.link = LinkState::Online;
-    shared.edit(|s| *s = next);
+    shared.edit(|s| s.take_over(next));
     shared.attempted();
 
     loop {
@@ -561,6 +686,7 @@ async fn keep_up<S: Session>(
             () = shared.retry.notified() => {
                 let facts = Arc::new(session.facts().await?);
                 shared.edit(|s| s.facts = Some(facts));
+                shared.look.notify_one();
                 shared.attempted();
                 continue;
             }
@@ -592,6 +718,7 @@ async fn keep_up<S: Session>(
             continue;
         }
 
+        shared.look.notify_one();
         // Nobody reloads systemd without a reason, and a changed file is the
         // usual one.
         let now = session.stamp().await?;
@@ -611,7 +738,7 @@ async fn keep_up<S: Session>(
             next.set_tree(tree);
         }
         next.set_states(&session.states(&next.services()).await?);
-        shared.edit(|s| *s = next);
+        shared.edit(|s| s.take_over(next));
     }
 }
 
@@ -651,7 +778,28 @@ impl Connect for Real {
     }
 }
 
+struct RealSource {
+    systemd: Arc<Systemd>,
+    transport: Transport,
+}
+
+impl Source for RealSource {
+    async fn supplies(&self, last: Option<&Reading>) -> Result<Option<Reading>> {
+        let environment = self.systemd.environment().await?;
+        self.transport.supplies(environment, last).await
+    }
+}
+
 impl Session for RealSession {
+    type Source = RealSource;
+
+    fn source(&self) -> RealSource {
+        RealSource {
+            systemd: self.systemd.clone(),
+            transport: self.files.transport().clone(),
+        }
+    }
+
     async fn next(&mut self) -> Result<Event> {
         let touched = async {
             match &mut self.watch {

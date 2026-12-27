@@ -216,9 +216,12 @@ fails if the generated file is out of date.
 | `POST`, `PUT /api/ssh/key` | The key a machine shows; trust the one with this fingerprint |
 | `POST /api/machines`, `DELETE /api/machines/{m}` | Add a machine to `config.toml`, whether or not it can be reached; forget it. Everyone's event stream then begins again with a snapshot |
 | `POST /api/machines/{m}/linger` | Let its services run while nobody is logged in |
+| `POST`, `PUT`, `DELETE /api/machines/{m}/secrets`, `POST .../secrets/value` | Add, replace or remove a secret; its value, never kept by the browser. Names are in the body, not in the address. `inUse` if a quadlet needs it |
+| `POST`, `PUT`, `DELETE /api/machines/{m}/variables` | The same for a variable that sooth sets in `environment.d/50-sooth.conf`, never another one |
+| `POST`, `DELETE /api/machines/{m}/registries` | Sign in to a registry, kept after a restart; sign out |
 | `GET .../units/{file}/logs` | Log stream: the last 500 lines, then new ones. Says in the stream why it failed |
 | `GET /api/updates`, `POST /api/updates/switch` | Update list, change a tag |
-| `.../machines/{m}/{secrets,registries,environment,syncs}` | Host pages |
+| `.../machines/{m}/syncs` | Git syncs |
 
 Errors share one shape: `{ code, message, details }`. State-changing requests
 need the session cookie (`HttpOnly`, `SameSite=Strict`), a JSON content type
@@ -560,9 +563,8 @@ fails, change section 5.2 before phase 5; nothing earlier depends on it.
       Reading was checked against podman's generator, which differs from v1 in several
       ways; `AGENTS.md` lists them. Not ported: v1's pod tree helpers, which the new Apps
       list doesn't need.
-- [x] `host`: both transports, systemd, files, podman, journal. Secrets,
-      registry logins, `environment.d` and image update checks follow with
-      their pages.
+- [x] `host`: both transports, systemd, files, podman, journal. Image update checks
+      follow with their page.
 - [x] Live model, event stream, login, API errors.
       **Done**, tried with this machine and the phase 0 server, including a connection
       that is cut and a server that reboots with the app open.
@@ -593,7 +595,10 @@ or updates.
       machine sooth runs on: a new key, a refused login, a changed key, another key than
       the one that was compared. Turning on lingering has only been seen to fail there,
       without logind. A machine can't be renamed: remove it and add it again.
-- [ ] Secrets, registries and environment per machine.
+- [x] Secrets, registries and environment per machine. **Done**, as the first three kinds
+      in Resources, tried on this machine and over SSH, with a small registry that asks for
+      a password. What a quadlet needs and its machine doesn't have is marked in Apps,
+      Overview and Resources. A secret or variable that is used can't be removed.
 - [ ] Ports with conflicts; timers; machine defaults; alerts.
 
 **Done when** v1's host pages work for every machine.

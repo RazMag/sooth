@@ -8,10 +8,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type {
   Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
-  Event, FileText, HostKey, Link, LinkProblem, LogEvent, LogLine, Machine, Move, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder,
-  RenameFolder, Save, SaveFile, SshAddress, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, Usage,
+  Event, FileText, HostKey, Link, LinkProblem, LogEvent, LogLine, LogOut, Machine, Move, Named, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder,
+  RegistryLogin, RenameFolder, Save, SaveFile, SetValue, SshAddress, Supplies, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, Usage,
 } from "../src/api/types.ts";
-import { about, facts, offline, type MockMachine, type MockUnit, type Scenario, SCENARIOS, unit as newUnit } from "./data.ts";
+import { about, facts, offline, type MockMachine, type MockSupplies, type MockUnit, type Scenario, SCENARIOS, unit as newUnit } from "./data.ts";
 
 const HOUR = 3_600_000;
 const BEGAN = Date.now();
@@ -165,6 +165,7 @@ class Mock {
         facts: mock.facts,
         units: mock.units.map((unit) => sent(mock, unit)),
         folder: folderOf(mock),
+        supplies: suppliesOf(mock),
       };
     });
     return { type: "snapshot", machines };
@@ -186,7 +187,7 @@ class Mock {
     if ((++machine.tries >= 2 || trusted) && mock.solved && mock.link.state !== "online") {
       mock.link = ONLINE;
       mock.facts = mock.solved;
-      this.#update(machine, { link: mock.link, facts: mock.facts });
+      this.#update(machine, { link: mock.link, facts: mock.facts, supplies: suppliesOf(mock) ?? undefined });
     }
     return true;
   }
@@ -258,6 +259,14 @@ class Mock {
       };
     });
     return { at, units };
+  }
+
+  /** Changes what a machine has for its quadlets. */
+  async supply(id: string, change: (supplies: MockSupplies) => void) {
+    await new Promise((done) => setTimeout(done, 500));
+    const machine = this.#machines.find(({ mock }) => mock.id === id)!;
+    change((machine.mock.supplies ??= {}));
+    this.#update(machine, { supplies: suppliesOf(machine.mock) ?? undefined });
   }
 
   machine(id: string): MockMachine | undefined {
@@ -429,6 +438,11 @@ class Mock {
       this.#update(machine, { units: [sent(machine.mock, unit)] });
     }
   }
+}
+
+function suppliesOf({ facts, supplies = {} }: MockMachine): Supplies | null {
+  const { secrets = [], problem = null, logins = [], variables = [] } = supplies;
+  return facts && { secrets: secrets.map(({ name, changed }) => ({ name, changed })), problem, logins, variables };
 }
 
 const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -655,6 +669,48 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
     else if (/=\.\//.test(body.text.replace(/^EnvironmentFile=.*$/gm, ""))) found.changed = [there.unit.service];
     await new Promise((done) => setTimeout(done, 300));
     return json(response, 200, found);
+  }
+
+  const supplied = /^(POST|PUT|DELETE) \/api\/machines\/([^/]+)\/(secrets|variables|registries)(\/value)?$/.exec(route);
+  if (supplied) {
+    const [method, id, kind] = [supplied[1], decodeURIComponent(supplied[2]!), supplied[3]!];
+    const machine = mock.machine(id);
+    const body = JSON.parse(await read(request)) as Named & SetValue & RegistryLogin & LogOut;
+    if (machine?.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    const { secrets = [], variables = [], logins = [] } = machine.supplies ?? {};
+    const { name, value, registry } = body;
+    const others = <T extends { name: string }>(all: T[]) => all.filter((one) => one.name !== name);
+    if (supplied[4]) {
+      await new Promise((done) => setTimeout(done, 300));
+      const secret = secrets.find((one) => one.name === name);
+      if (!secret) return refuse(response, 404, "notFound", `there is no secret ${name}`);
+      return json(response, 200, { value: secret.value });
+    }
+    if (kind === "registries") {
+      if (method === "POST" && body.password === "wrong") {
+        await new Promise((done) => setTimeout(done, 1_000));
+        const said = `podman login failed: Error: logging into "${registry}": invalid username/password`;
+        return refuse(response, 500, "machine", said);
+      }
+      await mock.supply(id, (supplies) => {
+        supplies.logins = logins.filter((one) => one.registry !== registry);
+        if (method === "POST") supplies.logins.push({ registry, user: body.user, session: false, saved: true });
+      });
+      return response.writeHead(204).end();
+    }
+    const isSecret = kind === "secrets";
+    const there = (isSecret ? secrets : variables).some((one) => one.name === name);
+    if (method === "POST" && there) return refuse(response, 409, "exists", `there is a secret called ${name} already`);
+    if (method === "POST" && !(isSecret ? /^[a-z0-9][\w.-]*$/i : /^[a-z_]\w*$/i).test(name)) {
+      const allowed = isSecret ? "'_', '-' and '.'" : "'_', but no digit first";
+      return refuse(response, 400, "badRequest", `"${name}" can't be used as a name: use letters, digits${isSecret ? ", " : " and "}${allowed}`);
+    }
+    await mock.supply(id, (supplies) => {
+      const gone = method === "DELETE";
+      if (isSecret) supplies.secrets = [...others(secrets), ...(gone ? [] : [{ name, value, changed: new Date().toISOString() }])];
+      else supplies.variables = [...others(variables), ...(gone ? [] : [{ name, value, file: "50-sooth.conf", ours: true }])];
+    });
+    return response.writeHead(204).end();
   }
 
   const beside = /^(GET|POST|PUT|DELETE) \/api\/machines\/([^/]+)\/(?:units\/([^/]+)\/env|(files|folders)(\/check|\/move)?)$/.exec(route);
