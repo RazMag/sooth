@@ -12,7 +12,6 @@ publish = false
 [workspace.dependencies]
 quadlet = { path = "crates/quadlet" }
 host = { path = "crates/host" }
-sync = { path = "crates/sync" }
 anyhow = "1.0.104"
 argon2 = "0.6.0"
 axum = { version = "0.8.9", features = ["macros"] }
@@ -79,3 +78,6 @@ zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 [dev-dependencies]
 sha2 = "0.11.0"
 tempfile = "3.27.0"
+
+# None: `workspace.lints` is for v2. V1 has its own rule in src/main.rs.
+[lints]

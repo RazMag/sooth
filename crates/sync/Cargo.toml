@@ -6,7 +6,3 @@ publish.workspace = true
 
 [lints]
 workspace = true
-
-[dependencies]
-host.workspace = true
-quadlet.workspace = true
