@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use quadlet::image::{image_line, image_name};
 use quadlet::ports::{self, Known, UnitPort};
-use quadlet::{FileName, FolderPath, QuadletFile, ServiceName, Unit, dropins};
+use quadlet::{FileName, FolderPath, QuadletFile, ServiceName, Unit, UnitKind, dropins};
 
 use crate::Error;
 use crate::facts::Facts;
@@ -64,6 +65,32 @@ pub struct LiveUnit {
     pub ports: Vec<UnitPort>,
     /// Whether it shares the machine's network, by itself or through its pod.
     pub on_host_network: bool,
+    /// What a container runs. `None` for anything else.
+    pub image: Option<Image>,
+}
+
+/// The image a container runs, which another quadlet can decide.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    /// As podman knows it.
+    pub name: String,
+    /// The quadlet to change for another tag: the container's own, or its `.image`.
+    /// `None` if there is no such line, as for what is built on the machine.
+    pub from: Option<FileName>,
+}
+
+impl Image {
+    pub fn of(container: &Unit, all: &[Unit]) -> Option<Self> {
+        if container.kind() != UnitKind::Container {
+            return None;
+        }
+        Some(Self {
+            name: image_name(container, all)?.to_string(),
+            from: image_line(container, all)
+                .ok()
+                .map(|line| line.unit.name.clone()),
+        })
+    }
 }
 
 /// What is in the quadlet folder besides the quadlets.
@@ -220,10 +247,11 @@ impl Snapshot {
                 drop_ins,
                 ports: Vec::new(),
                 on_host_network: false,
+                image: None,
             };
             self.units.insert(live.unit.name.clone(), Arc::new(live));
         }
-        self.set_ports();
+        self.relate();
         self.folder = Arc::new(Folder {
             folders: tree.folders,
             empty: tree.empty,
@@ -247,12 +275,12 @@ impl Snapshot {
         let supplies = reading.as_ref().map(|reading| reading.supplies(units));
         self.supplies = supplies.map(Arc::new);
         self.reading = reading;
-        self.set_ports();
+        self.relate();
     }
 
-    /// Works out who can be reached where. Without a reading that is only what
-    /// the files say.
-    fn set_ports(&mut self) {
+    /// Works out what a quadlet's others decide about it: who can be reached where,
+    /// and which image it runs. Without a reading that is only what the files say.
+    fn relate(&mut self) {
         let nothing = Reading::default();
         let reading = self.reading.as_deref().unwrap_or(&nothing);
         let known = Known {
@@ -264,10 +292,13 @@ impl Snapshot {
         for (live, unit) in self.units.values_mut().zip(&all) {
             let ports = found.remove(&unit.name).unwrap_or_default();
             let on_host_network = ports::on_host_network(unit, &all);
-            if live.ports != ports || live.on_host_network != on_host_network {
+            let image = Image::of(unit, &all);
+            if live.ports != ports || live.on_host_network != on_host_network || live.image != image
+            {
                 let live = Arc::make_mut(live);
                 live.ports = ports;
                 live.on_host_network = on_host_network;
+                live.image = image;
             }
         }
     }
@@ -317,7 +348,8 @@ fn applying(unit: &Unit, all: &BTreeMap<FilePath, String>) -> Vec<FilePath> {
     paths.into_iter().filter_map(FilePath::parse).collect()
 }
 
-fn with_drop_ins(unit: &Unit, paths: &[FilePath], texts: &BTreeMap<FilePath, String>) -> Unit {
+/// The quadlet as podman reads it, with these drop-ins.
+pub fn with_drop_ins(unit: &Unit, paths: &[FilePath], texts: &BTreeMap<FilePath, String>) -> Unit {
     let texts = paths.iter().filter_map(|path| texts.get(path));
     let files: Vec<_> = texts.map(|text| QuadletFile::parse(text)).collect();
     Unit {

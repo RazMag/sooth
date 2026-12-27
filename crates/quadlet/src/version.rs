@@ -6,6 +6,10 @@
 //! `16.5-alpine3.21` but not to `17-bookworm`, and `2026.10.2` not to the
 //! floating `2026.10`. Prereleases (`1.2.0-rc1`, `2026.11.0b3`) don't count as
 //! versions, so they are never offered.
+//!
+//! `16` can be a version of its own, or a *series*: a tag that moves on to each new
+//! 16.x. Only the other tags of the registry tell which, so [`is_series`] and
+//! [`series`] want them all.
 
 use std::cmp::Ordering;
 
@@ -181,6 +185,102 @@ pub fn newer(current: &str, tags: &[String]) -> Vec<Candidate> {
     out
 }
 
+/// A tag that moves on to new versions by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Series {
+    pub tag: String,
+    /// The newest version it covers, which it should be the same image as.
+    pub newest: String,
+}
+
+/// A tag taken apart where its version ends and at each dot in it.
+struct Cut<'a> {
+    tag: &'a str,
+    /// Where each part of the version ends.
+    ends: Vec<usize>,
+}
+
+impl<'a> Cut<'a> {
+    /// Only for a tag that has a [`Version`].
+    fn new(tag: &'a str) -> Option<Self> {
+        let parts = Version::parse(tag)?.parts.len();
+        let mut at = tag.find(|c: char| c.is_ascii_digit())?;
+        let mut ends = Vec::new();
+        for _ in 0..parts {
+            at += tag[at..]
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(tag.len() - at);
+            ends.push(at);
+            at += 1;
+        }
+        Some(Self { tag, ends })
+    }
+
+    /// Up to this part, as it's written: `2024.01`.
+    fn up_to(&self, parts: usize) -> &'a str {
+        &self.tag[..self.ends[parts - 1]]
+    }
+
+    fn suffix(&self) -> &'a str {
+        &self.tag[self.ends.last().copied().unwrap_or_default()..]
+    }
+
+    /// The suffix without a version at its end: `-alpine` for `-alpine3.20`.
+    fn plain_suffix(&self) -> &'a str {
+        let is_version = |c: char| c.is_ascii_digit() || c == '.';
+        self.suffix().trim_end_matches(is_version)
+    }
+}
+
+/// Whether this tag moves on to new versions: the registry has more exact ones that
+/// it covers.
+pub fn is_series(tag: &str, tags: &[String]) -> bool {
+    let Some(cut) = Cut::new(tag) else {
+        return false;
+    };
+    let parts = cut.ends.len();
+    tags.iter().filter_map(|t| Cut::new(t)).any(|other| {
+        other.ends.len() > parts
+            && other.up_to(parts) == cut.up_to(parts)
+            && [other.suffix(), other.plain_suffix()].contains(&cut.suffix())
+    })
+}
+
+/// The series this version could follow, of those the registry has, narrowest first:
+/// `1.25-alpine` and `1-alpine` for `1.25.3-alpine3.20`.
+pub fn series(current: &str, tags: &[String]) -> Vec<Series> {
+    let (Some(cut), Some(version)) = (Cut::new(current), Version::parse(current)) else {
+        return Vec::new();
+    };
+    let versions: Vec<(Version, &str)> = tags
+        .iter()
+        .filter_map(|tag| Some((Version::parse(tag)?, tag.as_str())))
+        .collect();
+    let found = (1..cut.ends.len()).rev().filter_map(|parts| {
+        // `16-alpine3.20` gets no more updates once there is a newer Alpine.
+        let names = [cut.plain_suffix(), cut.suffix()].map(|s| format!("{}{s}", cut.up_to(parts)));
+        let tag = names.into_iter().find(|name| tags.contains(name))?;
+        let suffix = &tag[cut.up_to(parts).len()..];
+        let covered = versions.iter().filter(|(other, _)| {
+            other.prefix == version.prefix
+                && other.parts.len() == version.parts.len()
+                && other.parts[..parts] == version.parts[..parts]
+        });
+        // Best one that is built the same way as the series: `16.10-alpine` for
+        // `16-alpine`, as nobody knows which Alpine that has.
+        let alike = |other: &str| Cut::new(other).is_some_and(|c| c.suffix() == suffix);
+        let newest = |tags: &mut dyn Iterator<Item = &(Version, &str)>| {
+            tags.max_by(|(a, _), (b, _)| a.cmp_key(b))
+                .map(|(_, tag)| tag.to_string())
+        };
+        let newest = newest(&mut covered.clone().filter(|(_, tag)| alike(tag)))
+            .or_else(|| newest(&mut covered.filter(|(other, _)| other.shape == version.shape)))
+            .unwrap_or_else(|| current.to_string());
+        Some(Series { tag, newest })
+    });
+    found.collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +413,78 @@ mod tests {
                 ("4.0.10.2544-ls261".into(), Some("4.0.x".into())),
             ]
         );
+    }
+
+    #[test]
+    fn series_to_follow() {
+        let found = |current: &str, all: &[&str]| -> Vec<(String, String)> {
+            let found = series(current, &tags(all)).into_iter();
+            found.map(|s| (s.tag, s.newest)).collect()
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let postgres = [
+            "16",
+            "16-alpine",
+            "16-alpine3.20",
+            "16.4",
+            "16.4-alpine3.20",
+            "16.10",
+            "16.10-alpine3.22",
+            "17",
+            "17.1",
+            "18-rc1",
+            "latest",
+        ];
+        assert_eq!(found("16.4", &postgres), [pair("16", "16.10")]);
+        assert_eq!(
+            found("16.4-alpine3.20", &postgres),
+            [pair("16-alpine", "16.10-alpine3.22")]
+        );
+        assert_eq!(
+            found(
+                "16.4-alpine3.20",
+                &["16-alpine", "16.9-alpine", "16.9-alpine3.23"]
+            ),
+            [pair("16-alpine", "16.9-alpine")]
+        );
+        assert_eq!(
+            found("16.4-alpine3.20", &["16-alpine3.20"]),
+            [pair("16-alpine3.20", "16.4-alpine3.20")]
+        );
+        assert_eq!(
+            found("v1.25.3", &["v1", "v1.25", "v1.25.4", "v1.30.0", "1"]),
+            [pair("v1.25", "v1.25.4"), pair("v1", "v1.30.0")]
+        );
+        // As the tag writes it, not as a number.
+        assert_eq!(
+            found("2024.01.5", &["2024.1", "2024.01"]),
+            [pair("2024.01", "2024.01.5")]
+        );
+        for none in ["16", "17.1-bookworm", "latest", "18-rc1"] {
+            assert_eq!(found(none, &postgres), [], "{none}");
+        }
+        assert_eq!(found("4.0.9.2244-ls257", &["latest", "4"]), []);
+    }
+
+    #[test]
+    fn a_series_or_a_version() {
+        let all = tags(&[
+            "16",
+            "16-alpine",
+            "16.4",
+            "16.4-alpine3.20",
+            "17",
+            "17-bookworm",
+            "17-rc1",
+            "v3",
+            "v3.1",
+        ]);
+        for yes in ["16", "16-alpine", "v3"] {
+            assert!(is_series(yes, &all), "{yes}");
+        }
+        for no in ["16.4", "17", "17-bookworm", "16-bookworm", "3", "latest"] {
+            assert!(!is_series(no, &all), "{no}");
+        }
     }
 
     #[test]

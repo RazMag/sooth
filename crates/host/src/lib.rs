@@ -29,6 +29,7 @@ pub mod podman;
 pub mod supplies;
 pub mod systemd;
 pub mod timers;
+pub mod updates;
 
 pub use command::{Cmd, Output};
 pub use error::{Error, Result, SshProblem};

@@ -11,6 +11,7 @@ use host::journal;
 use host::model::{self, LinkState, LiveUnit, Snapshot};
 use host::systemd::{self, Active};
 use host::timers::{self, Since, When};
+use host::updates::{self, Done};
 use host::{Error, SshProblem};
 use quadlet::ports::{Source, UnitPort, Why};
 use quadlet::{FileName, QuadletFile, UnitKind, env, refs};
@@ -354,6 +355,15 @@ pub(crate) struct Unit {
     pub service: String,
     /// What `Image=` says, which can be another quadlet's file.
     pub image: Option<String>,
+    /// The image a container runs, as podman knows it.
+    pub runs: Option<String>,
+    /// The file with the line that says so: its own, or that of its `.image`. Null if
+    /// there is none, as for an image that is built on the machine.
+    #[serde(rename = "imageFrom")]
+    pub image_from: Option<String>,
+    /// Which new images podman may put in its place by itself.
+    #[serde(rename = "autoUpdate")]
+    pub auto_update: Option<AutoUpdate>,
     /// The file of the pod it's in. It may not exist.
     pub pod: Option<String>,
     /// Where it can be reached.
@@ -418,6 +428,154 @@ pub(crate) struct Answers {
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
 pub(crate) struct Suggestion {
+    pub text: String,
+    pub hash: String,
+    pub suggested: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum AutoUpdate {
+    /// Those of the registry.
+    Registry,
+    /// Only those that are on the machine already.
+    Local,
+}
+
+impl From<quadlet::AutoUpdate> for AutoUpdate {
+    fn from(policy: quadlet::AutoUpdate) -> Self {
+        match policy {
+            quadlet::AutoUpdate::Registry => Self::Registry,
+            quadlet::AutoUpdate::Local => Self::Local,
+        }
+    }
+}
+
+/// What is known about new images on a machine. All times are in milliseconds since
+/// 1970.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, ts(rename_all = "camelCase"))]
+pub(crate) struct ImageUpdates {
+    /// Podman's own timer. Null if podman came without it.
+    pub timer: Option<Timer>,
+    /// Whether podman is at it now.
+    pub running: bool,
+    /// Null if there is nothing about it in the log.
+    pub last: Option<UpdateRun>,
+    /// Why the log can't be read.
+    pub log_problem: Option<String>,
+    /// Whether the registries are being asked. Then the rest is what is known so far.
+    pub checking: bool,
+    /// When podman was last asked what is waiting.
+    pub checked: Option<u64>,
+    /// What the next run would do.
+    pub waiting: Vec<ImageUpdate>,
+    /// What podman said about it, if some of it didn't work.
+    pub problem: Option<String>,
+    /// Those of the containers with a version in their tag, as far as they are known.
+    pub tags: Vec<ContainerTag>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct UpdateRun {
+    pub at: u64,
+    pub updates: Vec<ImageUpdate>,
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct ImageUpdate {
+    pub service: String,
+    /// Null if it isn't one of the quadlets.
+    pub file: Option<String>,
+    pub image: String,
+    pub done: UpdateDone,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum UpdateDone {
+    /// There was nothing new.
+    Nothing,
+    Waiting,
+    Updated,
+    /// The new image didn't start, so the old one runs again.
+    RolledBack,
+    Failed,
+}
+
+impl ImageUpdate {
+    pub(crate) fn new(update: &updates::Update, snapshot: &Snapshot) -> Self {
+        let mut units = snapshot.units.values();
+        let live = units.find(|live| live.service.as_str() == update.service);
+        Self {
+            service: update.service.clone(),
+            file: live.map(|live| live.unit.name.to_string()),
+            image: update.image.clone(),
+            done: match update.done {
+                Done::Nothing => UpdateDone::Nothing,
+                Done::Waiting => UpdateDone::Waiting,
+                Done::Updated => UpdateDone::Updated,
+                Done::RolledBack => UpdateDone::RolledBack,
+                Done::Failed => UpdateDone::Failed,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct ContainerTag {
+    pub file: String,
+    /// Whether the tag moves on to new versions, as `16` does to each 16.x.
+    pub moves: bool,
+    /// Tags that do, which it could have instead. The narrowest comes first.
+    pub follow: Vec<Series>,
+    /// Why the registry's tags aren't known.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Series {
+    pub tag: String,
+    /// The newest version it covers.
+    pub newest: String,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SeriesCheck {
+    pub newest: String,
+    /// Whether both are the same image now. If not, nobody may look after the series.
+    pub same: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SetUpdateTimer {
+    pub on: bool,
+}
+
+/// What is null stays as it is.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct WantedUpdates {
+    pub tag: Option<String>,
+    pub auto: Option<bool>,
+}
+
+/// Like [`Suggestion`], but for this file, which can be that of an `.image`.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct UpdateSuggestion {
+    pub file: String,
     pub text: String,
     pub hash: String,
     pub suggested: String,
@@ -1004,7 +1162,7 @@ impl From<&LinkState> for Link {
     }
 }
 
-fn millis(time: SystemTime) -> u64 {
+pub(crate) fn millis(time: SystemTime) -> u64 {
     let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }
@@ -1085,6 +1243,15 @@ impl From<&LiveUnit> for Unit {
             kind: unit.kind().into(),
             service: live.service.to_string(),
             image: unit.get("Image").map(str::to_string),
+            runs: live.image.as_ref().map(|image| image.name.clone()),
+            image_from: live
+                .image
+                .as_ref()
+                .and_then(|image| Some(image.from.as_ref()?.to_string())),
+            auto_update: (unit.kind() == UnitKind::Container)
+                .then(|| unit.file.auto_update())
+                .flatten()
+                .map(Into::into),
             pod: unit
                 .get("Pod")
                 .filter(|pod| unit.kind() == UnitKind::Container && pod.ends_with(".pod"))
@@ -1361,7 +1528,18 @@ mod tests {
             LogOut,
             Conflict,
             LogEvent,
-            LogLine
+            LogLine,
+            AutoUpdate,
+            ImageUpdates,
+            UpdateRun,
+            ImageUpdate,
+            UpdateDone,
+            ContainerTag,
+            Series,
+            SeriesCheck,
+            SetUpdateTimer,
+            WantedUpdates,
+            UpdateSuggestion
         );
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/api/types.ts");
         if std::env::var_os("UPDATE_TYPES").is_some() {

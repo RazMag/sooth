@@ -26,10 +26,10 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | Crate | State | Contains |
 |---|---|---|
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
-| `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, secrets, registry logins, variables, the live model |
+| `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, secrets, registry logins, variables, podman's own updates, the live model |
 | `crates/sync` | Empty | Git update and applying it |
-| `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, machine defaults, timers, alerts, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines with their defaults, timers and alerts, Resources with ports, secrets, variables and registries, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, machine defaults, timers, alerts, image updates, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
+| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines with their defaults, timers and alerts, Resources with ports, secrets, variables and registries, Updates without major versions, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -77,7 +77,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   in the way of any of them.
 - `LiveUnit.ports` is worked out from all files of a machine, because a pod's ports are
   also those of its members, and from `Reading`: the variables, and the `EXPOSE` of the images
-  in `images_to_ask`. So `set_tree` and `supply` both do it.
+  in `images_to_ask`. `LiveUnit.image` can be in another file too, an `.image`. So `set_tree` and
+  `supply` both call `relate`.
 - `Systemd::usage` asks for three properties of each unit, so ask only for units someone
   sees. It isn't in the snapshot: it changes all the time. Without cgroup v2 systemd
   doesn't count CPU time, unless told to, and `cpu` is `None`.
@@ -96,6 +97,9 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   `alert.conf` (mode 600), go to `curl` over stdin, and are never sent to the browser.
 - `timers.rs` reads timers when asked, because their dates change with every run. The dates come from
   `systemctl list-timers`, never from D-Bus: there some of them are of a clock that only the machine has.
+- `updates.rs` is about podman's own updates. What a run did is read from its log, because the service
+  succeeds even if podman went back to an old image. `waiting_updates` and `tags` ask registries,
+  which can take minutes and has limits.
 - `keep_supplied` in `machine.rs` reads the supplies beside the rest, because podman can be slow. If
   podman fails, `Supplies::problem` says so and the connection stays.
 - `Systemd::act` waits for the job, and after a start for one more second, before
@@ -143,7 +147,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `cargo run -p server` starts it, with the same `config.toml` and `SOOTH_`
   variables as v1. Use `SOOTH_CONFIG` and another `bind_addr` to try things.
 - Requests read the live models (`Machines`) and never wait for a machine. The
-  exceptions are a unit's log, which is only on the machine, `usage`, `timers`, `alerts`, `retry`, `/api/ssh`, and actions.
+  exceptions are a unit's log, which is only on the machine, `usage`, `timers`, `alerts`, `updates`, `retry`, `/api/ssh`, and actions.
 - `Machines` can change while it runs. Never keep a list of machines: take
   `find` or `list` each time. After a change the event stream begins again with a snapshot.
 - `config_file.rs` is the only thing that writes `config.toml`, and only `[[machines]]`. It
@@ -169,6 +173,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   in the folder down. It never restarts anything.
 - `supplies.rs` answers from the snapshot what is used and what is there already, and refuses to
   remove what is used. Values and names come in the body, never in an address.
+- `updates.rs` keeps what registries say in memory, for each machine, and asks for it in the background.
+  It looks again after some hours, after a run of podman's, or when other containers are to be updated.
 - `units::answers` only suggests a text. Whoever changes a quadlet for the user, without them
   typing it, does it this way: `edit.suggest` in `web/` opens it as a review.
 - `beside::own` decides which files are only about one quadlet, and so move and go with it.
@@ -212,6 +218,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `resources.ts` says what the kinds in Resources are, who uses each thing and what is missing. The
   page, Apps, Overview, Ctrl+K and the editor all go by it. A new kind goes into `RESOURCES`: `pages/resources/`
   shows its columns by itself, and has its details in `Details.svelte`. The page is loaded with `import()`.
+- `updates.ts` decides which group on the Updates page a container is in, and what still counts of
+  podman's last run. `pages/updates/review.ts` opens a change of the tag or of `AutoUpdate=` as a review.
 - `state/usage.svelte.ts` asks for CPU and memory of what is on screen: attach
   `usage.watch(unit)` to the element that shows them.
 - `pages/apps/filters.svelte.ts` has what the list shows, read from the address. Links
@@ -248,7 +256,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   has the focus goes away for another reason, send it somewhere: at best to `[data-title]`,
   with `ui/focus.ts`.
 - On a touch screen nothing that is typed in may be smaller than 16 px, or an iPhone zooms in.
-- `api/`, `status.ts`, `resources.ts`, `defaults.ts`, `timers.ts`, `highlight.ts`, `editor/suggest.ts`, `jump/find.ts`, `diff.ts`, `templates.ts`, `usage.ts` and `log.ts` know nothing about Svelte, so
+- `api/`, `status.ts`, `resources.ts`, `defaults.ts`, `timers.ts`, `highlight.ts`, `editor/suggest.ts`, `jump/find.ts`, `diff.ts`, `templates.ts`, `usage.ts`, `updates.ts` and `log.ts` know nothing about Svelte, so
   they can be tested in Node.
 - What is open is in the address, and only there: `router.unit` and `router.query`.
   Build a unit's address with `unitHref`.

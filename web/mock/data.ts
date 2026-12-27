@@ -2,13 +2,13 @@
 // the interface. All names and addresses are invented; keep it that way.
 
 import type {
-  ActiveState, Alerts, Facts, Kind, Link, LinkProblem, Port, Problem, SavedLogin, Timer, Unit, UnitState, Variable,
+  ActiveState, Alerts, ContainerTag, Facts, ImageUpdate, Kind, Link, LinkProblem, Port, Problem, SavedLogin, Timer, Unit, UnitState, Variable,
 } from "../src/api/types.ts";
 import { ALERT } from "../src/defaults.ts";
 import { KINDS, SECTION } from "../src/templates.ts";
 
-/** Which drop-ins it has is worked out from the files, and its ports from all quadlets. */
-export interface MockUnit extends Omit<Unit, "dropIns" | "ports" | "onHostNetwork"> {
+/** Which drop-ins it has is worked out from the files, and its ports and image from all quadlets. */
+export interface MockUnit extends Omit<Unit, "dropIns" | "ports" | "onHostNetwork" | "runs" | "imageFrom"> {
   text: string;
   problems: Problem[];
   log: Log;
@@ -41,6 +41,8 @@ export interface MockMachine {
   alerts?: Alerts;
   /** None if it isn't said. */
   timers?: Timer[];
+  /** Podman's own updates are off if it isn't said, and have never run. */
+  updates?: MockUpdates;
   /** Goes offline and comes back, over and over. */
   drops?: boolean;
   /** What is found when it's tried by hand for the second time, or once its key
@@ -48,7 +50,31 @@ export interface MockMachine {
   solved?: Facts;
 }
 
+export interface MockUpdates {
+  /** Podman came without its timer. */
+  missing?: boolean;
+  on?: boolean;
+  startsAtBoot?: boolean;
+  last?: { at: number; done: Record<string, ImageUpdate["done"]>; problem?: string };
+  /** The files of those with a new image. */
+  waiting?: string[];
+  problem?: string;
+}
+
 const HOUR = 3_600_000;
+
+/** What the registries have, for the images with a version. */
+export const TAGS: Record<string, Partial<ContainerTag> & { stale?: boolean }> = {
+  "docker.io/example/transcoder:2.1": { follow: [{ tag: "2", newest: "2.8" }] },
+  "docker.io/restic/restic:0.18": { moves: true },
+  "docker.io/gitea/act_runner:0.2": { moves: true },
+  "docker.io/koenkk/zigbee2mqtt:2.1.3-alpine": {
+    follow: [{ tag: "2.1-alpine", newest: "2.1.3-alpine" }, { tag: "2-alpine", newest: "2.7.0-alpine" }],
+  },
+  "docker.io/example/library-scan:1.0.4": { follow: [{ tag: "1.0", newest: "1.0.9" }], stale: true },
+};
+/** Not to be had without a login. */
+export const NO_TAGS = "registry.example.org/";
 
 const timer = (name: string, starts: string, more: Partial<Timer>): Timer => ({
   name: `${name}.timer`,
@@ -151,11 +177,12 @@ interface More {
 }
 
 /** What sooth reads from the text. */
-export function about(text: string): Pick<MockUnit, "pod" | "secrets" | "variables" | "neededVariables"> {
+export function about(text: string): Pick<MockUnit, "pod" | "autoUpdate" | "secrets" | "variables" | "neededVariables"> {
   const all = (key: string) => valuesOf(text, key);
   const secrets = [...new Set(all("Secret").map((value) => value.split(",")[0]!))].sort();
   const variables = [...new Set([...text.matchAll(/\$\{(\w+)\}/g)].map((found) => found[1]!))].sort();
-  return { pod: all("Pod")[0] ?? null, secrets, variables, neededVariables: variables };
+  const autoUpdate = all("AutoUpdate").at(-1) === "registry" ? "registry" : null;
+  return { pod: all("Pod")[0] ?? null, autoUpdate, secrets, variables, neededVariables: variables };
 }
 
 const valuesOf = (text: string, key: string) =>
@@ -317,6 +344,14 @@ function nas(): MockMachine {
       ],
     },
     timers: timers(),
+    updates: {
+      on: true,
+      last: {
+        at: clockTime(0, 0, -1),
+        done: { "jellyfin.container": "nothing", "caddy.container": "updated", "dns.container": "nothing", "nextcloud-redis.container": "rolledBack" },
+      },
+      waiting: ["jellyfin.container", "nextcloud-redis.container"],
+    },
     alerts: { state: "on", to: { kind: "ntfy", host: "ntfy.sh", token: false }, curl: true },
     files: {
       ...alertFiles(),
@@ -336,7 +371,8 @@ function nas(): MockMachine {
         log: "flood",
         text: having("docker.io/example/transcoder:2.1", "PublishPort=9000"),
       }),
-      unit("media/library-scan.container", "docker.io/example/library-scan:1", {
+      // Its series isn't kept up to date.
+      unit("media/library-scan.container", "docker.io/example/library-scan:1.0.4", {
         state: state("active", "exited"),
       }),
       unit("media/jellyfin-config.volume", null),
@@ -351,7 +387,7 @@ function nas(): MockMachine {
       }),
       // Fails again however often it's started: see `HOPELESS` in server.ts.
       unit("home/mosquitto.container", "docker.io/library/eclipse-mosquitto:2", { state: FAILED }),
-      unit("home/zigbee2mqtt.container", "docker.io/koenkk/zigbee2mqtt:2", {
+      unit("home/zigbee2mqtt.container", "docker.io/koenkk/zigbee2mqtt:2.1.3-alpine", {
         // Never stays up: see `FLAKY` in server.ts.
         state: state("activating", "auto-restart"),
       }),
@@ -366,7 +402,7 @@ function nas(): MockMachine {
         ["nextcloud", "docker.io/library/nextcloud:31-apache", "./db.env"],
         ["nextcloud-db", "docker.io/library/postgres:16", "./db.env\nSecret=cloud-db-password,type=env,target=POSTGRES_PASSWORD"],
         // It has a line podman can't read.
-        ["nextcloud-redis", "docker.io/library/redis:7-alpine", "./redis.env"],
+        ["nextcloud-redis", "docker.io/library/redis:7-alpine", "./redis.env\nAutoUpdate=registry"],
       ].map(([name, image, file]) =>
         unit(`cloud/${name}.container`, image!, { text: having(image!, `Pod=nextcloud.pod\nEnvironmentFile=${file}`), log: "chatty" }),
       ),
@@ -382,10 +418,10 @@ function nas(): MockMachine {
       ),
       unit("caddy.container", "docker.io/library/caddy:2", {
         log: "chatty",
-        text: having("docker.io/library/caddy:2", "Secret=caddy-origin-key,target=/etc/origin.pem\nVolume=${HOME}/sites:/srv:ro"),
+        text: having("docker.io/library/caddy:2", "AutoUpdate=registry\nSecret=caddy-origin-key,target=/etc/origin.pem\nVolume=${HOME}/sites:/srv:ro"),
       }),
       unit("dns.container", "docker.io/pihole/pihole:latest", {
-        text: having("docker.io/pihole/pihole:latest", "PublishPort=53:53\nPublishPort=53:53/udp\nPublishPort=8053:80\nEnvironmentFile=./dns.env\nEnvironmentFile=/etc/dns.env %t/dns.env"),
+        text: having("docker.io/pihole/pihole:latest", "AutoUpdate=registry\nPublishPort=53:53\nPublishPort=53:53/udp\nPublishPort=8053:80\nEnvironmentFile=./dns.env\nEnvironmentFile=/etc/dns.env %t/dns.env"),
       }),
       unit("backup.container", "docker.io/restic/restic:0.18", {
         state: STOPPED,
@@ -406,7 +442,10 @@ function vps(): MockMachine {
       logins: [{ registry: "ghcr.io", user: "me", session: true, saved: true }],
     },
     units: [
-      unit("web/website.container", "ghcr.io/example/website:3", { log: "chatty" }),
+      unit("web/website.container", "ghcr.io/example/website:3", {
+        log: "chatty",
+        text: having("ghcr.io/example/website:3", "AutoUpdate=registry"),
+      }),
       unit("web/analytics.container", "ghcr.io/plausible/community-edition:v3", {
         text: having("ghcr.io/plausible/community-edition:v3", "Network=host"),
       }),
@@ -485,7 +524,7 @@ export const SCENARIOS = {
       ...never("bare", "missingProgram", "systemd-stdio-bridge is missing on this machine"),
       solved: facts("bare"),
     },
-    { id: "strict", link: { state: "online" }, facts: facts("strict", { linger: false }), units: [], timers: timers().slice(3), alerts: { state: "incomplete", to: { kind: "webhook", host: "wrong.example.org", token: true }, curl: true } },
+    { id: "strict", link: { state: "online" }, facts: facts("strict", { linger: false }), units: [], timers: timers().slice(3), updates: { missing: true }, alerts: { state: "incomplete", to: { kind: "webhook", host: "wrong.example.org", token: true }, curl: true } },
     never("odd", "other", "systemd took longer than 30 s"),
     {
       id: "no-podman",

@@ -64,6 +64,8 @@ pub enum Since {
 /// What systemd says of a timer, without the dates.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TimerUnit {
+    /// Whether there is such a timer. A masked one is there, but can't be used.
+    pub(crate) exists: bool,
     pub(crate) description: String,
     pub(crate) state: String,
     pub(crate) wanted_by: Vec<String>,
@@ -99,6 +101,14 @@ impl Machine {
         });
         let timers = futures_util::stream::iter(timers).buffered(AT_ONCE);
         Ok(timers.filter_map(std::future::ready).collect().await)
+    }
+
+    /// `None` if there is no such timer.
+    pub(crate) async fn one_timer(&self, name: &str) -> Result<Option<Timer>> {
+        let (systemd, transport) = (self.systemd()?, self.transport()?);
+        let (unit, dates) = tokio::try_join!(systemd.timer(name), transport.timer_dates())?;
+        let there = unit.exists;
+        Ok(there.then(|| put_together(name.to_string(), unit, &dates)))
     }
 }
 

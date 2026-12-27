@@ -225,7 +225,11 @@ fails if the generated file is out of date.
 | `POST`, `PUT`, `DELETE /api/machines/{m}/variables` | The same for a variable that sooth sets in `environment.d/50-sooth.conf`, never another one |
 | `POST`, `DELETE /api/machines/{m}/registries` | Sign in to a registry, kept after a restart; sign out |
 | `GET .../units/{file}/logs` | Log stream: the last 500 lines, then new ones. Says in the stream why it failed |
-| `GET /api/updates`, `POST /api/updates/switch` | Update list, change a tag |
+| `GET /api/machines/{m}/updates` | Podman's update timer, what its last run did, which containers have a new image, and which series each could follow. Never waits for a registry: `checking` says that there is more to come |
+| `PUT /api/machines/{m}/updates/timer`, `POST .../updates/check`, `POST .../updates/run` | Turn podman's timer on or off; ask the registries again; update now. The last two go on in the background |
+| `GET .../units/{file}/series?tag=…` | Whether that tag is the same image as the newest version it covers |
+| `POST .../units/{file}/updates` | What a container's quadlet, or its `.image`, would be with another tag, or with automatic updates on or off. For the editor: writes nothing |
+| `POST /api/updates/switch` | Later: change a major version on several machines |
 | `.../machines/{m}/syncs` | Git syncs |
 
 Errors share one shape: `{ code, message, details }`. State-changing requests
@@ -386,9 +390,17 @@ user, so the guide says to protect the branch it follows.
 
 - **Follow a series.** From `16.4`, suggest `16`; from `1.25.3-alpine`, suggest
   `1.25-alpine` or `1-alpine`. Offer only tags the registry has. Then set
-  `AutoUpdate=registry`.
+  `AutoUpdate=registry`. Seen while building it:
+  - With `AutoUpdate=registry` podman refuses to start a container whose image has a
+    short name, so sooth writes the full one.
+  - Some projects have a short tag that they stopped moving. So sooth compares it with
+    the newest version it covers, and says if they differ.
+  - The tag can be in an `.image` that several containers use. Then that file changes.
+  - `AutoUpdate=` counts only from the next restart on, because podman notes it down
+    when it makes the container.
 - **Let podman do it.** sooth enables each machine's `podman-auto-update.timer`
-  and shows its last run and what is pending.
+  and shows its last run and what is pending. Podman leaves out containers that aren't
+  running. If the timer is on for every user of a machine, turning it off takes a mask.
 - **Major versions** appear on the Updates page, grouped by image across
   machines, with a release link when the image provides one. **Switch** edits the
   tag through section 4.4, and pulls the new image before restarting.
@@ -628,8 +640,10 @@ or updates.
 
 ### Phase 4: updates
 
-- [ ] Series suggestions, auto-update timer control, pending and last results.
-- [ ] Updates page, Switch, running version, health check hint.
+- [x] Series suggestions, auto-update timer control, pending and last results: on the
+      Updates page, for each machine and container. Tried with real podman and a registry
+      of its own: following a series, an update that worked, and one that podman took back.
+- [ ] Major versions to decide on, Switch, running version, health check hint.
 - [ ] Volume backup and restore, with a backup folder per machine.
 
 **Done when** a patch update arrives with sooth stopped, and a major switch works

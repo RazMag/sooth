@@ -10,10 +10,12 @@
     act: () => Promise<unknown>;
     /** If it isn't called removing. */
     words?: { title: string; button: string; doing: string };
+    /** Of the button. */
+    look?: "main" | "danger";
     close: () => void;
     children: Snippet;
   }
-  let { title, act, words = { title: "Remove", button: "Remove", doing: "Removing…" }, close, children }: Props = $props();
+  let { title, act, words = { title: "Remove", button: "Remove", doing: "Removing…" }, look = "danger", close, children }: Props = $props();
 
   let busy = $state(false);
   let problem = $state.raw<Error>();
@@ -37,6 +39,6 @@
 
   {#snippet buttons()}
     <Button onclick={close} disabled={busy}>Cancel</Button>
-    <Button look="danger" onclick={remove} {busy}>{busy ? words.doing : words.button}</Button>
+    <Button {look} onclick={remove} {busy}>{busy ? words.doing : words.button}</Button>
   {/snippet}
 </Dialog>

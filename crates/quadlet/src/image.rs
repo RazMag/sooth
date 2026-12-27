@@ -43,6 +43,33 @@ impl ImageRef {
         }
     }
 
+    /// Whether it says which registry it's from. Podman has to look that up for a
+    /// short name such as `nginx`, and refuses to update those by itself.
+    pub fn is_full(&self) -> bool {
+        self.repository
+            .split_once('/')
+            .is_some_and(|(first, _)| first == "localhost" || first.contains(['.', ':']))
+    }
+
+    /// Whether it was made on the machine, so that no registry has it.
+    pub fn is_local(&self) -> bool {
+        self.repository.starts_with("localhost/")
+    }
+
+    /// The full name of a short one, from the names the image has on the machine.
+    pub fn full<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        if self.is_full() {
+            return Some(self.clone());
+        }
+        let end = format!("/{}", self.repository);
+        let mut names = names.into_iter().filter_map(Self::parse);
+        let full = names.find(|name| name.is_full() && name.repository.ends_with(&end))?;
+        Some(Self {
+            repository: full.repository,
+            ..self.clone()
+        })
+    }
+
     /// The same image with another tag, and no digest.
     pub fn with_tag(&self, tag: &str) -> Self {
         Self {
@@ -174,6 +201,31 @@ mod tests {
         assert_eq!(image.version(), None);
         assert_eq!(image.with_tag("1.3").to_string(), "app:1.3");
         assert!(image.with_tag("1.3").version().is_some());
+    }
+
+    #[test]
+    fn short_and_full_names() {
+        let image = |name: &str| ImageRef::parse(name).unwrap();
+        for full in [
+            "docker.io/library/nginx",
+            "localhost/a:1",
+            "registry:5000/a",
+        ] {
+            assert!(image(full).is_full(), "{full}");
+        }
+        for short in ["nginx", "library/nginx:1"] {
+            assert!(!image(short).is_full(), "{short}");
+        }
+        assert!(image("localhost/a").is_local());
+        assert!(!image("localhost:5000/a").is_local());
+
+        let names = ["docker.io/me/mynginx:1", "docker.io/library/nginx:1.25"];
+        let full = |name: &str| image(name).full(names).map(|i| i.to_string());
+        let nginx = Some("docker.io/library/nginx:1".to_string());
+        assert_eq!(full("nginx:1"), nginx);
+        assert_eq!(full("library/nginx:1"), nginx);
+        assert_eq!(full("quay.io/a:1"), Some("quay.io/a:1".to_string()));
+        assert_eq!(full("caddy:2"), None);
     }
 
     #[test]

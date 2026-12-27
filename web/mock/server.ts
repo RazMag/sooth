@@ -8,10 +8,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type {
   Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, Alerts, Answers, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
-  Event, FileText, HostKey, Link, LinkProblem, LogEvent, LogLine, LogOut, Machine, MachineDefault, Move, Named, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder,
-  RegistryLogin, RenameFolder, Save, SaveFile, SetAlerts, SetValue, SshAddress, Suggestion, Supplies, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, Usage,
+  Event, FileText, HostKey, ImageUpdate, ImageUpdates, Link, LinkProblem, LogEvent, LogLine, LogOut, Machine, MachineDefault, Move, Named, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder,
+  RegistryLogin, RenameFolder, Save, SaveFile, SetAlerts, SetUpdateTimer, SetValue, SshAddress, Suggestion, Supplies, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, UpdateSuggestion, Usage, WantedUpdates,
 } from "../src/api/types.ts";
-import { about, alertFiles, facts, offline, type MockMachine, type MockSupplies, type MockUnit, portsOf, type Scenario, SCENARIOS, unit as newUnit } from "./data.ts";
+import { about, alertFiles, facts, offline, type MockMachine, type MockSupplies, type MockUnit, NO_TAGS, portsOf, type Scenario, SCENARIOS, TAGS, unit as newUnit } from "./data.ts";
 
 const HOUR = 3_600_000;
 const BEGAN = Date.now();
@@ -136,6 +136,7 @@ function lookOf(ssh: string): Tested {
 
 class Mock {
   readonly events = new Streams<Event>();
+  readonly #updaters = new Map<string, Updater>();
   #machines: Live[];
   readonly #timers: NodeJS.Timeout[] = [];
   loggedIn = true;
@@ -267,6 +268,12 @@ class Mock {
     const machine = this.#machines.find(({ mock }) => mock.id === id)!;
     change((machine.mock.supplies ??= {}));
     this.#update(machine, { supplies: suppliesOf(machine.mock) ?? undefined });
+  }
+
+  updater(machine: MockMachine): Updater {
+    const there = this.#updaters.get(machine.id) ?? new Updater(this, machine);
+    this.#updaters.set(machine.id, there);
+    return there;
   }
 
   machine(id: string): MockMachine | undefined {
@@ -556,7 +563,84 @@ function check({ file, service }: Pick<MockUnit, "file" | "service">, text: stri
 /** Without what the event stream doesn't have. */
 function sent(mock: MockMachine, unit: MockUnit): Unit {
   const { text: _, problems: __, log: ___, ...rest } = unit;
-  return { ...rest, ...portsOf(mock.units, unit), dropIns: dropInsOf(mock, unit) };
+  return { ...rest, ...portsOf(mock.units, unit), ...imageOf(mock, unit), dropIns: dropInsOf(mock, unit) };
+}
+
+function imageOf({ units }: MockMachine, { kind, image, file }: MockUnit): Pick<Unit, "runs" | "imageFrom"> {
+  if (kind !== "container" || !image) return { runs: null, imageFrom: null };
+  if (!image.endsWith(".image")) return { runs: image, imageFrom: file };
+  const other = units.find((unit) => unit.file === image);
+  return { runs: other?.image ?? null, imageFrom: other?.file ?? null };
+}
+
+/** What podman does by itself on one machine. */
+class Updater {
+  checking = false;
+  checked: number | null = null;
+  running = false;
+
+  constructor(readonly mock: Mock, readonly machine: MockMachine) {}
+
+  check() {
+    if (this.checking) return;
+    this.checking = true;
+    setTimeout(() => ([this.checking, this.checked] = [false, Date.now()]), 2_500);
+  }
+
+  async run() {
+    const { updates = {}, units, id } = this.machine;
+    this.running = true;
+    const mine = units.filter(({ autoUpdate, state }) => autoUpdate && state?.active === "active");
+    const done: Record<string, ImageUpdate["done"]> = {};
+    for (const { file } of mine) {
+      const isNew = updates.waiting?.includes(file);
+      if (isNew) await this.mock.act(id, file, "restart");
+      done[file] = !isNew ? "nothing" : file.includes("redis") ? "rolledBack" : "updated";
+    }
+    this.machine.updates = { ...updates, last: { at: Date.now(), done }, waiting: updates.waiting?.filter((file) => done[file] === "rolledBack") };
+    this.running = false;
+  }
+
+  answer(): ImageUpdates {
+    const { updates = {}, units } = this.machine;
+    if (this.checked === null) this.check();
+    const containers = units.filter(({ kind }) => kind === "container");
+    const about = (file: string, done: ImageUpdate["done"]): ImageUpdate[] => {
+      const unit = units.find((unit) => unit.file === file);
+      return unit ? [{ service: unit.service, file, image: unit.image!, done }] : [];
+    };
+    const midnight = new Date();
+    midnight.setHours(24, 0, 0, 0);
+    return {
+      timer: updates.missing
+        ? null
+        : {
+            name: "podman-auto-update.timer", description: "Podman auto-update timer", starts: "podman-auto-update.service",
+            waitsFor: [{ what: "calendar", at: "*-*-* 00:00:00" }], active: updates.on ? "active" : "inactive",
+            startsAtBoot: updates.startsAtBoot ?? !!updates.on, next: updates.on ? midnight.getTime() : null, last: null, run: null,
+          },
+      running: this.running,
+      last: updates.last
+        ? { at: updates.last.at, updates: Object.entries(updates.last.done).flatMap(([file, done]) => about(file, done)), problem: updates.last.problem ?? null }
+        : null,
+      logProblem: null,
+      checking: this.checking,
+      checked: this.checked,
+      waiting: this.checked === null ? [] : (updates.waiting ?? []).flatMap((file) => about(file, "waiting")),
+      problem: updates.problem ?? null,
+      tags: this.checked === null
+        ? []
+        : containers.flatMap(({ file, image }) => {
+            if (!/:\D?\d/.test(image ?? "")) return [];
+            const problem = image!.startsWith(NO_TAGS)
+              ? "podman search --list-tags failed: 1 error occurred:\n\t* getting repository tags: fetching tags list: unauthorized: authentication required"
+              : null;
+            // A single number is a series, if nothing else is said.
+            const { moves = /:v?\d+(-\w+)?$/.test(image!), follow = [] } = TAGS[image!] ?? {};
+            return [{ file, moves: !problem && moves, follow, problem }];
+          }),
+    };
+  }
 }
 
 function json(response: ServerResponse, status: number, body: unknown) {
@@ -731,6 +815,41 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
     const machine = mock.machine(decodeURIComponent(timed[1]!));
     if (machine?.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
     return json(response, 200, machine.timers ?? []);
+  }
+
+  const updated = /^(GET|PUT|POST) \/api\/machines\/([^/]+)\/updates(?:\/(check|run|timer))?$/.exec(route);
+  if (updated) {
+    const machine = mock.machine(decodeURIComponent(updated[2]!));
+    if (machine?.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    const updater = mock.updater(machine);
+    if (updated[1] === "GET") return json(response, 200, updater.answer());
+    await new Promise((done) => setTimeout(done, 500));
+    if (updated[3] === "check") updater.check();
+    if (updated[3] === "run") void updater.run();
+    if (updated[3] === "timer") {
+      const { on } = JSON.parse(await read(request)) as SetUpdateTimer;
+      machine.updates = { ...machine.updates, on };
+    }
+    return response.writeHead(204).end();
+  }
+
+  const followed = /^(GET|POST) \/api\/machines\/([^/]+)\/units\/([^/]+)\/(series|updates)$/.exec(route);
+  if (followed) {
+    const [id, name] = [followed[2]!, followed[3]!].map(decodeURIComponent) as [string, string];
+    const there = mock.find(id, name);
+    if (there?.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    const { image, text } = there.unit;
+    if (followed[4] === "series") {
+      const tag = new URL(request.url!, "http://mock").searchParams.get("tag");
+      const about = TAGS[image ?? ""];
+      await new Promise((done) => setTimeout(done, 700));
+      return json(response, 200, { newest: about?.follow?.find((one) => one.tag === tag)?.newest, same: !about?.stale });
+    }
+    const { tag, auto } = JSON.parse(await read(request)) as WantedUpdates;
+    let suggested = tag ? text.replace(/^(Image=.*:).*$/m, `$1${tag}`) : text;
+    if (auto) suggested = suggested.replace(/^Image=.*$/m, "$&\nAutoUpdate=registry");
+    if (auto === false) suggested = suggested.replace(/^AutoUpdate=.*\n/m, "");
+    return json(response, 200, { file: name, text, hash: detailsOf(there.unit).hash, suggested } satisfies UpdateSuggestion);
   }
 
   const alerts = /^(GET|PUT|DELETE|POST) \/api\/machines\/([^/]+)\/alerts(\/test)?$/.exec(route);
