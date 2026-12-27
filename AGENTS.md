@@ -29,7 +29,7 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, secrets, registry logins, variables, podman's own updates, the live model |
 | `crates/sync` | Empty | Git update and applying it |
 | `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, machine defaults, timers, alerts, image updates, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines with their defaults, timers and alerts, Resources with ports, secrets, variables and registries, Updates without major versions, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines with their defaults, timers and alerts, Resources with ports, secrets, variables and registries, Updates, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -50,6 +50,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   trusted when offering to delete.
 - `refs::variables` are those podman or systemd fill in from the machine; `needed_variables`
   leaves out what a service may get in another way, and only that may be called missing.
+- `version` reads tags. `series` are those to follow instead of an exact one, `upgrades` the later versions
+  a tag doesn't bring. What a tag means depends on which others there are, so both want all of them.
 - `ports::by_unit` says who can be reached where, who answers in a pod and who else wants the
   port. What the files don't say comes in as `Known`. A value it can't read or fill in is left out.
 - `dropins` says which drop-ins apply and in which order, which of them are about many (`common`), `env` what podman makes of an env
@@ -173,6 +175,10 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   in the folder down. It never restarts anything.
 - `supplies.rs` answers from the snapshot what is used and what is there already, and refuses to
   remove what is used. Values and names come in the body, never in an address.
+- `switch.rs` gives containers another tag. It downloads the image before it writes anything, and
+  writes only what `updates::suggestion` gives, if the file still has the text that was looked at.
+- `images.rs` reads an image's labels. Anyone can write anything there, so a link is put together only
+  from the parts that are known, and a version counts only if it fits the tag.
 - `updates.rs` keeps what registries say in memory, for each machine, and asks for it in the background.
   It looks again after some hours, after a run of podman's, or when other containers are to be updated.
 - `units::answers` only suggests a text. Whoever changes a quadlet for the user, without them
@@ -219,7 +225,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   page, Apps, Overview, Ctrl+K and the editor all go by it. A new kind goes into `RESOURCES`: `pages/resources/`
   shows its columns by itself, and has its details in `Details.svelte`. The page is loaded with `import()`.
 - `updates.ts` decides which group on the Updates page a container is in, and what still counts of
-  podman's last run. `pages/updates/review.ts` opens a change of the tag or of `AutoUpdate=` as a review.
+  podman's last run. `pages/updates/review.ts` opens a change of the tag or of `AutoUpdate=` as a review. `decisions` groups what could be switched to a
+  later version; `state/switching.svelte.ts` does that and knows how far it is, also while other pages are open.
 - `state/usage.svelte.ts` asks for CPU and memory of what is on screen: attach
   `usage.watch(unit)` to the element that shows them.
 - `pages/apps/filters.svelte.ts` has what the list shows, read from the address. Links

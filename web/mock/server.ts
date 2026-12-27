@@ -9,9 +9,9 @@ import type { Plugin } from "vite";
 import type {
   Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, Alerts, Answers, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
   Event, FileText, HostKey, ImageUpdate, ImageUpdates, Link, LinkProblem, LogEvent, LogLine, LogOut, Machine, MachineDefault, Move, Named, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder,
-  RegistryLogin, RenameFolder, Save, SaveFile, SetAlerts, SetUpdateTimer, SetValue, SshAddress, Suggestion, Supplies, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, UpdateSuggestion, Usage, WantedUpdates,
+  RegistryLogin, RenameFolder, Save, SaveFile, SetAlerts, SetUpdateTimer, SetValue, SshAddress, Suggestion, Switch, SwitchEvent, SwitchRequest, SwitchStep, Supplies, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, UpdateSuggestion, Usage, WantedUpdates,
 } from "../src/api/types.ts";
-import { about, alertFiles, facts, offline, type MockMachine, type MockSupplies, type MockUnit, NO_TAGS, portsOf, type Scenario, SCENARIOS, TAGS, unit as newUnit } from "./data.ts";
+import { about, alertFiles, facts, offline, type MockMachine, type MockSupplies, type MockUnit, IMAGES, NO_IMAGE, NO_TAGS, portsOf, type Scenario, SCENARIOS, TAGS, unit as newUnit } from "./data.ts";
 
 const HOUR = 3_600_000;
 const BEGAN = Date.now();
@@ -240,6 +240,24 @@ class Mock {
     if (detailsOf(unit).hash !== hash) return detailsOf(unit);
     this.#write(machineId, unit, text);
     return null;
+  }
+
+  async switch({ machine, file, tag, hash }: Switch, send: (event: SwitchEvent) => void) {
+    const say = (step: SwitchStep, code?: ErrorCode, message = "") =>
+      send({ machine, file, step, problem: code ? { code, message, details: null } : null });
+    say("downloading");
+    await new Promise((done) => setTimeout(done, 3_000));
+    const { unit } = this.find(machine, file)!;
+    const text = unit.text.replace(/^(Image=.*:).*$/m, `$1${tag}`);
+    if (unit.image!.replace(/:[^:/]*$/, `:${tag}`) === NO_IMAGE) {
+      return say("downloading", "machine", `podman pull failed: Error: initializing source docker://${NO_IMAGE}: reading manifest ${tag}: denied`);
+    }
+    say("saving");
+    if (await this.save(machine, file, { text, hash })) return say("saving", "conflict", "the file has changed in the meantime");
+    say("restarting");
+    const problem = unit.state && unit.state.active !== "inactive" ? await this.act(machine, file, "restart") : null;
+    if (problem) say("restarting", "unitFailed", problem);
+    else say("done");
   }
 
   readonly #started = new Map<MockUnit, number>();
@@ -636,9 +654,16 @@ class Updater {
               ? "podman search --list-tags failed: 1 error occurred:\n\t* getting repository tags: fetching tags list: unauthorized: authentication required"
               : null;
             // A single number is a series, if nothing else is said.
-            const { moves = /:v?\d+(-\w+)?$/.test(image!), follow = [] } = TAGS[image!] ?? {};
-            return [{ file, moves: !problem && moves, follow, problem }];
+            const { moves = /:v?\d+(-\w+)?$/.test(image!), follow = [], upgrades = [] } = TAGS[image!] ?? {};
+            return [{ file, image: image!.replace(/:[^:/]*$/, ""), moves: !problem && moves, follow, upgrades, problem }];
           }),
+      images: containers.map(({ file, image, text, state }) => {
+        const { version = null, page = null, health = null } = IMAGES[image ?? ""] ?? {};
+        const up = state?.active === "active";
+        const exact = image && TAGS[image]?.follow ? image.split(":")[1]! : null;
+        const waits = up && text.includes("Notify=healthy");
+        return { file, page, version: up ? (version ?? exact) : null, health: waits ? "waits" : up ? health : null };
+      }),
     };
   }
 }
@@ -731,6 +756,19 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
       const message = await mock.act(unit.machine, unit.file, action);
       const problem = message && { code: "unitFailed", message, details: null };
       response.write(`data: ${JSON.stringify({ unit, problem })}\n\n`);
+    });
+    await Promise.all(each);
+    return response.end();
+  }
+
+  if (route === "POST /api/updates/switch") {
+    const { switches } = JSON.parse(await read(request)) as SwitchRequest;
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    // Those of one machine come one after the other.
+    const each = [...new Set(switches.map(({ machine }) => machine))].map(async (id) => {
+      for (const one of switches.filter(({ machine }) => machine === id)) {
+        await mock.switch(one, (event) => response.write(`data: ${JSON.stringify(event)}\n\n`));
+      }
     });
     await Promise.all(each);
     return response.end();
@@ -845,9 +883,10 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
       await new Promise((done) => setTimeout(done, 700));
       return json(response, 200, { newest: about?.follow?.find((one) => one.tag === tag)?.newest, same: !about?.stale });
     }
-    const { tag, auto } = JSON.parse(await read(request)) as WantedUpdates;
+    const { tag, auto, wait } = JSON.parse(await read(request)) as WantedUpdates;
     let suggested = tag ? text.replace(/^(Image=.*:).*$/m, `$1${tag}`) : text;
     if (auto) suggested = suggested.replace(/^Image=.*$/m, "$&\nAutoUpdate=registry");
+    if (wait) suggested = suggested.replace(/^Image=.*$/m, "$&\nNotify=healthy");
     if (auto === false) suggested = suggested.replace(/^AutoUpdate=.*\n/m, "");
     return json(response, 200, { file: name, text, hash: detailsOf(there.unit).hash, suggested } satisfies UpdateSuggestion);
   }

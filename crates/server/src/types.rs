@@ -14,6 +14,7 @@ use host::timers::{self, Since, When};
 use host::updates::{self, Done};
 use host::{Error, SshProblem};
 use quadlet::ports::{Source, UnitPort, Why};
+use quadlet::version;
 use quadlet::{FileName, QuadletFile, UnitKind, env, refs};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
@@ -477,6 +478,8 @@ pub(crate) struct ImageUpdates {
     pub problem: Option<String>,
     /// Those of the containers with a version in their tag, as far as they are known.
     pub tags: Vec<ContainerTag>,
+    /// All containers.
+    pub images: Vec<ContainerImage>,
 }
 
 #[derive(Debug, Serialize)]
@@ -533,10 +536,15 @@ impl ImageUpdate {
 #[cfg_attr(test, derive(TS))]
 pub(crate) struct ContainerTag {
     pub file: String,
+    /// The image without its tag: `docker.io/library/postgres`.
+    pub image: String,
     /// Whether the tag moves on to new versions, as `16` does to each 16.x.
     pub moves: bool,
     /// Tags that do, which it could have instead. The narrowest comes first.
     pub follow: Vec<Series>,
+    /// Later versions, which it only gets if someone changes the tag. The latest comes
+    /// first, with the best tag for it before others.
+    pub upgrades: Vec<Upgrade>,
     /// Why the registry's tags aren't known.
     pub problem: Option<String>,
 }
@@ -547,6 +555,104 @@ pub(crate) struct Series {
     pub tag: String,
     /// The newest version it covers.
     pub newest: String,
+}
+
+impl From<version::Series> for Series {
+    fn from(version::Series { tag, newest }: version::Series) -> Self {
+        Self { tag, newest }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Upgrade {
+    pub tag: String,
+    /// The version that is now: the tag itself, unless it moves on.
+    pub newest: String,
+    pub moves: bool,
+}
+
+impl From<version::Upgrade> for Upgrade {
+    fn from(from: version::Upgrade) -> Self {
+        let version::Upgrade { tag, newest, moves } = from;
+        Self { tag, newest, moves }
+    }
+}
+
+/// What a container has now, which can be older than its tag.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct ContainerImage {
+    pub file: String,
+    /// Null if it isn't running, or if that can't be told for sure.
+    pub version: Option<String>,
+    pub page: Option<ImagePage>,
+    /// Null if it isn't running, and the quadlet has no check.
+    pub health: Option<HealthCheck>,
+}
+
+/// Where to read about an image.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct ImagePage {
+    pub url: String,
+    /// Whether it lists what is new in each version.
+    pub releases: bool,
+}
+
+/// Whether podman notices that an app starts but doesn't work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum HealthCheck {
+    /// There is no health check.
+    None,
+    /// There is one, but it has started even if that fails.
+    Ignored,
+    /// It counts as started only once it works.
+    Waits,
+}
+
+/// Containers to switch to another version.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SwitchRequest {
+    pub switches: Vec<Switch>,
+}
+
+/// If the tag is in an `.image`, this is for all who use that.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Switch {
+    pub machine: String,
+    /// The container's.
+    pub file: String,
+    pub tag: String,
+    /// From the [`UpdateSuggestion`] that was looked at.
+    pub hash: String,
+}
+
+/// How far one of them is.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SwitchEvent {
+    pub machine: String,
+    pub file: String,
+    pub step: SwitchStep,
+    /// Why it didn't get any further. Nothing more comes about it then.
+    pub problem: Option<ErrorBody>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SwitchStep {
+    /// Until this is over nothing is changed.
+    Downloading,
+    Saving,
+    /// Only those that were up, or had failed.
+    Restarting,
+    Done,
 }
 
 #[derive(Debug, Serialize)]
@@ -569,6 +675,9 @@ pub(crate) struct SetUpdateTimer {
 pub(crate) struct WantedUpdates {
     pub tag: Option<String>,
     pub auto: Option<bool>,
+    /// Whether podman should wait for the health check.
+    #[serde(default)]
+    pub wait: bool,
 }
 
 /// Like [`Suggestion`], but for this file, which can be that of an `.image`.
@@ -1536,6 +1645,14 @@ mod tests {
             UpdateDone,
             ContainerTag,
             Series,
+            Upgrade,
+            ContainerImage,
+            ImagePage,
+            HealthCheck,
+            SwitchRequest,
+            Switch,
+            SwitchEvent,
+            SwitchStep,
             SeriesCheck,
             SetUpdateTimer,
             WantedUpdates,

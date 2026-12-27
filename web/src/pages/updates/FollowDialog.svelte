@@ -39,7 +39,7 @@
   async function submit() {
     [busy, problem] = [true, undefined];
     try {
-      await review({ machine: machine.id, file: unit.file }, { tag, auto: !elsewhere && !unit.autoUpdate && auto ? true : null });
+      await review({ machine: machine.id, file: unit.file }, { tag, auto: !elsewhere && !unit.autoUpdate && auto ? true : null, wait: false });
       close();
     } catch (e) {
       problem = e as Error;

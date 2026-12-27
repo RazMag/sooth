@@ -1,6 +1,6 @@
 // What a container follows, and what podman's own updates did. No Svelte here.
 
-import type { ImageUpdate, ImageUpdates, Machine, Series, Unit, UpdateDone } from "./api/types.ts";
+import type { ContainerImage, ImagePage, ImageUpdate, ImageUpdates, Machine, Series, SwitchStep, Unit, UpdateDone, Upgrade } from "./api/types.ts";
 
 /** `stuck` has a tag for one version though there is one that moves on, `manual` one that moves
  *  on but no updates, `auto` gets them by itself. */
@@ -75,3 +75,68 @@ export const waiting = ({ units }: Machine, updates: ImageUpdates): ImageUpdate[
     const unit = units.find((unit) => unit.file === file);
     return done === "waiting" && (!unit || (unit.autoUpdate !== null && unit.runs === image));
   });
+
+/** A container that there is a later version for. */
+export interface Outdated {
+  machine: Machine;
+  unit: Unit;
+  /** What it has now, which can be older than its tag. */
+  image?: ContainerImage;
+  upgrades: Upgrade[];
+}
+
+/** The same step for all that have an image, on any machine. */
+export interface Decision {
+  key: string;
+  /** With its registry. */
+  image: string;
+  page?: ImagePage;
+  /** The latest first. */
+  upgrades: Upgrade[];
+  containers: Outdated[];
+}
+
+/** What there is to decide: which containers could get a version that their tag doesn't bring. */
+export function decisions(machines: Machine[], known: (id: string) => ImageUpdates | undefined): Decision[] {
+  const all = new Map<string, Decision>();
+  for (const machine of machines) {
+    const updates = known(machine.id);
+    for (const { file, image, upgrades } of updates?.tags ?? []) {
+      const unit = machine.units.find((unit) => unit.file === file);
+      // The tag has been changed since.
+      if (!unit?.runs || upgrades.length === 0 || !isOf(unit.runs, image)) continue;
+      // Those built in another way go to another version, such as `18-alpine`.
+      const key = `${image}:${upgrades[0]!.newest}`;
+      const decision = all.get(key) ?? { key, image, upgrades: [], containers: [] };
+      all.set(key, decision);
+      const now = updates!.images.find((one) => one.file === file);
+      if (now?.page && !decision.page?.releases) decision.page = now.page;
+      decision.containers.push({ machine, unit, image: now, upgrades });
+      const more = upgrades.filter(({ tag }) => !decision.upgrades.some((one) => one.tag === tag));
+      decision.upgrades = [...decision.upgrades, ...more];
+    }
+  }
+  return [...all.values()].sort((a, b) => a.image.localeCompare(b.image) || a.key.localeCompare(b.key));
+}
+
+/** Whether `runs`, which can leave out the registry, is of this image. */
+const isOf = (runs: string, image: string) => {
+  const name = runs.replace(/:[^:/]*$/, "");
+  return image === name || image.endsWith(`/${name}`);
+};
+
+/** `18`, or `18 (now 18.1)` if the tag moves on. */
+export const described = ({ tag, newest }: Upgrade) => (tag === newest ? tag : `${tag} (now ${newest})`);
+
+/** Which version a container has. */
+export function version({ state }: Unit, image: ContainerImage | undefined, checking: boolean): string | undefined {
+  if (!image || state?.active !== "active") return undefined;
+  return image.version ? `runs ${image.version}` : checking ? undefined : "version unknown";
+}
+
+export const STEPS: Record<SwitchStep, string> = {
+  downloading: "Downloading",
+  saving: "Saving",
+  restarting: "Restarting",
+  done: "Switched",
+};

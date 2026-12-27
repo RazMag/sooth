@@ -1,5 +1,6 @@
 import { isLoggedIn, logOut, Problem } from "../api/client.ts";
 import { actions } from "./actions.svelte.ts";
+import { switching } from "./switching.svelte.ts";
 import { edit } from "./edit.svelte.ts";
 import { machines } from "./machines.svelte.ts";
 
@@ -31,6 +32,7 @@ class Session {
 
   #over() {
     actions.forget();
+    switching.forget();
     this.state = "out";
   }
 }

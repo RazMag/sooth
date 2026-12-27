@@ -8,10 +8,11 @@
 //! versions, so they are never offered.
 //!
 //! `16` can be a version of its own, or a *series*: a tag that moves on to each new
-//! 16.x. Only the other tags of the registry tell which, so [`is_series`] and
-//! [`series`] want them all.
+//! 16.x. Only the other tags of the registry tell which, so [`is_series`], [`series`] and
+//! [`upgrades`] want them all.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 /// The version in a tag. The module docs say what counts as one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,57 +135,6 @@ fn split_digits(suffix: &str) -> Option<(String, Vec<u64>)> {
     Some((shape, nums))
 }
 
-/// One newer tag worth offering, with the range it's the newest of.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Candidate {
-    pub tag: String,
-    /// `"2026.10.x"`-style for "newest within this version line", `None`
-    /// for the newest overall.
-    pub within: Option<String>,
-}
-
-/// The newer tags of `current`'s shape among `tags`, narrowest range first:
-/// the newest sharing all but the last version part (the latest patch),
-/// then all but the last two, ..., then the newest overall -- each tag
-/// listed once, under its narrowest range. Empty when `current` isn't a
-/// version tag or nothing newer exists.
-pub fn newer(current: &str, tags: &[String]) -> Vec<Candidate> {
-    let Some(cur) = Version::parse(current) else {
-        return Vec::new();
-    };
-    let newer: Vec<(Version, &str)> = tags
-        .iter()
-        .filter_map(|t| Some((Version::parse(t)?, t.as_str())))
-        .filter(|(v, _)| v.same_shape(&cur) && v.cmp_key(&cur) == Ordering::Greater)
-        .collect();
-    let best = |keep: usize| {
-        newer
-            .iter()
-            .filter(|(v, _)| v.parts[..keep] == cur.parts[..keep])
-            .max_by(|(a, _), (b, _)| a.cmp_key(b))
-            .map(|(_, t)| *t)
-    };
-    let mut out: Vec<Candidate> = Vec::new();
-    let scopes = (1..cur.parts.len()).rev().map(Some).chain([None]);
-    for keep in scopes {
-        let Some(tag) = best(keep.unwrap_or(0)) else {
-            continue;
-        };
-        if out.iter().any(|c| c.tag == tag) {
-            continue;
-        }
-        let within = keep.map(|k| {
-            let line: Vec<String> = cur.parts[..k].iter().map(u64::to_string).collect();
-            format!("{}{}.x", cur.prefix, line.join("."))
-        });
-        out.push(Candidate {
-            tag: tag.to_string(),
-            within,
-        });
-    }
-    out
-}
-
 /// A tag that moves on to new versions by itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Series {
@@ -192,6 +142,19 @@ pub struct Series {
     /// The newest version it covers, which it should be the same image as.
     pub newest: String,
 }
+
+/// A newer version that a tag doesn't bring by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upgrade {
+    pub tag: String,
+    /// The version it is now: the tag itself, unless it's a series.
+    pub newest: String,
+    /// Whether it moves on to new versions.
+    pub moves: bool,
+}
+
+/// Some projects have hundreds of them.
+const MOST: usize = 12;
 
 /// A tag taken apart where its version ends and at each dot in it.
 struct Cut<'a> {
@@ -281,6 +244,96 @@ pub fn series(current: &str, tags: &[String]) -> Vec<Series> {
     found.collect()
 }
 
+/// The versions `current` could be switched to: the newest of each later major version,
+/// and of its own if it's stuck on one that no series goes on from. The latest comes
+/// first. Each has the same shape as `current`, or is a series of such: whoever has
+/// `16.4` may want `17` rather than `17.2`, so then that comes before it.
+///
+/// What a series brings that `current` could follow is left out, because [`series`]
+/// offers that.
+pub fn upgrades(current: &str, tags: &[String]) -> Vec<Upgrade> {
+    let Some(version) = Version::parse(current) else {
+        return Vec::new();
+    };
+    let moves = is_series(current, tags);
+    let covering = match moves {
+        true => None,
+        false => series(current, tags).pop(),
+    };
+    let covered = covering.and_then(|series| Some(Cut::new(&series.tag)?.ends.len()));
+    let mut majors: BTreeMap<u64, (Version, &str)> = BTreeMap::new();
+    for tag in tags {
+        let Some(other) = Version::parse(tag) else {
+            continue;
+        };
+        let is_later = other.same_shape(&version)
+            && other.cmp_key(&version) == Ordering::Greater
+            && !(is_date(&other) && !is_date(&version))
+            && covered.is_none_or(|parts| other.parts[..parts] != version.parts[..parts]);
+        let best = majors.get(&other.parts[0]);
+        if is_later && best.is_none_or(|(best, _)| other.cmp_key(best) == Ordering::Greater) {
+            majors.insert(other.parts[0], (other, tag));
+        }
+    }
+    // The next one stays, as some apps have to go through all of them.
+    let next = majors.pop_first();
+    let latest = majors.into_iter().rev().take(MOST - 1);
+    let found = latest.chain(next).flat_map(|(_, (_, tag))| {
+        let itself = Upgrade {
+            tag: tag.to_string(),
+            newest: newest_of(tag, tags).unwrap_or_else(|| tag.to_string()),
+            moves: is_series(tag, tags),
+        };
+        let widest = series(tag, tags).pop().map(|series| Upgrade {
+            newest: newest_of(&series.tag, tags).unwrap_or(series.newest),
+            tag: series.tag,
+            moves: true,
+        });
+        let both = [widest, Some(itself)];
+        let [a, b] = if moves { [1, 0] } else { [0, 1] };
+        [both[a].clone(), both[b].clone()]
+    });
+    found.flatten().collect()
+}
+
+/// The newest version a series covers now. `None` if it's none.
+fn newest_of(tag: &str, tags: &[String]) -> Option<String> {
+    covered(tag, tags).into_iter().next()
+}
+
+/// The versions a series covers, the newest first. Those that are built the same way
+/// come before all others: `16.4-alpine` before `16.10-alpine3.22` for `16-alpine`.
+pub fn covered(tag: &str, tags: &[String]) -> Vec<String> {
+    let Some(cut) = Cut::new(tag) else {
+        return Vec::new();
+    };
+    let parts = cut.ends.len();
+    let covered = tags.iter().filter_map(|other| {
+        let found = Cut::new(other)?;
+        let is_covered = found.ends.len() > parts
+            && found.up_to(parts) == cut.up_to(parts)
+            && [found.suffix(), found.plain_suffix()].contains(&cut.suffix());
+        let alike = found.suffix() == cut.suffix();
+        is_covered.then_some((alike, Version::parse(other)?, other))
+    });
+    let mut covered: Vec<_> = covered.collect();
+    covered.sort_by(|(alike, a, _), (other, b, _)| other.cmp(alike).then_with(|| b.cmp_key(a)));
+    covered.into_iter().map(|(.., tag)| tag.clone()).collect()
+}
+
+/// Whether `version`, such as an image says it has, can be what `tag` stands for:
+/// `v2.11.9` for `2`. `None` if there is no version in the tag to compare with.
+pub fn agrees(tag: &str, version: &str) -> Option<bool> {
+    let tag = Version::parse(tag)?;
+    let version = Version::parse(version);
+    Some(version.is_some_and(|version| version.parts.starts_with(&tag.parts)))
+}
+
+/// Many projects also have tags such as `20261227`, which come after no version.
+fn is_date(version: &Version) -> bool {
+    version.parts.len() == 1 && version.parts[0] >= 1000
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,10 +346,14 @@ mod tests {
         t.iter().map(|s| s.to_string()).collect()
     }
 
-    fn found(current: &str, all: &[&str]) -> Vec<(String, Option<String>)> {
-        newer(current, &tags(all))
-            .into_iter()
-            .map(|c| (c.tag, c.within))
+    /// Those that move on are marked with what they are now.
+    fn found(current: &str, all: &[&str]) -> Vec<String> {
+        let found = upgrades(current, &tags(all)).into_iter();
+        found
+            .map(|u| match u.moves {
+                true => format!("{} ({})", u.tag, u.newest),
+                false => u.tag,
+            })
             .collect()
     }
 
@@ -327,10 +384,56 @@ mod tests {
     }
 
     #[test]
-    fn home_assistant_calver() {
-        let all = [
+    fn major_versions_of_a_series() {
+        let postgres = [
+            "9.6",
+            "15",
+            "16",
+            "16.4",
+            "16.10",
+            "17",
+            "17.1",
+            "17.6",
+            "18",
+            "18.1",
+            "19beta1",
+            "18-alpine",
+            "18.1-alpine3.22",
+            "20261227",
+            "latest",
+        ];
+        assert_eq!(found("16", &postgres), ["18 (18.1)", "17 (17.6)"]);
+        // It could follow 16, so 16.10 isn't mentioned.
+        assert_eq!(
+            found("16.4", &postgres),
+            ["18 (18.1)", "18.1", "17 (17.6)", "17.6"]
+        );
+        assert_eq!(
+            found("16-alpine", &postgres),
+            ["18-alpine (18.1-alpine3.22)"]
+        );
+        assert_eq!(found("18", &postgres), [""; 0]);
+        assert_eq!(found("20260101", &postgres), ["20261227"]);
+    }
+
+    #[test]
+    fn versions_of_a_narrow_series() {
+        let all = ["1", "1.25", "1.25.4", "1.27", "1.27.3", "2", "2.0", "2.0.1"];
+        assert_eq!(
+            found("1.25", &all),
+            ["2.0 (2.0.1)", "2 (2.0.1)", "1.27 (1.27.3)", "1 (1.27.3)"]
+        );
+        // Here it's only a matter of following 1.
+        assert_eq!(found("1.25.4", &all), ["2 (2.0.1)", "2.0.1"]);
+    }
+
+    #[test]
+    fn versions_without_a_series() {
+        let all = ["1.2.3", "1.2.9", "1.4.0", "2.0.1", "3.1.0"];
+        assert_eq!(found("1.2.3", &all), ["3.1.0", "2.0.1", "1.4.0"]);
+        assert_eq!(found("3.0.0", &["3.0.1"]), ["3.0.1"]);
+        let calver = [
             "2026.9.1",
-            "2026.9.3",
             "2026.9.4",
             "2026.10.0",
             "2026.10.2",
@@ -338,43 +441,25 @@ mod tests {
             "2026.11.0b3",
             "2026.11.0.dev20261020",
             "stable",
-            "sha256-ff875078181a0383bf3fca9f061be12d6180896dbd.sig",
+            "sha256-ff875078181a0383bf3fca9f061be12d61.sig",
         ];
-        assert_eq!(
-            found("2026.9.3", &all),
-            [
-                ("2026.9.4".into(), Some("2026.9.x".into())),
-                ("2026.10.2".into(), Some("2026.x".into())),
-            ]
-        );
         // Numeric, not lexical: 2026.10 is newer than 2026.9.
-        assert_eq!(found("2026.10.2", &all), []);
         assert_eq!(
-            found("2026.9", &all),
-            [("2026.10".into(), Some("2026.x".into()))]
+            found("2026.9.1", &calver),
+            ["2026.10 (2026.10.2)", "2026.10.2"]
         );
+        assert_eq!(found("2026.10.2", &calver), [""; 0]);
     }
 
     #[test]
-    fn ranges_narrowest_first_and_deduplicated() {
-        let all = ["1.2.3", "1.2.9", "1.4.0", "2.0.1", "3.1.0"];
+    fn only_so_many_and_the_next_one() {
+        let all: Vec<String> = (1..200).map(|major| major.to_string()).collect();
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        let found = found("100", &all);
+        assert_eq!(found.len(), MOST);
         assert_eq!(
-            found("1.2.3", &all),
-            [
-                ("1.2.9".into(), Some("1.2.x".into())),
-                ("1.4.0".into(), Some("1.x".into())),
-                ("3.1.0".into(), None),
-            ]
-        );
-        // The newest patch is also the newest overall: listed once.
-        assert_eq!(
-            found("3.0.0", &["3.0.1"]),
-            [("3.0.1".into(), Some("3.0.x".into()))]
-        );
-        // A single part has only the overall range.
-        assert_eq!(
-            found("16", &["15", "16", "17", "17.1"]),
-            [("17".into(), None)]
+            [&found[0], &found[1], &found[MOST - 1]],
+            ["199", "198", "101"]
         );
     }
 
@@ -388,14 +473,8 @@ mod tests {
             "17.0",
             "v16.9-alpine3.21",
         ];
-        assert_eq!(
-            found("16.4-alpine3.20", &all),
-            [("16.5-alpine3.21".into(), Some("16.x".into()))]
-        );
-        assert_eq!(
-            found("v1.2", &["1.9", "v1.3", "v2.0"]),
-            [("v1.3".into(), Some("v1.x".into())), ("v2.0".into(), None)]
-        );
+        assert_eq!(found("16.4-alpine3.20", &all), ["16.5-alpine3.21"]);
+        assert_eq!(found("v1.2", &["1.9", "v1.3", "v2.0"]), ["v2.0", "v1.3"]);
     }
 
     #[test]
@@ -406,13 +485,8 @@ mod tests {
             "4.0.10.2544-ls261",
             "4.0.9.2244",
         ];
-        assert_eq!(
-            found("4.0.9.2244-ls257", &all),
-            [
-                ("4.0.9.2244-ls260".into(), Some("4.0.9.x".into())),
-                ("4.0.10.2544-ls261".into(), Some("4.0.x".into())),
-            ]
-        );
+        assert_eq!(found("4.0.9.2244-ls257", &all), ["4.0.10.2544-ls261"]);
+        assert_eq!(found("4.0.9.2244-ls257", &all[..2]), ["4.0.9.2244-ls260"]);
     }
 
     #[test]
@@ -467,6 +541,28 @@ mod tests {
     }
 
     #[test]
+    fn what_a_series_covers() {
+        let all = tags(&["2", "2.9", "2.10", "2.10.1", "2.10.1-alpine", "20.1", "3.0"]);
+        assert_eq!(covered("2", &all), ["2.10.1", "2.10", "2.9"]);
+        assert_eq!(covered("3.0", &all), [""; 0]);
+        let mixed = tags(&["16-alpine", "16.4-alpine", "16.10-alpine3.22"]);
+        assert_eq!(
+            covered("16-alpine", &mixed),
+            ["16.4-alpine", "16.10-alpine3.22"]
+        );
+    }
+
+    #[test]
+    fn a_version_that_fits_the_tag() {
+        assert_eq!(agrees("2", "v2.11.9"), Some(true));
+        assert_eq!(agrees("2.11.9-alpine", "2.11.9"), Some(true));
+        // That's what it is built on.
+        assert_eq!(agrees("16", "24.04"), Some(false));
+        assert_eq!(agrees("2", "main"), Some(false));
+        assert_eq!(agrees("latest", "2.1"), None);
+    }
+
+    #[test]
     fn a_series_or_a_version() {
         let all = tags(&[
             "16",
@@ -489,8 +585,8 @@ mod tests {
 
     #[test]
     fn nothing_for_floating_or_prerelease_tags() {
-        assert!(newer("latest", &tags(&["1.0", "2.0"])).is_empty());
-        assert!(newer("1.0.0-rc1", &tags(&["1.0.0-rc2", "1.0.1-rc1"])).is_empty());
-        assert!(newer("1.0", &tags(&["1.1-rc1", "1.1b1"])).is_empty());
+        assert_eq!(found("latest", &["1.0", "2.0"]), [""; 0]);
+        assert_eq!(found("1.0.0-rc1", &["1.0.0-rc2", "1.0.1-rc1"]), [""; 0]);
+        assert_eq!(found("1.0", &["1.1-rc1", "1.1b1"]), [""; 0]);
     }
 }
