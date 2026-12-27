@@ -90,9 +90,22 @@ pub fn secrets(unit: &Unit) -> BTreeSet<&str> {
         .collect()
 }
 
-/// The `${NAME}` variables systemd has to know to run the unit, except those
-/// the file sets itself in `[Service] Environment=`.
+/// The `${NAME}` variables systemd puts into the commands it runs for the unit,
+/// except those the file sets itself in `[Service] Environment=`.
 pub fn variables(unit: &Unit) -> BTreeSet<&str> {
+    variables_where(unit, |_| true)
+}
+
+/// Those of the [`variables`] that are empty if the machine doesn't have them.
+/// Nobody can say that of the commands in `[Service]`, for which systemd sets
+/// more by itself, such as `MAINPID`, nor of anything if there are files with
+/// more variables.
+pub fn needed_variables(unit: &Unit) -> BTreeSet<&str> {
+    let more = !unit.file.get_all("Service", "EnvironmentFile").is_empty();
+    variables_where(unit, |section| section != "Service" && !more)
+}
+
+fn variables_where(unit: &Unit, wanted: impl Fn(&str) -> bool) -> BTreeSet<&str> {
     let own: BTreeSet<&str> = unit
         .file
         .get_all("Service", "Environment")
@@ -103,6 +116,13 @@ pub fn variables(unit: &Unit) -> BTreeSet<&str> {
         .collect();
     unit.file
         .entries()
+        // Everywhere else systemd leaves them as they are.
+        .filter(|e| match e.section {
+            "Unit" | "Install" | "Quadlet" => false,
+            "Service" => e.key.starts_with("Exec"),
+            _ => true,
+        })
+        .filter(|e| wanted(e.section))
         .flat_map(|e| variables_in(e.value))
         .filter(|name| !own.contains(name))
         .collect()
@@ -319,8 +339,13 @@ mod tests {
     fn variables_from_every_section() {
         let u = unit(
             "web.container",
-            "[Container]\nImage=ghcr.io/x/${IMAGE_TAG}\nVolume=${DATA_DIR}/a:/a\nExec=echo $${NOT_A_REF} ${bad-name} $ ${UNTERMINATED\nLabel=x=${DATA_DIR}\n[Service]\nEnvironment=\"IMAGE_TAG=latest\" OTHER=1\nExecStartPre=/bin/true ${PRE_VAR}\n",
+            "[Container]\nImage=ghcr.io/x/${IMAGE_TAG}\nVolume=${DATA_DIR}/a:/a\nExec=echo $${NOT_A_REF} ${bad-name} $ ${UNTERMINATED\nLabel=x=${DATA_DIR}\n[Service]\nEnvironment=\"IMAGE_TAG=latest\" OTHER=1\nExecStartPre=/bin/true ${PRE_VAR}\nSlice=${NO}\n[Unit]\nDescription=${NO}\n",
         );
         assert_eq!(variables(&u), BTreeSet::from(["DATA_DIR", "PRE_VAR"]));
+        assert_eq!(needed_variables(&u), BTreeSet::from(["DATA_DIR"]));
+        let text = "[Container]\nImage=x:${TAG}\n[Service]\nEnvironmentFile=/x\n";
+        let u = unit("web.container", text);
+        assert_eq!(variables(&u), BTreeSet::from(["TAG"]));
+        assert!(needed_variables(&u).is_empty());
     }
 }

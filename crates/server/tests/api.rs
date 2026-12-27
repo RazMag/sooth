@@ -117,6 +117,7 @@ async fn only_with_the_password() {
     for path in [
         "/api/events",
         "/api/session",
+        "/api/machines/local/secrets/value",
         "/api/machines/local/units/web.container",
         "/api/machines/local/units/web.container/logs",
     ] {
@@ -449,6 +450,61 @@ async fn files_and_folders_stay_inside() {
             .await,
     );
     assert_eq!(refused.await, is(404, "notFound"));
+}
+
+#[tokio::test]
+async fn secrets_logins_and_variables() {
+    let server = Server::start();
+    let cookie = server.cookie().await;
+    let ask = async |method: &str, what: &str, body: Value| {
+        let path = format!("/api/machines/local/{what}");
+        error(server.send(method, &path, &cookie, body).await).await
+    };
+    let bad = is(400, "badRequest");
+    let value = |name: &str, value: &str| json!({ "name": name, "value": value });
+    for name in ["", "-x", "a b", "a/b"] {
+        assert_eq!(ask("POST", "secrets", value(name, "x")).await, bad);
+        assert_eq!(ask("POST", "variables", value(name, "x")).await, bad);
+    }
+    for (method, what) in [("POST", "secrets"), ("PUT", "secrets")] {
+        for wrong in ["", "a\0b", &"x".repeat(512_000)] {
+            assert_eq!(ask(method, what, value("a", wrong)).await, bad);
+        }
+    }
+    for (registry, user, password) in [
+        ("", "me", "x"),
+        ("--help", "me", "x"),
+        ("ghcr.io", "", "x"),
+        ("ghcr.io", "me", ""),
+        ("ghcr.io", "me", "x\ny"),
+    ] {
+        let login = json!({ "registry": registry, "user": user, "password": password });
+        assert_eq!(ask("POST", "registries", login).await, bad);
+    }
+    // What there is on the machine these tests run on is nobody's business here.
+    for (method, what, body) in [
+        ("DELETE", "secrets", json!({ "name": "sooth-not-there" })),
+        ("PUT", "secrets", value("sooth-not-there", "x")),
+        (
+            "POST",
+            "secrets/value",
+            json!({ "name": "sooth-not-there" }),
+        ),
+        ("DELETE", "variables", json!({ "name": "SOOTH_NOT_THERE" })),
+        ("PUT", "variables", value("SOOTH_NOT_THERE", "x")),
+        (
+            "DELETE",
+            "registries",
+            json!({ "registry": "nowhere.invalid" }),
+        ),
+    ] {
+        let (status, code) = ask(method, what, body).await;
+        // Without systemd, this machine is offline.
+        assert!(
+            ["offline", "machine", "notFound"].contains(&&*code),
+            "{what}: {status} {code}"
+        );
+    }
 }
 
 #[tokio::test]

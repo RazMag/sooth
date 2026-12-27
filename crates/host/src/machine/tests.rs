@@ -20,6 +20,9 @@ struct World {
     calls: Vec<(&'static str, u64)>,
     events: Option<mpsc::UnboundedSender<Result<Event>>>,
     started: Instant,
+    environment: BTreeMap<String, String>,
+    /// How long podman takes, and whether it works.
+    podman: (Duration, bool),
 }
 
 #[derive(Clone)]
@@ -59,6 +62,9 @@ impl Fake {
             calls: Vec::new(),
             events: None,
             started: Instant::now(),
+            environment: BTreeMap::new(),
+            // So long that most tests never hear of it.
+            podman: (Duration::from_secs(1_000_000_000), true),
         })))
     }
 
@@ -135,7 +141,29 @@ impl Connect for Fake {
     }
 }
 
+impl Source for Fake {
+    async fn supplies(&self, last: Option<&Reading>) -> Result<Option<Reading>> {
+        let (environment, (pause, works)) = {
+            let world = self.world();
+            (world.environment.clone(), world.podman)
+        };
+        tokio::time::sleep(pause).await;
+        if !works {
+            return Err(unreachable());
+        }
+        let mut new = Reading::default();
+        new.environment = environment;
+        Ok(Some(new).filter(|new| last != Some(new)))
+    }
+}
+
 impl Session for FakeSession {
+    type Source = Fake;
+
+    fn source(&self) -> Fake {
+        self.world.clone()
+    }
+
     async fn next(&mut self) -> Result<Event> {
         self.events.recv().await.unwrap()
     }
@@ -412,6 +440,50 @@ async fn what_only_a_person_can_solve_waits_for_one() {
         shared.retry().await;
         assert!(shared.snapshot.borrow().link.is_online());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn supplies_come_by_themselves() {
+    let fake = Fake::new();
+    fake.world().podman.0 = Duration::from_secs(30);
+    let uses = "[Container]\nImage=x:${TAG}\n";
+    fake.world().files = vec![("a.container", uses), ("b.container", "1")];
+    fake.world().environment = BTreeMap::from([("TAG".to_string(), "1".to_string())]);
+    let shared = fake.start();
+    let mut follower = shared.follow();
+    // A slow podman keeps nothing else waiting.
+    let first = next(&mut follower).await;
+    assert!(first.link.is_some() && first.supplies.is_none());
+    fake.say("b.service", Active::Active, "running");
+    assert_eq!(next(&mut follower).await.units.len(), 1);
+    let value = |update: Update| {
+        let supplies = update.supplies.unwrap();
+        let value = |v: &crate::supplies::Variable| v.value.clone();
+        (
+            supplies.variables.first().and_then(value),
+            supplies.problem.clone(),
+        )
+    };
+    let one = Some("1".to_string());
+    assert_eq!(value(next(&mut follower).await), (one.clone(), None));
+    fake.world().podman.0 = Duration::ZERO;
+
+    // Which ones count depends on the quadlets, too.
+    fake.world().files = vec![("a.container", "2"), ("b.container", "1")];
+    fake.send(Ok(Event::Files));
+    assert_eq!(value(next(&mut follower).await), (None, None));
+    fake.world().files = vec![("a.container", uses), ("b.container", "1")];
+    fake.send(Ok(Event::Files));
+    assert_eq!(value(next(&mut follower).await), (one.clone(), None));
+
+    // What was known stays when podman fails, and so does the connection.
+    fake.world().podman.1 = false;
+    let (still, problem) = value(next(&mut follower).await);
+    assert!(still == one && problem.unwrap().contains("no route"));
+    assert!(follower.snapshot().link.is_online());
+    fake.world().podman.1 = true;
+    fake.world().environment.clear();
+    assert_eq!(value(next(&mut follower).await), (None, None));
 }
 
 #[tokio::test(start_paused = true)]

@@ -66,4 +66,5 @@ async fn a_lost_connection_is_noticed() {
     while next().await.unwrap().link != Some(LinkState::Online) {}
     live.systemd().unwrap().environment().await.unwrap();
     live.stop().await;
+    while next().await.is_some() {}
 }

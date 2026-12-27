@@ -122,7 +122,11 @@ rev: number, link: Link,
 /**
  * Null until the machine was reached once.
  */
-facts: Facts | null, units: Array<Unit>, folder: Folder, };
+facts: Facts | null, units: Array<Unit>, folder: Folder, 
+/**
+ * Null until podman has said what there is.
+ */
+supplies: Supplies | null, };
 
 /**
  * What has changed on a machine. What is missing is as it was.
@@ -139,7 +143,7 @@ units: Array<Unit>,
 /**
  * The files of those that are gone.
  */
-removed: Array<string>, folder?: Folder, };
+removed: Array<string>, folder?: Folder, supplies?: Supplies, };
 
 export type Link = { "state": "connecting" } | { "state": "online" } | { "state": "offline", 
 /**
@@ -184,6 +188,64 @@ notText: Array<string>,
 ignored: Array<string>, };
 
 /**
+ * What quadlets get from the machine besides their files.
+ */
+export type Supplies = { secrets: Array<Secret>, 
+/**
+ * Why nobody knows which secrets there are, or only which there were.
+ */
+problem: string | null, 
+/**
+ * The registries podman can log in to.
+ */
+logins: Array<SavedLogin>, 
+/**
+ * Those someone has set for this user, and others that quadlets use.
+ */
+variables: Array<Variable>, };
+
+/**
+ * A podman secret. Its value is only sent when asked for.
+ */
+export type Secret = { name: string, 
+/**
+ * When it got its value, in the form of RFC 3339.
+ */
+changed: string, };
+
+export type SavedLogin = { registry: string, 
+/**
+ * Null if podman can't say.
+ */
+user: string | null, 
+/**
+ * Whether the login podman uses is gone after a restart.
+ */
+session: boolean, 
+/**
+ * Whether there is one that isn't. With `session` too, it's another one.
+ */
+saved: boolean, };
+
+/**
+ * Something quadlets can use as `${NAME}`.
+ */
+export type Variable = { name: string, 
+/**
+ * What services get. Null if systemd hasn't read the file yet.
+ */
+value: string | null, 
+/**
+ * The file in `environment.d` that sets it. Null if it comes from
+ * somewhere else.
+ */
+file: string | null, 
+/**
+ * Whether that is the one sooth writes. It changes no others.
+ */
+ours: boolean, };
+
+/**
  * A quadlet. Its text isn't part of it: that can hold passwords, and is only
  * sent when asked for.
  */
@@ -212,6 +274,18 @@ ports: Array<Port>,
  * The drop-ins that apply to it, in the order podman adds them.
  */
 dropIns: Array<string>, 
+/**
+ * The podman secrets it gets.
+ */
+secrets: Array<string>, 
+/**
+ * The variables of the machine it uses.
+ */
+variables: Array<string>, 
+/**
+ * Those of them that are empty if the machine doesn't have them.
+ */
+neededVariables: Array<string>, 
 /**
  * Null if systemd can't say, as for a template.
  */
@@ -466,6 +540,22 @@ export type RemoveFile = { path: string, hash: string, };
 export type RenameFolder = { folder: string, to: string, };
 
 export type RemoveFolder = { folder: string, };
+
+/**
+ * A value for a secret or a variable.
+ */
+export type SetValue = { name: string, value: string, };
+
+/**
+ * Which secret or variable.
+ */
+export type Named = { name: string, };
+
+export type SecretValue = { value: string, };
+
+export type RegistryLogin = { registry: string, user: string, password: string, };
+
+export type LogOut = { registry: string, };
 
 /**
  * More about [`ErrorCode::Conflict`].

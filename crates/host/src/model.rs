@@ -11,6 +11,7 @@ use quadlet::{FileName, FolderPath, QuadletFile, ServiceName, Unit, dropins};
 use crate::Error;
 use crate::facts::Facts;
 use crate::files::{FilePath, Tree};
+use crate::supplies::{Reading, Supplies};
 use crate::systemd::{Active, UnitState};
 
 #[derive(Debug, Clone)]
@@ -86,6 +87,10 @@ pub struct Snapshot {
     pub facts: Option<Arc<Facts>>,
     pub units: BTreeMap<FileName, Arc<LiveUnit>>,
     pub folder: Arc<Folder>,
+    /// `None` until they were read once, which can take longer than the rest.
+    pub supplies: Option<Arc<Supplies>>,
+    /// What `supplies` come from.
+    pub(crate) reading: Option<Arc<Reading>>,
 }
 
 /// The difference between two snapshots. What is `None` or missing is as it
@@ -102,6 +107,7 @@ pub struct Update {
     pub units: Vec<Arc<LiveUnit>>,
     pub removed: Vec<FileName>,
     pub folder: Option<Arc<Folder>>,
+    pub supplies: Option<Arc<Supplies>>,
 }
 
 impl Update {
@@ -111,17 +117,27 @@ impl Update {
             && self.units.is_empty()
             && self.removed.is_empty()
             && self.folder.is_none()
+            && self.supplies.is_none()
+    }
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 impl Snapshot {
-    pub(crate) fn new() -> Self {
+    /// Of a machine nothing is known about yet.
+    pub fn new() -> Self {
         Self {
             rev: 0,
             link: LinkState::Connecting,
             facts: None,
             units: BTreeMap::new(),
             folder: Arc::default(),
+            supplies: None,
+            reading: None,
         }
     }
 
@@ -135,15 +151,16 @@ impl Snapshot {
                 .get(*name)
                 .is_none_or(|before| !same(before, unit))
         };
-        let new_facts = match (&old.facts, &self.facts) {
-            (Some(a), Some(b)) => !same(a, b),
-            (a, b) => a.is_some() != b.is_some(),
-        };
+        fn new<T: PartialEq>(now: &Option<Arc<T>>, old: &Option<Arc<T>>) -> Option<Arc<T>> {
+            let is_old = |now: &Arc<T>| old.as_ref().is_some_and(|old| same(now, old));
+            now.clone().filter(|now| !is_old(now))
+        }
         Update {
             since: old.rev,
             rev: self.rev,
             link: (self.link != old.link).then(|| self.link.clone()),
-            facts: self.facts.clone().filter(|_| new_facts),
+            facts: new(&self.facts, &old.facts),
+            supplies: new(&self.supplies, &old.supplies),
             units: self
                 .units
                 .iter()
@@ -215,6 +232,22 @@ impl Snapshot {
             not_text: tree.not_text,
             ignored: ignored.iter().map(FilePath::of).collect(),
         });
+    }
+
+    /// Puts `next` in its place. It was made from this one a moment ago, and only
+    /// the supplies can have changed meanwhile.
+    pub(crate) fn take_over(&mut self, mut next: Self) {
+        next.supply(self.reading.clone());
+        next.rev = self.rev;
+        *self = next;
+    }
+
+    /// Works out the supplies anew, from a new reading or new quadlets.
+    pub(crate) fn supply(&mut self, reading: Option<Arc<Reading>>) {
+        let units = self.units.values().map(|live| &*live.whole);
+        let supplies = reading.as_ref().map(|reading| reading.supplies(units));
+        self.supplies = supplies.map(Arc::new);
+        self.reading = reading;
     }
 
     /// Takes over the states of all services.

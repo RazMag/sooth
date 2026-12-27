@@ -20,6 +20,7 @@ use crate::events::events;
 use crate::folders;
 use crate::machines;
 use crate::ssh;
+use crate::supplies;
 use crate::types::{ErrorCode, Login};
 use crate::units::{act, act_on_all, check, create, logs, relocate, remove, save, unit};
 use crate::web::web;
@@ -78,6 +79,26 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/machines/{machine}/retry", post(machines::retry))
         .route("/api/machines/{machine}/linger", post(machines::linger))
         .route("/api/machines/{machine}/usage", get(machines::usage))
+        .route(
+            "/api/machines/{machine}/secrets",
+            post(supplies::add_secret)
+                .put(supplies::replace_secret)
+                .delete(supplies::remove_secret),
+        )
+        .route(
+            "/api/machines/{machine}/secrets/value",
+            post(supplies::secret_value),
+        )
+        .route(
+            "/api/machines/{machine}/registries",
+            post(supplies::log_in).delete(supplies::log_out),
+        )
+        .route(
+            "/api/machines/{machine}/variables",
+            post(supplies::add_variable)
+                .put(supplies::replace_variable)
+                .delete(supplies::remove_variable),
+        )
         .route(
             "/api/machines/{machine}/units/{file}",
             get(unit).put(save).delete(remove),

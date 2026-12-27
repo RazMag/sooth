@@ -856,6 +856,7 @@ dependencies = [
  "futures-util",
  "notify",
  "quadlet",
+ "serde",
  "serde_json",
  "sha2",
  "tar",

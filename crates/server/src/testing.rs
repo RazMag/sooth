@@ -45,15 +45,13 @@ pub(crate) fn snapshot(files: &[(&str, &str, &str)]) -> Snapshot {
         .filter(|f| !f.is_root())
         .collect();
     folders.dedup();
-    Snapshot {
-        rev: 1,
-        link: LinkState::Online,
-        facts: None,
-        units: live.collect(),
-        folder: Arc::new(Folder {
-            folders,
-            drop_ins: drop_ins.clone(),
-            ..Folder::default()
-        }),
-    }
+    let mut snapshot = Snapshot::new();
+    snapshot.link = LinkState::Online;
+    snapshot.units = live.collect();
+    snapshot.folder = Arc::new(Folder {
+        folders,
+        drop_ins: drop_ins.clone(),
+        ..Folder::default()
+    });
+    snapshot
 }
