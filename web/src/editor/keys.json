@@ -1,0 +1,2590 @@
+{
+ "about": "Made by scripts/keys.mjs. The texts and examples are from podman's manual podman-systemd.unit(5), Copyright the Podman authors, Apache License 2.0, shortened.",
+ "podman": [
+  "5.4",
+  "5.5",
+  "5.6",
+  "5.7",
+  "5.8",
+  "6.0",
+  "6.1",
+  "6.2"
+ ],
+ "sections": {
+  "Container": [
+   {
+    "key": "AddCapability",
+    "text": "Add these capabilities, in addition to the default Podman capability set, to the container. This is a space separated list of capabilities. This key can be listed multiple times.",
+    "example": "CAP"
+   },
+   {
+    "key": "AddDevice",
+    "text": "Adds a device node from the host into the container. The format of this is `HOST-DEVICE[:CONTAINER-DEVICE][:PERMISSIONS]`, where `HOST-DEVICE` is the path of the device node on the host, `CONTAINER-DEVICE` is the path of the device node in the container, and `PERMISSIONS` is a list of permissions combining 'r' for read, 'w' for write, and 'm' for mknod(2).",
+    "example": "/dev/foo"
+   },
+   {
+    "key": "AddHost",
+    "text": "Add host-to-IP mapping to /etc/hosts. The format is `hostname:ip`. Equivalent to the Podman `--add-host` option. This key can be listed multiple times.",
+    "example": "example.com:192.168.10.11"
+   },
+   {
+    "key": "Annotation",
+    "text": "Set one or more OCI annotations on the container. The format is a list of `key=value` items, similar to `Environment`. This key can be listed multiple times.",
+    "example": "\"XYZ\""
+   },
+   {
+    "key": "AppArmor",
+    "text": "Sets the apparmor confinement profile for the container. A value of `unconfined` turns off apparmor confinement.",
+    "example": "\"alternate-profile\"",
+    "since": "5.8"
+   },
+   {
+    "key": "AutoUpdate",
+    "text": "Indicates whether the container will be auto-updated (podman-auto-update(1)).",
+    "example": "registry",
+    "values": [
+     "registry",
+     "local"
+    ]
+   },
+   {
+    "key": "CgroupsMode",
+    "text": "The cgroups mode of the Podman container. Equivalent to the Podman `--cgroups` option. By default, the cgroups mode of the container created by Quadlet is `split`, which differs from the default (`enabled`) used by the Podman CLI. If the container joins a pod (i.e. `Pod=` is specified), you may want to change this to `no-conmon` or `enabled` so that pod level cgroup resource limits can take effect.",
+    "example": "no-conmon"
+   },
+   {
+    "key": "ContainerName",
+    "text": "The (optional) name of the Podman container. If this is not specified, the default value of `systemd-%N` is used, which is the same as the service name but with a `systemd-` prefix to avoid conflicts with user-managed containers.",
+    "example": "name"
+   },
+   {
+    "key": "ContainersConfModule",
+    "text": "Load the specified containers.conf(5) module. Equivalent to the Podman `--module` option. This key can be listed multiple times.",
+    "example": "/etc/nvd.conf"
+   },
+   {
+    "key": "DNS",
+    "text": "Set network-scoped DNS resolver/nameserver for containers in this network. This key can be listed multiple times.",
+    "example": "192.168.55.1"
+   },
+   {
+    "key": "DNSOption",
+    "text": "Set custom DNS options. This key can be listed multiple times.",
+    "example": "ndots:1"
+   },
+   {
+    "key": "DNSSearch",
+    "text": "Set custom DNS search domains. Use `DNSSearch=.` to remove the search domain. This key can be listed multiple times.",
+    "example": "example.com"
+   },
+   {
+    "key": "DropCapability",
+    "text": "Drop these capabilities from the default podman capability set, or `all` to drop all capabilities. This is a space separated list of capabilities. This key can be listed multiple times.",
+    "example": "CAP"
+   },
+   {
+    "key": "Entrypoint",
+    "text": "Override the default ENTRYPOINT from the image. Equivalent to the Podman `--entrypoint` option. Specify multi option commands in the form of a JSON string.",
+    "example": "/foo.sh"
+   },
+   {
+    "key": "Environment",
+    "text": "Set an environment variable in the container. This uses the same format as services in systemd and can be listed multiple times.",
+    "example": "foo=bar"
+   },
+   {
+    "key": "EnvironmentFile",
+    "text": "Use a line-delimited file to set environment variables in the container. The path may be absolute or relative to the location of the unit file. This key may be used multiple times, and the order persists when passed to `podman run`.",
+    "example": "/tmp/env"
+   },
+   {
+    "key": "EnvironmentHost",
+    "text": "Use the host environment inside of the container.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "Exec",
+    "text": "Additional arguments for the container; this has exactly the same effect as passing more arguments after a `podman run <image> <arguments>` invocation.",
+    "example": "/usr/bin/command"
+   },
+   {
+    "key": "ExposeHostPort",
+    "text": "Exposes a port, or a range of ports (e.g. `50-59`), from the host to the container. Equivalent to the Podman `--expose` option. This key can be listed multiple times.",
+    "example": "50-59"
+   },
+   {
+    "key": "GIDMap",
+    "text": "Run the container in a new user namespace using the supplied GID mapping. Equivalent to the Podman `--gidmap` option. This key can be listed multiple times.",
+    "example": "0:10000:10"
+   },
+   {
+    "key": "GlobalArgs",
+    "text": "This key contains a list of arguments passed directly between `podman` and `run` in the generated file. It can be used to access Podman features otherwise unsupported by the generator. Since the generator is unaware of what unexpected interactions can be caused by these arguments, it is not recommended to use this option.",
+    "example": "--log-level=debug"
+   },
+   {
+    "key": "Group",
+    "text": "The (numeric) GID to run as inside the container. This does not need to match the GID on the host, which can be modified with `UserNS`, but if that is not specified, this GID is also used on the host. Note: when both `User=` and `Group=` are specified, they are combined into a single `--user USER:GROUP` argument passed to Podman. Using `Group=` without `User=` will result in an error.",
+    "example": "1234"
+   },
+   {
+    "key": "GroupAdd",
+    "text": "Assign additional groups to the primary user running within the container process. Also supports the `keep-groups` special flag. Equivalent to the Podman `--group-add` option. Note: for a rootless unit, `keep-groups` passes in the supplementary groups of the `systemd --user` manager, which only holds the groups the user had when that manager was started.",
+    "example": "keep-groups"
+   },
+   {
+    "key": "HealthCmd",
+    "text": "Set or alter a healthcheck command for a container. A value of none disables existing healthchecks. Equivalent to the Podman `--health-cmd` option.",
+    "example": "/usr/bin/command"
+   },
+   {
+    "key": "HealthInterval",
+    "text": "Set an interval for the healthchecks. An interval of disable results in no automatic timer setup. Equivalent to the Podman `--health-interval` option.",
+    "example": "2m"
+   },
+   {
+    "key": "HealthLogDestination",
+    "text": "Set the destination of the HealthCheck log. Directory path, local or events_logger (local use container state file) (Default: local) Equivalent to the Podman `--health-log-destination` option.",
+    "example": "/foo/log"
+   },
+   {
+    "key": "HealthMaxLogCount",
+    "text": "Set maximum number of attempts in the HealthCheck log file. ('0' value means an infinite number of attempts in the log file) (Default: 5 attempts) Equivalent to the Podman `--Health-max-log-count` option.",
+    "example": "5"
+   },
+   {
+    "key": "HealthMaxLogSize",
+    "text": "Set maximum length in characters of stored HealthCheck log. (\"0\" value means an infinite log length) (Default: 500 characters) Equivalent to the Podman `--Health-max-log-size` option.",
+    "example": "500"
+   },
+   {
+    "key": "HealthOnFailure",
+    "text": "Action to take once the container transitions to an unhealthy state. The \"kill\" action in combination integrates best with systemd. Once the container turns unhealthy, it gets killed, and systemd restarts the service. Equivalent to the Podman `--health-on-failure` option.",
+    "example": "kill"
+   },
+   {
+    "key": "HealthRetries",
+    "text": "The number of retries allowed before a healthcheck is considered to be unhealthy. Equivalent to the Podman `--health-retries` option.",
+    "example": "5"
+   },
+   {
+    "key": "HealthStartPeriod",
+    "text": "The initialization time needed for a container to bootstrap. Equivalent to the Podman `--health-start-period` option.",
+    "example": "1m"
+   },
+   {
+    "key": "HealthStartupCmd",
+    "text": "Set a startup healthcheck command for a container. Equivalent to the Podman `--health-startup-cmd` option.",
+    "example": "command"
+   },
+   {
+    "key": "HealthStartupInterval",
+    "text": "Set an interval for the startup healthcheck. An interval of disable results in no automatic timer setup. Equivalent to the Podman `--health-startup-interval` option.",
+    "example": "1m"
+   },
+   {
+    "key": "HealthStartupRetries",
+    "text": "The number of attempts allowed before the startup healthcheck restarts the container. Equivalent to the Podman `--health-startup-retries` option.",
+    "example": "8"
+   },
+   {
+    "key": "HealthStartupSuccess",
+    "text": "The number of successful runs required before the startup healthcheck succeeds and the regular healthcheck begins. Equivalent to the Podman `--health-startup-success` option.",
+    "example": "2"
+   },
+   {
+    "key": "HealthStartupTimeout",
+    "text": "The maximum time a startup healthcheck command has to complete before it is marked as failed. Equivalent to the Podman `--health-startup-timeout` option.",
+    "example": "1m33s"
+   },
+   {
+    "key": "HealthTimeout",
+    "text": "The maximum time allowed to complete the healthcheck before an interval is considered failed. Equivalent to the Podman `--health-timeout` option.",
+    "example": "20s"
+   },
+   {
+    "key": "HostName",
+    "text": "Sets the host name that is available inside the container. Equivalent to the Podman `--hostname` option.",
+    "example": "example.com"
+   },
+   {
+    "key": "HttpProxy",
+    "text": "Controls whether proxy environment variables (http_proxy, https_proxy, ftp_proxy, no_proxy) are passed from the Podman process into the container during image pulls and builds. Set to `true` to enable proxy inheritance (default Podman behavior) or `false` to disable it.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ],
+    "since": "5.7"
+   },
+   {
+    "key": "IP",
+    "text": "Specify a static IPv4 address for the container, for example 10.88.64.128. Equivalent to the Podman `--ip` option.",
+    "example": "192.5.0.1"
+   },
+   {
+    "key": "IP6",
+    "text": "Specify a static IPv6 address for the container, for example fd46:db93:aa76:ac37::10. Equivalent to the Podman `--ip6` option.",
+    "example": "2001:db8::1"
+   },
+   {
+    "key": "Image",
+    "text": "The image to run in the container. It is recommended to use a fully qualified image name rather than a short name, both for performance and robustness reasons. The format of the name is the same as when passed to `podman pull`. So, it supports using `:tag` or digests to guarantee the specific image version. Special Cases.",
+    "example": "ubi8"
+   },
+   {
+    "key": "ImageVolume",
+    "text": "Tells Podman how to handle the builtin image volumes. Default is anonymous. In the past, a bind option was accepted as well. This is deprecated, and currently aliased to anonymous. Equivalent to the Podman `--image-volume` option.",
+    "example": "tmpfs",
+    "since": "6.1"
+   },
+   {
+    "key": "Label",
+    "text": "Set one or more OCI labels on the container. The format is a list of `key=value` items, similar to `Environment`. This key can be listed multiple times.",
+    "example": "\"XYZ\""
+   },
+   {
+    "key": "LogDriver",
+    "text": "Set the log-driver used by Podman when running the container. Equivalent to the Podman `--log-driver` option.",
+    "example": "journald"
+   },
+   {
+    "key": "LogOpt",
+    "text": "Set the log-opt (logging options) used by Podman when running the container. Equivalent to the Podman `--log-opt` option. This key can be listed multiple times.",
+    "example": "path=/var/log/mykube.json"
+   },
+   {
+    "key": "Mask",
+    "text": "Specify the paths to mask separated by a colon. `Mask=/path/1:/path/2`. A masked path cannot be accessed inside the container.",
+    "example": "/proc/sys/foo:/proc/sys/bar"
+   },
+   {
+    "key": "Memory",
+    "text": "Specify the amount of memory for the container.",
+    "example": "20g",
+    "since": "5.5"
+   },
+   {
+    "key": "Mount",
+    "text": "Attach a filesystem mount to the container. This is equivalent to the Podman `--mount` option, and generally has the form `type=TYPE,TYPE-SPECIFIC-OPTION[,...]`.",
+    "example": "type=..."
+   },
+   {
+    "key": "Network",
+    "text": "Specify a custom network for the container. This has the same format as the `--network` option to `podman run`. For example, use `host` to use the host network in the container, or `none` to not set up networking in the container.",
+    "example": "host"
+   },
+   {
+    "key": "NetworkAlias",
+    "text": "Add a network-scoped alias for the container. This has the same format as the `--network-alias` option to `podman run`. Aliases can be used to group containers together in DNS resolution: for example, setting `NetworkAlias=web` on multiple containers will make a DNS query for `web` resolve to all the containers with that alias. This key can be listed multiple times.",
+    "example": "name"
+   },
+   {
+    "key": "NoNewPrivileges",
+    "text": "If enabled, this disables the container processes from gaining additional privileges via things like setuid and file capabilities.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "Notify",
+    "text": "By default, Podman is run in such a way that the systemd startup notify command is handled by the container runtime. In other words, the service is deemed started when the container runtime starts the child in the container.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "PidsLimit",
+    "text": "Tune the container's pids limit. This is equivalent to the Podman `--pids-limit` option.",
+    "example": "10000"
+   },
+   {
+    "key": "Pod",
+    "text": "Specify a Quadlet `.pod` unit to link the container to. The value must take the form of `<name>.pod` and the `.pod` unit must exist. Quadlet will add all the necessary parameters to link between the container and the pod and between their corresponding services.",
+    "example": "pod-name"
+   },
+   {
+    "key": "PodmanArgs",
+    "text": "This key contains a list of arguments passed directly to the end of the `podman run` command in the generated file (right before the image name in the command line). It can be used to access Podman features otherwise unsupported by the generator. Since the generator is unaware of what unexpected interactions can be caused by these arguments, it is not recommended to use this option.",
+    "example": "--publish 8080:80"
+   },
+   {
+    "key": "PublishPort",
+    "text": "Exposes a port, or a range of ports (e.g. `50-59`), from the container to the host. Equivalent to the Podman `--publish` option. The format is similar to the Podman options, which is of the form `ip:hostPort:containerPort`, `ip::containerPort`, `hostPort:containerPort` or `containerPort`, where the number of host and container ports must be the same (in the case of a range).",
+    "example": "8080:80"
+   },
+   {
+    "key": "Pull",
+    "text": "Set the image pull policy. This is equivalent to the Podman `--pull` option.",
+    "example": "never"
+   },
+   {
+    "key": "ReadOnly",
+    "text": "If enabled, makes the image read-only.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "ReadOnlyTmpfs",
+    "text": "If ReadOnly is set to `true`, mount a read-write tmpfs on /dev, /dev/shm, /run, /tmp, and /var/tmp.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "ReloadCmd",
+    "text": "Add `ExecReload` line to the `Service` that runs ` podman exec` with this command in this container. In order to execute the reload run `systemctl reload <Service>` Mutually exclusive with `ReloadSignal`.",
+    "example": "/usr/bin/command",
+    "since": "5.5"
+   },
+   {
+    "key": "ReloadSignal",
+    "text": "Add `ExecReload` line to the `Service` that runs `podman kill` with this signal which sends the signal to the main container process. In order to execute the reload run `systemctl reload <Service>` Mutually exclusive with `ReloadCmd`.",
+    "example": "SIGHUP",
+    "since": "5.5"
+   },
+   {
+    "key": "Retry",
+    "text": "Number of times to retry the image pull when a HTTP error occurs. Equivalent to the Podman `--retry` option.",
+    "example": "5",
+    "since": "5.5"
+   },
+   {
+    "key": "RetryDelay",
+    "text": "Delay between retries. Equivalent to the Podman `--retry-delay` option.",
+    "example": "5s",
+    "since": "5.5"
+   },
+   {
+    "key": "Rootfs",
+    "text": "The rootfs to use for the container. Rootfs points to a directory on the system that contains the content to be run within the container. This option conflicts with the `Image` option. The format of the rootfs is the same as when passed to `podman run --rootfs`, so it supports overlay mounts as well.",
+    "example": "/var/lib/rootfs"
+   },
+   {
+    "key": "RunInit",
+    "text": "If enabled, the container has a minimal init process inside the container that forwards signals and reaps processes.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "SeccompProfile",
+    "text": "Set the seccomp profile to use in the container. If unset, the default podman profile is used. Set to either the pathname of a JSON file, or `unconfined` to disable the seccomp filters.",
+    "example": "/tmp/s.json"
+   },
+   {
+    "key": "Secret",
+    "text": "Use a Podman secret in the container either as a file or an environment variable. This is equivalent to the Podman `--secret` option and generally has the form `secret[,opt=opt ...]`.",
+    "example": "secret"
+   },
+   {
+    "key": "SecurityLabelDisable",
+    "text": "Turn off label separation for the container.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "SecurityLabelFileType",
+    "text": "Set the label file type for the container files.",
+    "example": "usr_t"
+   },
+   {
+    "key": "SecurityLabelLevel",
+    "text": "Set the label process level for the container processes.",
+    "example": "s0:c1,c2"
+   },
+   {
+    "key": "SecurityLabelNested",
+    "text": "Allow SecurityLabels to function within the container. This allows separation of containers created within the container.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "SecurityLabelType",
+    "text": "Set the label process type for the container processes.",
+    "example": "spc_t"
+   },
+   {
+    "key": "ServiceName",
+    "text": "By default, Quadlet will name the systemd service unit using the name of the Quadlet. Setting this key overrides this behavior by instructing Quadlet to use the provided name. Note, the name should not include the `.service` file extension.",
+    "example": "name"
+   },
+   {
+    "key": "ShmSize",
+    "text": "Size of /dev/shm. This is equivalent to the Podman `--shm-size` option and generally has the form `number[unit]`.",
+    "example": "100m"
+   },
+   {
+    "key": "StartWithPod",
+    "text": "Start the container after the associated pod is created. Default to true. If `true`, container will be started/stopped/restarted alongside the pod. If `false`, the container will not be started when the pod starts. The container will be stopped with the pod. Restarting the pod will also restart the container as long as the container was also running before.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "StopSignal",
+    "text": "Signal to stop a container. Default is SIGTERM. This is equivalent to the Podman `--stop-signal` option.",
+    "example": "SIGINT"
+   },
+   {
+    "key": "StopTimeout",
+    "text": "Seconds to wait before forcibly stopping the container. Note, this value should be lower than the actual systemd unit timeout to make sure the podman rm command is not killed by systemd. This is equivalent to the Podman `--stop-timeout` option.",
+    "example": "20"
+   },
+   {
+    "key": "SubGIDMap",
+    "text": "Run the container in a new user namespace using the map with name in the /etc/subgid file. Equivalent to the Podman `--subgidname` option.",
+    "example": "gtest"
+   },
+   {
+    "key": "SubUIDMap",
+    "text": "Run the container in a new user namespace using the map with name in the /etc/subuid file. Equivalent to the Podman `--subuidname` option.",
+    "example": "utest"
+   },
+   {
+    "key": "Sysctl",
+    "text": "Configures namespaced kernel parameters for the container. The format is `Sysctl=name=value`. This is a space separated list of kernel parameters. This key can be listed multiple times.",
+    "example": "name=value"
+   },
+   {
+    "key": "Timezone",
+    "text": "The timezone to run the container in.",
+    "example": "local"
+   },
+   {
+    "key": "Tmpfs",
+    "text": "Mount a tmpfs in the container. This is equivalent to the Podman `--tmpfs` option, and generally has the form `CONTAINER-DIR[:OPTIONS]`. This key can be listed multiple times.",
+    "example": "/work"
+   },
+   {
+    "key": "UIDMap",
+    "text": "Run the container in a new user namespace using the supplied UID mapping. Equivalent to the Podman `--uidmap` option. This key can be listed multiple times.",
+    "example": "0:10000:10"
+   },
+   {
+    "key": "Ulimit",
+    "text": "Ulimit options. Sets the ulimits values inside of the container. This key can be listed multiple times.",
+    "example": "nofile=1000:10000"
+   },
+   {
+    "key": "Umask",
+    "text": "Set the umask inside the container. This is equivalent to the Podman `--umask` option.",
+    "example": "0077",
+    "since": "6.2"
+   },
+   {
+    "key": "Unmask",
+    "text": "Specify the paths to unmask separated by a colon. unmask=ALL or /path/1:/path/2, or shell expanded paths (/proc/*): If set to `ALL`, Podman will unmask all the paths that are masked or made read-only by default.",
+    "example": "ALL"
+   },
+   {
+    "key": "User",
+    "text": "The (numeric) UID to run as inside the container. This does not need to match the UID on the host, which can be modified with `UserNS`, but if that is not specified, this UID is also used on the host. Note: when both `User=` and `Group=` are specified, they are combined into a single `--user USER:GROUP` argument passed to Podman.",
+    "example": "bin"
+   },
+   {
+    "key": "UserNS",
+    "text": "Set the user namespace mode for the container. This is equivalent to the Podman `--userns` option and generally has the form `MODE[:OPTIONS,...]`.",
+    "example": "keep-id:uid=200,gid=210"
+   },
+   {
+    "key": "Volume",
+    "text": "Mount a volume in the container. This is equivalent to the Podman `--volume` option, and generally has the form `[[SOURCE-VOLUME|HOST-DIR:]CONTAINER-DIR[:OPTIONS]]`. If `SOURCE-VOLUME` starts with `.`, Quadlet resolves the path relative to the location of the unit file.",
+    "example": "/source:/dest"
+   },
+   {
+    "key": "WorkingDir",
+    "text": "Working directory inside the container. The default working directory for running binaries within a container is the root directory (/). The image developer can set a different default with the WORKDIR instruction. This option overrides the working directory by using the -w option.",
+    "example": "$HOME"
+   }
+  ],
+  "Pod": [
+   {
+    "key": "AddHost",
+    "text": "Add host-to-IP mapping to /etc/hosts. The format is `hostname:ip`. Equivalent to the Podman `--add-host` option. This key can be listed multiple times.",
+    "example": "example.com:192.168.10.11"
+   },
+   {
+    "key": "ContainersConfModule",
+    "text": "Load the specified containers.conf(5) module. Equivalent to the Podman `--module` option. This key can be listed multiple times.",
+    "example": "/etc/nvd.conf"
+   },
+   {
+    "key": "DNS",
+    "text": "Set network-scoped DNS resolver/nameserver for containers in this pod. This key can be listed multiple times.",
+    "example": "192.168.55.1"
+   },
+   {
+    "key": "DNSOption",
+    "text": "Set custom DNS options. This key can be listed multiple times.",
+    "example": "ndots:1"
+   },
+   {
+    "key": "DNSSearch",
+    "text": "Set custom DNS search domains. Use `DNSSearch=.` to remove the search domain. This key can be listed multiple times.",
+    "example": "example.com"
+   },
+   {
+    "key": "ExitPolicy",
+    "text": "Set the exit policy of the pod when the last container exits. Default for quadlets is stop. To keep the pod active, set `ExitPolicy=continue`.",
+    "example": "stop",
+    "since": "5.6"
+   },
+   {
+    "key": "GIDMap",
+    "text": "Create the pod in a new user namespace using the supplied GID mapping. Equivalent to the Podman `--gidmap` option. This key can be listed multiple times.",
+    "example": "0:10000:10"
+   },
+   {
+    "key": "GlobalArgs",
+    "text": "This key contains a list of arguments passed directly between `podman` and `pod` in the generated file. It can be used to access Podman features otherwise unsupported by the generator. Since the generator is unaware of what unexpected interactions can be caused by these arguments, it is not recommended to use this option.",
+    "example": "--log-level=debug"
+   },
+   {
+    "key": "HostName",
+    "text": "Set the pod’s hostname inside all containers. The given hostname is also added to the /etc/hosts file using the container’s primary IP address (also see the `--add-host` option). Equivalent to the Podman `--hostname` option.",
+    "example": "name",
+    "since": "5.5"
+   },
+   {
+    "key": "IP",
+    "text": "Specify a static IPv4 address for the pod, for example 10.88.64.128. Equivalent to the Podman `--ip` option.",
+    "example": "192.5.0.1"
+   },
+   {
+    "key": "IP6",
+    "text": "Specify a static IPv6 address for the pod, for example fd46:db93:aa76:ac37::10. Equivalent to the Podman `--ip6` option.",
+    "example": "2001:db8::1"
+   },
+   {
+    "key": "Label",
+    "text": "Set one or more OCI labels on the pod. The format is a list of `key=value` items, similar to `Environment`. This key can be listed multiple times.",
+    "example": "\"XYZ\"",
+    "since": "5.6"
+   },
+   {
+    "key": "Network",
+    "text": "Specify a custom network for the pod. This has the same format as the `--network` option to `podman pod create`. For example, use `host` to use the host network in the pod, or `none` to not set up networking in the pod.",
+    "example": "host"
+   },
+   {
+    "key": "NetworkAlias",
+    "text": "Add a network-scoped alias for the pod. This has the same format as the `--network-alias` option to `podman pod create`. Aliases can be used to group containers together in DNS resolution: for example, setting `NetworkAlias=web` on multiple containers will make a DNS query for `web` resolve to all the containers with that alias. This key can be listed multiple times.",
+    "example": "name"
+   },
+   {
+    "key": "PodName",
+    "text": "The (optional) name of the Podman pod. If this is not specified, the default value is the same name as the unit, but with a `systemd-` prefix, i.e. a `$name.pod` file creates a `systemd-$name` Podman pod to avoid conflicts with user-managed pods. Please note that pods and containers cannot have the same name. So, if PodName is set, it must not conflict with any container.",
+    "example": "name"
+   },
+   {
+    "key": "PodmanArgs",
+    "text": "This key contains a list of arguments passed directly to the end of the `podman pod create` command in the generated file. It can be used to access Podman features otherwise unsupported by the generator. Since the generator is unaware of what unexpected interactions can be caused by these arguments, is not recommended to use this option.",
+    "example": "--cpus=2"
+   },
+   {
+    "key": "PublishPort",
+    "text": "Exposes a port, or a range of ports (e.g. `50-59`), from the pod to the host. Equivalent to the Podman `--publish` option. The format is similar to the Podman options, which is of the form `ip:hostPort:containerPort`, `ip::containerPort`, `hostPort:containerPort` or `containerPort`, where the number of host and container ports must be the same (in the case of a range).",
+    "example": "8080:80"
+   },
+   {
+    "key": "ServiceName",
+    "text": "By default, Quadlet will name the systemd service unit by appending `-pod` to the name of the Quadlet. Setting this key overrides this behavior by instructing Quadlet to use the provided name. Note, the name should not include the `.service` file extension.",
+    "example": "name"
+   },
+   {
+    "key": "ShmSize",
+    "text": "Size of /dev/shm. This is equivalent to the Podman `--shm-size` option and generally has the form `number[unit]`.",
+    "example": "100m"
+   },
+   {
+    "key": "StopTimeout",
+    "text": "Sets the time in seconds to wait for the pod to gracefully stop. This value is equivalent to the `--time` argument in the podman `pod stop` command when the service is stopped. After this period expires, any running containers in the pod are forcibly killed.",
+    "example": "20",
+    "since": "5.7"
+   },
+   {
+    "key": "SubGIDMap",
+    "text": "Create the pod in a new user namespace using the map with name in the /etc/subgid file. Equivalent to the Podman `--subgidname` option.",
+    "example": "gtest"
+   },
+   {
+    "key": "SubUIDMap",
+    "text": "Create the pod in a new user namespace using the map with name in the /etc/subuid file. Equivalent to the Podman `--subuidname` option.",
+    "example": "utest"
+   },
+   {
+    "key": "UIDMap",
+    "text": "Create the pod in a new user namespace using the supplied UID mapping. Equivalent to the Podman `--uidmap` option. This key can be listed multiple times.",
+    "example": "0:10000:10"
+   },
+   {
+    "key": "UserNS",
+    "text": "Set the user namespace mode for the pod. This is equivalent to the Podman `--userns` option and generally has the form `MODE[:OPTIONS,...]`.",
+    "example": "keep-id:uid=200,gid=210"
+   },
+   {
+    "key": "Volume",
+    "text": "Mount a volume in the pod. This is equivalent to the Podman `--volume` option, and generally has the form `[[SOURCE-VOLUME|HOST-DIR:]CONTAINER-DIR[:OPTIONS]]`. If `SOURCE-VOLUME` starts with `.`, Quadlet resolves the path relative to the location of the unit file.",
+    "example": "/source:/dest"
+   }
+  ],
+  "Volume": [
+   {
+    "key": "ContainersConfModule",
+    "text": "Load the specified containers.conf(5) module. Equivalent to the Podman `--module` option. This key can be listed multiple times.",
+    "example": "/etc/nvd.conf"
+   },
+   {
+    "key": "Copy",
+    "text": "If enabled, the content of the image located at the mountpoint of the volume is copied into the volume on the first run.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "Device",
+    "text": "The path of a device which is mounted for the volume.",
+    "example": "tmpfs"
+   },
+   {
+    "key": "Driver",
+    "text": "Specify the volume driver name. When set to `image`, the `Image` key must also be set. This is equivalent to the Podman `--driver` option.",
+    "example": "image"
+   },
+   {
+    "key": "GID",
+    "text": "The GID that the volume will be created as. Differently than `Group=`, the specified value is not passed to the mount operation. The specified GID will own the volume's mount point directory and affects the volume chown operation.",
+    "example": "5678",
+    "since": "6.0"
+   },
+   {
+    "key": "GlobalArgs",
+    "text": "This key contains a list of arguments passed directly between `podman` and `volume` in the generated file. It can be used to access Podman features otherwise unsupported by the generator. Since the generator is unaware of what unexpected interactions can be caused by these arguments, it is not recommended to use this option.",
+    "example": "--log-level=debug"
+   },
+   {
+    "key": "Group",
+    "text": "The host (numeric) GID, or group name to use as the group for the volume. Differently than `GID`, the specified value is passed to the mount operation.",
+    "example": "192"
+   },
+   {
+    "key": "Image",
+    "text": "Specifies the image the volume is based on when `Driver` is set to the `image`. It is recommended to use a fully qualified image name rather than a short name, both for performance and robustness reasons. The format of the name is the same as when passed to `podman pull`. So, it supports using `:tag` or digests to guarantee the specific image version.",
+    "example": "quay.io/centos/centos:latest"
+   },
+   {
+    "key": "Label",
+    "text": "Set one or more OCI labels on the volume. The format is a list of `key=value` items, similar to `Environment`. This key can be listed multiple times.",
+    "example": "\"foo=bar\""
+   },
+   {
+    "key": "Options",
+    "text": "The mount options to use for a filesystem as used by the mount(8) command `-o` option.",
+    "example": "XYZ"
+   },
+   {
+    "key": "PodmanArgs",
+    "text": "This key contains a list of arguments passed directly to the end of the `podman volume create` command in the generated file (right before the name of the volume in the command line). It can be used to access Podman features otherwise unsupported by the generator. Since the generator is unaware of what unexpected interactions can be caused by these arguments, is not recommended to use this option.",
+    "example": "--driver=image"
+   },
+   {
+    "key": "ServiceName",
+    "text": "By default, Quadlet will name the systemd service unit by appending `-volume` to the name of the Quadlet. Setting this key overrides this behavior by instructing Quadlet to use the provided name. Note, the name should not include the `.service` file extension.",
+    "example": "name"
+   },
+   {
+    "key": "Type",
+    "text": "The filesystem type of `Device` as used by the mount(8) commands `-t` option.",
+    "example": "type"
+   },
+   {
+    "key": "UID",
+    "text": "The UID that the volume will be created as. Differently than `User`, the specified value is not passed to the mount operation. The specified UID will own the volume's mount point directory and affects the volume chown operation.",
+    "example": "1234",
+    "since": "6.0"
+   },
+   {
+    "key": "User",
+    "text": "The host (numeric) UID, or user name to use as the owner for the volume. Differently than `UID`, the specified value is passed to the mount operation.",
+    "example": "123"
+   },
+   {
+    "key": "VolumeName",
+    "text": "The (optional) name of the Podman volume. If this is not specified, the default value is the same name as the unit, but with a `systemd-` prefix, i.e. a `$name.volume` file creates a `systemd-$name` Podman volume to avoid conflicts with user-managed volumes.",
+    "example": "foo"
+   }
+  ],
+  "Network": [
+   {
+    "key": "ContainersConfModule",
+    "text": "Load the specified containers.conf(5) module. Equivalent to the Podman `--module` option. This key can be listed multiple times.",
+    "example": "/etc/nvd.conf"
+   },
+   {
+    "key": "DNS",
+    "text": "Set network-scoped DNS resolver/nameserver for containers in this network. This key can be listed multiple times.",
+    "example": "192.168.55.1"
+   },
+   {
+    "key": "DisableDNS",
+    "text": "If enabled, disables the DNS plugin for this network. This is equivalent to the Podman `--disable-dns` option.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "Driver",
+    "text": "Driver to manage the network. Currently `bridge`, `macvlan` and `ipvlan` are supported. This is equivalent to the Podman `--driver` option.",
+    "example": "bridge",
+    "values": [
+     "bridge",
+     "macvlan",
+     "ipvlan"
+    ]
+   },
+   {
+    "key": "Gateway",
+    "text": "Define a gateway for the subnet. If you want to provide a gateway address, you must also provide a subnet option. This is equivalent to the Podman `--gateway` option This key can be listed multiple times.",
+    "example": "192.168.55.3"
+   },
+   {
+    "key": "GlobalArgs",
+    "text": "This key contains a list of arguments passed directly between `podman` and `network` in the generated file. It can be used to access Podman features otherwise unsupported by the generator. Since the generator is unaware of what unexpected interactions can be caused by these arguments, it is not recommended to use this option.",
+    "example": "--log-level=debug"
+   },
+   {
+    "key": "IPAMDriver",
+    "text": "Set the ipam driver (IP Address Management Driver) for the network. Currently `host-local`, `dhcp` and `none` are supported. This is equivalent to the Podman `--ipam-driver` option.",
+    "example": "dhcp",
+    "values": [
+     "host-local",
+     "dhcp",
+     "none"
+    ]
+   },
+   {
+    "key": "IPRange",
+    "text": "Allocate container IP from a range. The range must be a either a complete subnet in CIDR notation or be in the `<startIP>-<endIP>` syntax which allows for a more flexible range compared to the CIDR subnet. The ip-range option must be used with a subnet option. This is equivalent to the Podman `--ip-range` option This key can be listed multiple times.",
+    "example": "192.168.55.128/25"
+   },
+   {
+    "key": "IPv6",
+    "text": "Enable IPv6 (Dual Stack) networking. This is equivalent to the Podman `--ipv6` option.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "InterfaceName",
+    "text": "This option maps the network_interface option in the network config, see podman network inspect. Depending on the driver, this can have different effects; for `bridge`, it uses the bridge interface name. For `macvlan` and `ipvlan`, it is the parent device on the host. It is the same as `--opt parent=...`. This is equivalent to the Podman `--interface-name` option.",
+    "example": "enp1",
+    "since": "5.6"
+   },
+   {
+    "key": "Internal",
+    "text": "Restrict external access of this network. This is equivalent to the Podman `--internal` option.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "Label",
+    "text": "Set one or more OCI labels on the network. The format is a list of `key=value` items, similar to `Environment`. This key can be listed multiple times.",
+    "example": "\"XYZ\""
+   },
+   {
+    "key": "NetworkDeleteOnStop",
+    "text": "When set to `true` the network is deleted when the service is stopped.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ],
+    "since": "5.5"
+   },
+   {
+    "key": "NetworkName",
+    "text": "The (optional) name of the Podman network. If this is not specified, the default value is the same name as the unit, but with a `systemd-` prefix, i.e. a `$name.network` file creates a `systemd-$name` Podman network to avoid conflicts with user-managed network.",
+    "example": "foo"
+   },
+   {
+    "key": "Options",
+    "text": "Set driver specific options. This is equivalent to the Podman `--opt` option.",
+    "example": "isolate=true"
+   },
+   {
+    "key": "PodmanArgs",
+    "text": "This key contains a list of arguments passed directly to the end of the `podman network create` command in the generated file (right before the name of the network in the command line). It can be used to access Podman features otherwise unsupported by the generator.",
+    "example": "--dns=192.168.55.1"
+   },
+   {
+    "key": "ServiceName",
+    "text": "By default, Quadlet will name the systemd service unit by appending `-network` to the name of the Quadlet. Setting this key overrides this behavior by instructing Quadlet to use the provided name. Note, the name should not include the `.service` file extension.",
+    "example": "name"
+   },
+   {
+    "key": "Subnet",
+    "text": "The subnet in CIDR notation. This is equivalent to the Podman `--subnet` option This key can be listed multiple times.",
+    "example": "192.5.0.0/16"
+   }
+  ],
+  "Kube": [
+   {
+    "key": "AutoUpdate",
+    "text": "Indicates whether containers will be auto-updated (podman-auto-update(1)). AutoUpdate can be specified multiple times.",
+    "example": "registry",
+    "values": [
+     "registry",
+     "local"
+    ]
+   },
+   {
+    "key": "ConfigMap",
+    "text": "Pass the Kubernetes ConfigMap YAML path to `podman kube play` via the `--configmap` argument. Unlike the `configmap` argument, the value may contain only one path but it may be absolute or relative to the location of the unit file. This key may be used multiple times.",
+    "example": "/tmp/config.map"
+   },
+   {
+    "key": "ContainersConfModule",
+    "text": "Load the specified containers.conf(5) module. Equivalent to the Podman `--module` option. This key can be listed multiple times.",
+    "example": "/etc/nvd.conf"
+   },
+   {
+    "key": "ExitCodePropagation",
+    "text": "Control how the main PID of the systemd service should exit.",
+    "example": "how",
+    "values": [
+     "all",
+     "any",
+     "none"
+    ]
+   },
+   {
+    "key": "GlobalArgs",
+    "text": "This key contains a list of arguments passed directly between `podman` and `kube` in the generated file. It can be used to access Podman features otherwise unsupported by the generator. Since the generator is unaware of what unexpected interactions can be caused by these arguments, it is not recommended to use this option.",
+    "example": "--log-level=debug"
+   },
+   {
+    "key": "KubeDownForce",
+    "text": "Remove all resources, including volumes, when calling `podman kube down`. Equivalent to the Podman `--force` option.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "LogDriver",
+    "text": "Set the log-driver Podman uses when running the container. Equivalent to the Podman `--log-driver` option.",
+    "example": "journald"
+   },
+   {
+    "key": "Network",
+    "text": "Specify a custom network for the container. This has the same format as the `--network` option to `podman kube play`. For example, use `host` to use the host network in the container, or `none` to not set up networking in the container.",
+    "example": "host"
+   },
+   {
+    "key": "PodmanArgs",
+    "text": "This key contains a list of arguments passed directly to the end of the `podman kube play` command in the generated file (right before the path to the yaml file in the command line). It can be used to access Podman features otherwise unsupported by the generator. Since the generator is unaware of what unexpected interactions can be caused by these arguments, is not recommended to use this option.",
+    "example": "--annotation=key=value"
+   },
+   {
+    "key": "PublishPort",
+    "text": "Exposes a port, or a range of ports (e.g. `50-59`), from the container to the host. Equivalent to the `podman kube play`'s `--publish` option. The format is similar to the Podman options, which is of the form `ip:hostPort:containerPort`, `ip::containerPort`, `hostPort:containerPort` or `containerPort`, where the number of host and container ports must be the same (in the case of a range).",
+    "example": "8080:80"
+   },
+   {
+    "key": "ServiceName",
+    "text": "By default, Quadlet will name the systemd service unit using the name of the Quadlet. Setting this key overrides this behavior by instructing Quadlet to use the provided name. Note, the name should not include the `.service` file extension.",
+    "example": "name"
+   },
+   {
+    "key": "SetWorkingDirectory",
+    "text": "Set the `WorkingDirectory` field of the `Service` group of the Systemd service unit file. Used to allow `podman kube play` to correctly resolve relative paths. Supported values are `yaml` and `unit` to set the working directory to that of the YAML or Quadlet Unit file respectively. Alternatively, users can explicitly set the `WorkingDirectory` field of the `Service` group in the `.kube` file.",
+    "example": "yaml"
+   },
+   {
+    "key": "UserNS",
+    "text": "Set the user namespace mode for the container. This is equivalent to the Podman `--userns` option and generally has the form `MODE[:OPTIONS,...]`.",
+    "example": "keep-id:uid=200,gid=210"
+   },
+   {
+    "key": "Yaml",
+    "text": "The path, absolute or relative to the location of the unit file, to the Kubernetes YAML file to use. This key can be listed multiple times.",
+    "example": "/tmp/kube.yaml"
+   }
+  ],
+  "Image": [
+   {
+    "key": "AllTags",
+    "text": "All tagged images in the repository are pulled. This is equivalent to the Podman `--all-tags` option.",
+    "example": "true",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "Arch",
+    "text": "Override the architecture, defaults to hosts, of the image to be pulled. This is equivalent to the Podman `--arch` option.",
+    "example": "aarch64"
+   },
+   {
+    "key": "AuthFile",
+    "text": "Path of the authentication file. This is equivalent to the Podman `--authfile` option.",
+    "example": "/etc/registry/auth.json"
+   },
+   {
+    "key": "CertDir",
+    "text": "Use certificates at path (*.crt, *.cert, *.key) to connect to the registry. This is equivalent to the Podman `--cert-dir` option.",
+    "example": "/etc/registry/certs"
+   },
+   {
+    "key": "ContainersConfModule",
+    "text": "Load the specified containers.conf(5) module. Equivalent to the Podman `--module` option. This key can be listed multiple times.",
+    "example": "/etc/nvd.conf"
+   },
+   {
+    "key": "Creds",
+    "text": "The `[username[:password]]` to use to authenticate with the registry, if required. This is equivalent to the Podman `--creds` option.",
+    "example": "myname:mypassword"
+   },
+   {
+    "key": "DecryptionKey",
+    "text": "The `[key[:passphrase]]` to be used for decryption of images. This is equivalent to the Podman `--decryption-key` option.",
+    "example": "/etc/registry.key"
+   },
+   {
+    "key": "GlobalArgs",
+    "text": "This key contains a list of arguments passed directly between `podman` and `image` in the generated file. It can be used to access Podman features otherwise unsupported by the generator. Since the generator is unaware of what unexpected interactions can be caused by these arguments, it is not recommended to use this option.",
+    "example": "--log-level=debug"
+   },
+   {
+    "key": "Image",
+    "text": "The image to pull. It is recommended to use a fully qualified image name rather than a short name, both for performance and robustness reasons. The format of the name is the same as when passed to `podman pull`. So, it supports using `:tag` or digests to guarantee the specific image version.",
+    "example": "quay.io/centos/centos:latest"
+   },
+   {
+    "key": "ImageTag",
+    "text": "Actual FQIN of the referenced `Image`. Only meaningful when source is a file or directory archive. `podman image save --format docker-archive --output /tmp/archive-file.tar quay.io/podman/stable:latest` requires setting.",
+    "example": "quay.io/centos/centos:latest"
+   },
+   {
+    "key": "OS",
+    "text": "Override the OS, defaults to hosts, of the image to be pulled. This is equivalent to the Podman `--os` option.",
+    "example": "windows"
+   },
+   {
+    "key": "PodmanArgs",
+    "text": "This key contains a list of arguments passed directly to the end of the `podman image pull` command in the generated file (right before the image name in the command line). It can be used to access Podman features otherwise unsupported by the generator. Since the generator is unaware of what unexpected interactions can be caused by these arguments, it is not recommended to use this option.",
+    "example": "--os=linux"
+   },
+   {
+    "key": "Policy",
+    "text": "The pull policy to use when pulling the image. This is equivalent to the Podman `--policy` option.",
+    "example": "always",
+    "since": "5.6"
+   },
+   {
+    "key": "Retry",
+    "text": "Number of times to retry the image pull when a HTTP error occurs. Equivalent to the Podman `--retry` option.",
+    "example": "5",
+    "since": "5.5"
+   },
+   {
+    "key": "RetryDelay",
+    "text": "Delay between retries. Equivalent to the Podman `--retry-delay` option.",
+    "example": "10s",
+    "since": "5.5"
+   },
+   {
+    "key": "ServiceName",
+    "text": "By default, Quadlet will name the systemd service unit by appending `-image` to the name of the Quadlet. Setting this key overrides this behavior by instructing Quadlet to use the provided name. Note, the name should not include the `.service` file extension.",
+    "example": "name"
+   },
+   {
+    "key": "TLSVerify",
+    "text": "Require HTTPS and verification of certificates when contacting registries. This is equivalent to the Podman `--tls-verify` option.",
+    "example": "false",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "Variant",
+    "text": "Override the default architecture variant of the container image. This is equivalent to the Podman `--variant` option.",
+    "example": "arm/v7"
+   }
+  ],
+  "Build": [
+   {
+    "key": "Annotation",
+    "text": "Add an image annotation (e.g. annotation=value) to the image metadata. Can be used multiple times. This is equivalent to the `--annotation` option of `podman build`.",
+    "example": "annotation=value"
+   },
+   {
+    "key": "Arch",
+    "text": "Override the architecture, defaults to hosts', of the image to be built. This is equivalent to the `--arch` option of `podman build`.",
+    "example": "aarch64"
+   },
+   {
+    "key": "AuthFile",
+    "text": "Path of the authentication file. This is equivalent to the `--authfile` option of `podman build`.",
+    "example": "/etc/registry/auth.json"
+   },
+   {
+    "key": "BuildArg",
+    "text": "Specifies a build argument and its value in the same way environment variables are (e.g., env=value), but it is not added to the environment variable list in the resulting image's configuration. Can be listed multiple times. This is equivalent to the `--build-arg` option of `podman build`.",
+    "example": "foo=bar",
+    "since": "5.7"
+   },
+   {
+    "key": "ContainersConfModule",
+    "text": "Load the specified containers.conf(5) module. Equivalent to the Podman `--module` option. This key can be listed multiple times.",
+    "example": "/etc/nvd.conf"
+   },
+   {
+    "key": "DNS",
+    "text": "Set network-scoped DNS resolver/nameserver for the build container. This key can be listed multiple times. This is equivalent to the `--dns` option of `podman build`.",
+    "example": "192.168.55.1"
+   },
+   {
+    "key": "DNSOption",
+    "text": "Set custom DNS options. This key can be listed multiple times. This is equivalent to the `--dns-option` option of `podman build`.",
+    "example": "ndots:1"
+   },
+   {
+    "key": "DNSSearch",
+    "text": "Set custom DNS search domains. Use `DNSSearch=.` to remove the search domain. This key can be listed multiple times. This is equivalent to the `--dns-search` option of `podman build`.",
+    "example": "example.com"
+   },
+   {
+    "key": "Environment",
+    "text": "Add a value (e.g. env=value) to the built image. This uses the same format as services in systemd and can be listed multiple times.",
+    "example": "foo=bar"
+   },
+   {
+    "key": "File",
+    "text": "Specifies a Containerfile which contains instructions for building the image. A URL starting with `http(s)://` allows you to specify a remote Containerfile to be downloaded.",
+    "example": "/path/to/Containerfile"
+   },
+   {
+    "key": "ForceRM",
+    "text": "Always remove intermediate containers after a build, even if the build fails (default true). This is equivalent to the `--force-rm` option of `podman build`.",
+    "example": "false",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "GlobalArgs",
+    "text": "This key contains a list of arguments passed directly between `podman` and `build` in the generated file. It can be used to access Podman features otherwise unsupported by the generator. Since the generator is unaware of what unexpected interactions can be caused by these arguments, it is not recommended to use this option.",
+    "example": "--log-level=debug"
+   },
+   {
+    "key": "GroupAdd",
+    "text": "Assign additional groups to the primary user running within the container process. Also supports the `keep-groups` special flag. This is equivalent to the `--group-add` option of `podman build`.",
+    "example": "keep-groups"
+   },
+   {
+    "key": "IgnoreFile",
+    "text": "Path to an alternate .containerignore file to use when building the image. Note that when using a relative path you should also set `SetWorkingDirectory=` This is equivalent to the `--ignorefile` option of `podman build`.",
+    "example": "/path/to/.customignore",
+    "since": "5.7"
+   },
+   {
+    "key": "ImageTag",
+    "text": "Specifies the name which is assigned to the resulting image if the build process completes successfully. This is equivalent to the `--tag` option of `podman build`. This key can be listed multiple times. The first instance will be used as the name of the created artifact when the `.build` file is referenced by another Quadlet unit.",
+    "example": "localhost/imagename"
+   },
+   {
+    "key": "Label",
+    "text": "Add an image label (e.g. label=value) to the image metadata. Can be used multiple times. This is equivalent to the `--label` option of `podman build`.",
+    "example": "label"
+   },
+   {
+    "key": "Network",
+    "text": "Sets the configuration for network namespaces when handling RUN instructions. This has the same format as the `--network` option to `podman build`. For example, use `host` to use the host network, or `none` to not set up networking.",
+    "example": "host"
+   },
+   {
+    "key": "PodmanArgs",
+    "text": "This key contains a list of arguments passed directly to the end of the `podman build` command in the generated file (right before the image name in the command line). It can be used to access Podman features otherwise unsupported by the generator. Since the generator is unaware of what unexpected interactions can be caused by these arguments, it is not recommended to use this option.",
+    "example": "--pull never"
+   },
+   {
+    "key": "Pull",
+    "text": "Set the image pull policy. This is equivalent to the `--pull` option of `podman build`.",
+    "example": "never"
+   },
+   {
+    "key": "Retry",
+    "text": "Number of times to retry the image pull when a HTTP error occurs. Equivalent to the Podman `--retry` option.",
+    "example": "5",
+    "since": "5.5"
+   },
+   {
+    "key": "RetryDelay",
+    "text": "Delay between retries. Equivalent to the Podman `--retry-delay` option.",
+    "example": "10s",
+    "since": "5.5"
+   },
+   {
+    "key": "Secret",
+    "text": "Pass secret information used in Containerfile build stages in a safe way. This is equivalent to the `--secret` option of `podman build` and generally has the form `secret[,opt=opt ...]`.",
+    "example": "secret"
+   },
+   {
+    "key": "ServiceName",
+    "text": "By default, Quadlet will name the systemd service unit by appending `-build` to the name of the Quadlet. Setting this key overrides this behavior by instructing Quadlet to use the provided name. Note, the name should not include the `.service` file extension.",
+    "example": "name"
+   },
+   {
+    "key": "SetWorkingDirectory",
+    "text": "Provide context (a working directory) to `podman build`. Supported values are a path, a URL, or the special keys `file` or `unit` to set the context directory to the parent directory of the file from the `File=` key or to that of the Quadlet `.build` unit file, respectively. This allows Quadlet to resolve relative paths.",
+    "example": "unit"
+   },
+   {
+    "key": "TLSVerify",
+    "text": "Require HTTPS and verification of certificates when contacting registries. This is equivalent to the `--tls-verify` option of `podman build`.",
+    "example": "false",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "Target",
+    "text": "Set the target build stage to build. Commands in the Containerfile after the target stage are skipped. This is equivalent to the `--target` option of `podman build`.",
+    "example": "my-app"
+   },
+   {
+    "key": "Variant",
+    "text": "Override the default architecture variant of the container image to be built. This is equivalent to the `--variant` option of `podman build`.",
+    "example": "arm/v7"
+   },
+   {
+    "key": "Volume",
+    "text": "Mount a volume to containers when executing RUN instructions during the build. This is equivalent to the `--volume` option of `podman build`, and generally has the form `[[SOURCE-VOLUME|HOST-DIR:]CONTAINER-DIR[:OPTIONS]]`. If `SOURCE-VOLUME` starts with `.`, Quadlet resolves the path relative to the location of the unit file.",
+    "example": "/source:/dest"
+   }
+  ],
+  "Quadlet": [
+   {
+    "key": "DefaultDependencies",
+    "text": "Add Quadlet's default network dependencies to the unit (default is `true`). When set to false, Quadlet will not add a dependency (After=, Wants=) to `network-online.target`/`podman-user-wait-network-online.service` to the generated unit. Note, this option is set in the `[Quadlet]` section. The systemd `[Unit]` section has an option with the same name but a different meaning.",
+    "example": "false",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "SetMountsDependency",
+    "text": "Configure the systemd mount dependency generated for mount source paths. This option applies to all mount source paths in the Quadlet file.",
+    "values": [
+     "Requires",
+     "Wants",
+     "None"
+    ],
+    "since": "6.2"
+   }
+  ],
+  "Unit": [
+   {
+    "key": "After",
+    "quadlets": "5.5"
+   },
+   {
+    "key": "AllowIsolate",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "AssertACPower"
+   },
+   {
+    "key": "AssertArchitecture"
+   },
+   {
+    "key": "AssertCPUFeature"
+   },
+   {
+    "key": "AssertCPUPressure"
+   },
+   {
+    "key": "AssertCPUs"
+   },
+   {
+    "key": "AssertCapability"
+   },
+   {
+    "key": "AssertControlGroupController"
+   },
+   {
+    "key": "AssertCredential"
+   },
+   {
+    "key": "AssertDirectoryNotEmpty"
+   },
+   {
+    "key": "AssertEnvironment"
+   },
+   {
+    "key": "AssertFileIsExecutable"
+   },
+   {
+    "key": "AssertFileNotEmpty"
+   },
+   {
+    "key": "AssertFirstBoot"
+   },
+   {
+    "key": "AssertGroup"
+   },
+   {
+    "key": "AssertHost"
+   },
+   {
+    "key": "AssertIOPressure"
+   },
+   {
+    "key": "AssertKernelCommandLine"
+   },
+   {
+    "key": "AssertKernelVersion"
+   },
+   {
+    "key": "AssertMemory"
+   },
+   {
+    "key": "AssertMemoryPressure"
+   },
+   {
+    "key": "AssertNeedsUpdate"
+   },
+   {
+    "key": "AssertOSRelease"
+   },
+   {
+    "key": "AssertPathExists"
+   },
+   {
+    "key": "AssertPathExistsGlob"
+   },
+   {
+    "key": "AssertPathIsDirectory"
+   },
+   {
+    "key": "AssertPathIsEncrypted"
+   },
+   {
+    "key": "AssertPathIsMountPoint"
+   },
+   {
+    "key": "AssertPathIsReadWrite"
+   },
+   {
+    "key": "AssertPathIsSymbolicLink"
+   },
+   {
+    "key": "AssertSecurity"
+   },
+   {
+    "key": "AssertUser"
+   },
+   {
+    "key": "AssertVirtualization"
+   },
+   {
+    "key": "Before",
+    "quadlets": "5.5"
+   },
+   {
+    "key": "BindTo"
+   },
+   {
+    "key": "BindsTo",
+    "quadlets": "5.5"
+   },
+   {
+    "key": "CollectMode"
+   },
+   {
+    "key": "ConditionACPower"
+   },
+   {
+    "key": "ConditionArchitecture"
+   },
+   {
+    "key": "ConditionCPUFeature"
+   },
+   {
+    "key": "ConditionCPUPressure"
+   },
+   {
+    "key": "ConditionCPUs"
+   },
+   {
+    "key": "ConditionCapability"
+   },
+   {
+    "key": "ConditionControlGroupController"
+   },
+   {
+    "key": "ConditionCredential"
+   },
+   {
+    "key": "ConditionDirectoryNotEmpty"
+   },
+   {
+    "key": "ConditionEnvironment"
+   },
+   {
+    "key": "ConditionFileIsExecutable"
+   },
+   {
+    "key": "ConditionFileNotEmpty"
+   },
+   {
+    "key": "ConditionFirmware"
+   },
+   {
+    "key": "ConditionFirstBoot"
+   },
+   {
+    "key": "ConditionGroup"
+   },
+   {
+    "key": "ConditionHost"
+   },
+   {
+    "key": "ConditionIOPressure"
+   },
+   {
+    "key": "ConditionKernelCommandLine"
+   },
+   {
+    "key": "ConditionKernelVersion"
+   },
+   {
+    "key": "ConditionMemory"
+   },
+   {
+    "key": "ConditionMemoryPressure"
+   },
+   {
+    "key": "ConditionNeedsUpdate"
+   },
+   {
+    "key": "ConditionOSRelease"
+   },
+   {
+    "key": "ConditionPathExists"
+   },
+   {
+    "key": "ConditionPathExistsGlob"
+   },
+   {
+    "key": "ConditionPathIsDirectory"
+   },
+   {
+    "key": "ConditionPathIsEncrypted"
+   },
+   {
+    "key": "ConditionPathIsMountPoint"
+   },
+   {
+    "key": "ConditionPathIsReadWrite"
+   },
+   {
+    "key": "ConditionPathIsSymbolicLink"
+   },
+   {
+    "key": "ConditionSecurity"
+   },
+   {
+    "key": "ConditionUser"
+   },
+   {
+    "key": "ConditionVirtualization"
+   },
+   {
+    "key": "Conflicts",
+    "quadlets": "5.5"
+   },
+   {
+    "key": "DefaultDependencies",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "Description"
+   },
+   {
+    "key": "Documentation"
+   },
+   {
+    "key": "FailureAction"
+   },
+   {
+    "key": "FailureActionExitStatus"
+   },
+   {
+    "key": "IgnoreOnIsolate",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "JobRunningTimeoutSec"
+   },
+   {
+    "key": "JobTimeoutAction"
+   },
+   {
+    "key": "JobTimeoutRebootArgument"
+   },
+   {
+    "key": "JobTimeoutSec"
+   },
+   {
+    "key": "JoinsNamespaceOf"
+   },
+   {
+    "key": "OnFailure",
+    "quadlets": "5.5"
+   },
+   {
+    "key": "OnFailureIsolate",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "OnFailureJobMode"
+   },
+   {
+    "key": "OnSuccess",
+    "quadlets": "5.5"
+   },
+   {
+    "key": "OnSuccessJobMode"
+   },
+   {
+    "key": "PartOf",
+    "quadlets": "5.5"
+   },
+   {
+    "key": "PropagateReloadFrom"
+   },
+   {
+    "key": "PropagateReloadTo"
+   },
+   {
+    "key": "PropagatesReloadTo",
+    "quadlets": "5.5"
+   },
+   {
+    "key": "PropagatesStopTo",
+    "quadlets": "5.5"
+   },
+   {
+    "key": "RebootArgument"
+   },
+   {
+    "key": "RefuseManualStart",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "RefuseManualStop",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "ReloadPropagatedFrom",
+    "quadlets": "5.5"
+   },
+   {
+    "key": "Requires",
+    "quadlets": "5.5"
+   },
+   {
+    "key": "RequiresMountsFor"
+   },
+   {
+    "key": "RequiresOverridable"
+   },
+   {
+    "key": "Requisite",
+    "quadlets": "5.5"
+   },
+   {
+    "key": "RequisiteOverridable"
+   },
+   {
+    "key": "SourcePath"
+   },
+   {
+    "key": "StartLimitAction"
+   },
+   {
+    "key": "StartLimitBurst"
+   },
+   {
+    "key": "StartLimitInterval"
+   },
+   {
+    "key": "StartLimitIntervalSec"
+   },
+   {
+    "key": "StopPropagatedFrom",
+    "quadlets": "5.5"
+   },
+   {
+    "key": "StopWhenUnneeded",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "SuccessAction"
+   },
+   {
+    "key": "SuccessActionExitStatus"
+   },
+   {
+    "key": "SurviveFinalKillSignal",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "Upholds",
+    "quadlets": "5.5"
+   },
+   {
+    "key": "Wants",
+    "quadlets": "5.5"
+   }
+  ],
+  "Service": [
+   {
+    "key": "AllowedCPUs"
+   },
+   {
+    "key": "AllowedMemoryNodes"
+   },
+   {
+    "key": "AmbientCapabilities"
+   },
+   {
+    "key": "AppArmorProfile"
+   },
+   {
+    "key": "BPFProgram"
+   },
+   {
+    "key": "BindPaths"
+   },
+   {
+    "key": "BindReadOnlyPaths"
+   },
+   {
+    "key": "BlockIOAccounting",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "BlockIODeviceWeight"
+   },
+   {
+    "key": "BlockIOReadBandwidth"
+   },
+   {
+    "key": "BlockIOWeight"
+   },
+   {
+    "key": "BlockIOWriteBandwidth"
+   },
+   {
+    "key": "BusName"
+   },
+   {
+    "key": "CPUAccounting",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "CPUAffinity"
+   },
+   {
+    "key": "CPUQuota"
+   },
+   {
+    "key": "CPUQuotaPeriodSec"
+   },
+   {
+    "key": "CPUSchedulingPolicy"
+   },
+   {
+    "key": "CPUSchedulingPriority"
+   },
+   {
+    "key": "CPUSchedulingResetOnFork",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "CPUShares"
+   },
+   {
+    "key": "CPUWeight"
+   },
+   {
+    "key": "CacheDirectory"
+   },
+   {
+    "key": "CacheDirectoryMode"
+   },
+   {
+    "key": "CapabilityBoundingSet"
+   },
+   {
+    "key": "ConfigurationDirectory"
+   },
+   {
+    "key": "ConfigurationDirectoryMode"
+   },
+   {
+    "key": "CoredumpFilter"
+   },
+   {
+    "key": "CoredumpReceive",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "DefaultMemoryLow"
+   },
+   {
+    "key": "DefaultMemoryMin"
+   },
+   {
+    "key": "DefaultStartupMemoryLow"
+   },
+   {
+    "key": "Delegate"
+   },
+   {
+    "key": "DelegateSubgroup"
+   },
+   {
+    "key": "DeviceAllow"
+   },
+   {
+    "key": "DevicePolicy"
+   },
+   {
+    "key": "DisableControllers"
+   },
+   {
+    "key": "Environment"
+   },
+   {
+    "key": "EnvironmentFile"
+   },
+   {
+    "key": "ExecCondition"
+   },
+   {
+    "key": "ExecPaths"
+   },
+   {
+    "key": "ExecReload"
+   },
+   {
+    "key": "ExecSearchPath"
+   },
+   {
+    "key": "ExecStart"
+   },
+   {
+    "key": "ExecStartPost"
+   },
+   {
+    "key": "ExecStartPre"
+   },
+   {
+    "key": "ExecStop"
+   },
+   {
+    "key": "ExecStopPost"
+   },
+   {
+    "key": "ExitType"
+   },
+   {
+    "key": "ExtensionDirectories"
+   },
+   {
+    "key": "ExtensionImagePolicy"
+   },
+   {
+    "key": "ExtensionImages"
+   },
+   {
+    "key": "FailureAction"
+   },
+   {
+    "key": "FileDescriptorStoreMax"
+   },
+   {
+    "key": "FileDescriptorStorePreserve"
+   },
+   {
+    "key": "FinalKillSignal"
+   },
+   {
+    "key": "GuessMainPID",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "IOAccounting",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "IODeviceLatencyTargetSec"
+   },
+   {
+    "key": "IODeviceWeight"
+   },
+   {
+    "key": "IOReadBandwidthMax"
+   },
+   {
+    "key": "IOReadIOPSMax"
+   },
+   {
+    "key": "IOSchedulingClass"
+   },
+   {
+    "key": "IOSchedulingPriority"
+   },
+   {
+    "key": "IOWeight"
+   },
+   {
+    "key": "IOWriteBandwidthMax"
+   },
+   {
+    "key": "IOWriteIOPSMax"
+   },
+   {
+    "key": "IPAccounting",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "IPAddressAllow"
+   },
+   {
+    "key": "IPAddressDeny"
+   },
+   {
+    "key": "IPCNamespacePath"
+   },
+   {
+    "key": "IPEgressFilterPath"
+   },
+   {
+    "key": "IPIngressFilterPath"
+   },
+   {
+    "key": "IgnoreSIGPIPE",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "ImportCredential"
+   },
+   {
+    "key": "InaccessibleDirectories"
+   },
+   {
+    "key": "InaccessiblePaths"
+   },
+   {
+    "key": "KeyringMode"
+   },
+   {
+    "key": "KillMode"
+   },
+   {
+    "key": "KillSignal"
+   },
+   {
+    "key": "LimitAS"
+   },
+   {
+    "key": "LimitCORE"
+   },
+   {
+    "key": "LimitCPU"
+   },
+   {
+    "key": "LimitDATA"
+   },
+   {
+    "key": "LimitFSIZE"
+   },
+   {
+    "key": "LimitLOCKS"
+   },
+   {
+    "key": "LimitMEMLOCK"
+   },
+   {
+    "key": "LimitMSGQUEUE"
+   },
+   {
+    "key": "LimitNICE"
+   },
+   {
+    "key": "LimitNOFILE"
+   },
+   {
+    "key": "LimitNPROC"
+   },
+   {
+    "key": "LimitRSS"
+   },
+   {
+    "key": "LimitRTPRIO"
+   },
+   {
+    "key": "LimitRTTIME"
+   },
+   {
+    "key": "LimitSIGPENDING"
+   },
+   {
+    "key": "LimitSTACK"
+   },
+   {
+    "key": "LoadCredential"
+   },
+   {
+    "key": "LoadCredentialEncrypted"
+   },
+   {
+    "key": "LockPersonality",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "LogExtraFields"
+   },
+   {
+    "key": "LogFilterPatterns"
+   },
+   {
+    "key": "LogLevelMax"
+   },
+   {
+    "key": "LogNamespace"
+   },
+   {
+    "key": "LogRateLimitBurst"
+   },
+   {
+    "key": "LogRateLimitIntervalSec"
+   },
+   {
+    "key": "LogsDirectory"
+   },
+   {
+    "key": "LogsDirectoryMode"
+   },
+   {
+    "key": "ManagedOOMMemoryPressure"
+   },
+   {
+    "key": "ManagedOOMMemoryPressureLimit"
+   },
+   {
+    "key": "ManagedOOMPreference"
+   },
+   {
+    "key": "ManagedOOMSwap"
+   },
+   {
+    "key": "MemoryAccounting",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "MemoryDenyWriteExecute",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "MemoryHigh"
+   },
+   {
+    "key": "MemoryKSM"
+   },
+   {
+    "key": "MemoryLimit"
+   },
+   {
+    "key": "MemoryLow"
+   },
+   {
+    "key": "MemoryMax"
+   },
+   {
+    "key": "MemoryMin"
+   },
+   {
+    "key": "MemoryPressureThresholdSec"
+   },
+   {
+    "key": "MemoryPressureWatch"
+   },
+   {
+    "key": "MemorySwapMax"
+   },
+   {
+    "key": "MemoryZSwapMax"
+   },
+   {
+    "key": "MountAPIVFS"
+   },
+   {
+    "key": "MountFlags"
+   },
+   {
+    "key": "MountImagePolicy"
+   },
+   {
+    "key": "MountImages"
+   },
+   {
+    "key": "NFTSet"
+   },
+   {
+    "key": "NUMAMask"
+   },
+   {
+    "key": "NUMAPolicy"
+   },
+   {
+    "key": "NetworkNamespacePath"
+   },
+   {
+    "key": "Nice"
+   },
+   {
+    "key": "NoExecPaths"
+   },
+   {
+    "key": "NoNewPrivileges",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "NonBlocking",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "NotifyAccess"
+   },
+   {
+    "key": "OOMPolicy"
+   },
+   {
+    "key": "OOMScoreAdjust"
+   },
+   {
+    "key": "OpenFile"
+   },
+   {
+    "key": "PAMName"
+   },
+   {
+    "key": "PIDFile"
+   },
+   {
+    "key": "PassEnvironment"
+   },
+   {
+    "key": "PermissionsStartOnly",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "Personality"
+   },
+   {
+    "key": "PrivateDevices",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "PrivateIPC",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "PrivateMounts"
+   },
+   {
+    "key": "PrivateNetwork",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "PrivateTmp",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "PrivateUsers",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "ProcSubset"
+   },
+   {
+    "key": "ProtectClock",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "ProtectControlGroups",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "ProtectHome"
+   },
+   {
+    "key": "ProtectHostname",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "ProtectKernelLogs",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "ProtectKernelModules",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "ProtectKernelTunables",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "ProtectProc"
+   },
+   {
+    "key": "ProtectSystem"
+   },
+   {
+    "key": "ReadOnlyDirectories"
+   },
+   {
+    "key": "ReadOnlyPaths"
+   },
+   {
+    "key": "ReadWriteDirectories"
+   },
+   {
+    "key": "ReadWritePaths"
+   },
+   {
+    "key": "RebootArgument"
+   },
+   {
+    "key": "ReloadSignal"
+   },
+   {
+    "key": "RemainAfterExit",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "RemoveIPC",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "Restart"
+   },
+   {
+    "key": "RestartForceExitStatus"
+   },
+   {
+    "key": "RestartKillSignal"
+   },
+   {
+    "key": "RestartMaxDelaySec"
+   },
+   {
+    "key": "RestartMode"
+   },
+   {
+    "key": "RestartPreventExitStatus"
+   },
+   {
+    "key": "RestartSec"
+   },
+   {
+    "key": "RestartSteps"
+   },
+   {
+    "key": "RestrictAddressFamilies"
+   },
+   {
+    "key": "RestrictFileSystems"
+   },
+   {
+    "key": "RestrictNamespaces"
+   },
+   {
+    "key": "RestrictNetworkInterfaces"
+   },
+   {
+    "key": "RestrictRealtime",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "RestrictSUIDSGID",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "RootDirectory"
+   },
+   {
+    "key": "RootDirectoryStartOnly",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "RootEphemeral",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "RootHash"
+   },
+   {
+    "key": "RootHashSignature"
+   },
+   {
+    "key": "RootImage"
+   },
+   {
+    "key": "RootImageOptions"
+   },
+   {
+    "key": "RootImagePolicy"
+   },
+   {
+    "key": "RootVerity"
+   },
+   {
+    "key": "RuntimeDirectory"
+   },
+   {
+    "key": "RuntimeDirectoryMode"
+   },
+   {
+    "key": "RuntimeDirectoryPreserve"
+   },
+   {
+    "key": "RuntimeMaxSec"
+   },
+   {
+    "key": "RuntimeRandomizedExtraSec"
+   },
+   {
+    "key": "SELinuxContext"
+   },
+   {
+    "key": "SecureBits"
+   },
+   {
+    "key": "SendSIGHUP",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "SendSIGKILL",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "SetCredential"
+   },
+   {
+    "key": "SetCredentialEncrypted"
+   },
+   {
+    "key": "SetLoginEnvironment"
+   },
+   {
+    "key": "Slice"
+   },
+   {
+    "key": "SmackProcessLabel"
+   },
+   {
+    "key": "SocketBindAllow"
+   },
+   {
+    "key": "SocketBindDeny"
+   },
+   {
+    "key": "Sockets"
+   },
+   {
+    "key": "StandardError"
+   },
+   {
+    "key": "StandardInput"
+   },
+   {
+    "key": "StandardInputData"
+   },
+   {
+    "key": "StandardInputText"
+   },
+   {
+    "key": "StandardOutput"
+   },
+   {
+    "key": "StartLimitAction"
+   },
+   {
+    "key": "StartLimitBurst"
+   },
+   {
+    "key": "StartLimitInterval"
+   },
+   {
+    "key": "StartupAllowedCPUs"
+   },
+   {
+    "key": "StartupAllowedMemoryNodes"
+   },
+   {
+    "key": "StartupBlockIOWeight"
+   },
+   {
+    "key": "StartupCPUShares"
+   },
+   {
+    "key": "StartupCPUWeight"
+   },
+   {
+    "key": "StartupIOWeight"
+   },
+   {
+    "key": "StartupMemoryHigh"
+   },
+   {
+    "key": "StartupMemoryLow"
+   },
+   {
+    "key": "StartupMemoryMax"
+   },
+   {
+    "key": "StartupMemorySwapMax"
+   },
+   {
+    "key": "StartupMemoryZSwapMax"
+   },
+   {
+    "key": "StateDirectory"
+   },
+   {
+    "key": "StateDirectoryMode"
+   },
+   {
+    "key": "SuccessExitStatus"
+   },
+   {
+    "key": "SupplementaryGroups"
+   },
+   {
+    "key": "SyslogFacility"
+   },
+   {
+    "key": "SyslogIdentifier"
+   },
+   {
+    "key": "SyslogLevel"
+   },
+   {
+    "key": "SyslogLevelPrefix",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "SystemCallArchitectures"
+   },
+   {
+    "key": "SystemCallErrorNumber"
+   },
+   {
+    "key": "SystemCallFilter"
+   },
+   {
+    "key": "SystemCallLog"
+   },
+   {
+    "key": "TTYColumns"
+   },
+   {
+    "key": "TTYPath"
+   },
+   {
+    "key": "TTYReset",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "TTYRows"
+   },
+   {
+    "key": "TTYVHangup",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "TTYVTDisallocate",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "TasksAccounting",
+    "values": [
+     "true",
+     "false"
+    ]
+   },
+   {
+    "key": "TasksMax"
+   },
+   {
+    "key": "TemporaryFileSystem"
+   },
+   {
+    "key": "TimeoutAbortSec"
+   },
+   {
+    "key": "TimeoutCleanSec"
+   },
+   {
+    "key": "TimeoutSec"
+   },
+   {
+    "key": "TimeoutStartFailureMode"
+   },
+   {
+    "key": "TimeoutStartSec"
+   },
+   {
+    "key": "TimeoutStopFailureMode"
+   },
+   {
+    "key": "TimeoutStopSec"
+   },
+   {
+    "key": "TimerSlackNSec"
+   },
+   {
+    "key": "Type"
+   },
+   {
+    "key": "UMask"
+   },
+   {
+    "key": "USBFunctionDescriptors"
+   },
+   {
+    "key": "USBFunctionStrings"
+   },
+   {
+    "key": "UnsetEnvironment"
+   },
+   {
+    "key": "UtmpIdentifier"
+   },
+   {
+    "key": "UtmpMode"
+   },
+   {
+    "key": "WatchdogSec"
+   },
+   {
+    "key": "WatchdogSignal"
+   },
+   {
+    "key": "WorkingDirectory"
+   }
+  ],
+  "Install": [
+   {
+    "key": "Alias"
+   },
+   {
+    "key": "Also"
+   },
+   {
+    "key": "DefaultInstance"
+   },
+   {
+    "key": "RequiredBy"
+   },
+   {
+    "key": "UpheldBy"
+   },
+   {
+    "key": "WantedBy"
+   }
+  ]
+ }
+}

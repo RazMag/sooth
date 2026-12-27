@@ -1,6 +1,8 @@
 @import "@fontsource-variable/geist/index.css";
 @import "@fontsource-variable/geist-mono/index.css";
 @import "tailwindcss";
+/* Words of a manual, not classes. */
+@source not "../editor/keys.json";
 @import "./tokens.css";
 
 @layer base {
@@ -15,6 +17,17 @@
   }
   :focus-visible {
     @apply outline-accent outline-2 outline-offset-2;
+  }
+  /* Only gets the focus when the page has changed. */
+  h1:focus {
+    outline: none;
+  }
+  /* An iPhone zooms in on anything smaller that one types in. */
+  @media (pointer: coarse) {
+    input,
+    select {
+      font-size: var(--text-folder);
+    }
   }
   button:not(:disabled) {
     cursor: pointer;

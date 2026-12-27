@@ -35,6 +35,10 @@ test-machine HOST="":
 types:
     UPDATE_TYPES=1 cargo test -p server --lib typescript
 
+# Regenerate web/src/editor/keys.json, what the editor knows about keys, after a new podman release.
+keys:
+    cd web && node scripts/keys.mjs
+
 # Build and run v2, interface included. Asks for a password the first time; settings are in dev.toml.
 dev2:
     #!/bin/sh

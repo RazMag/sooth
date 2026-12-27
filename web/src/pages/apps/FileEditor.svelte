@@ -1,10 +1,14 @@
 <script lang="ts">
+  import { tick, untrack } from "svelte";
   import { Problem } from "../../api/client.ts";
   import type { Complaint } from "../../api/types.ts";
   import { diff, summary } from "../../diff.ts";
   import type { Editor } from "../../editor/setup.ts";
+  import type { About } from "../../editor/suggest.ts";
   import { highlight, highlightEnv } from "../../highlight.ts";
   import { edit } from "../../state/edit.svelte.ts";
+  import { machines } from "../../state/machines.svelte.ts";
+  import { KINDS } from "../../templates.ts";
   import Button from "../../ui/Button.svelte";
   import Diff from "../../ui/Diff.svelte";
   import ErrorText from "../../ui/ErrorText.svelte";
@@ -52,6 +56,18 @@
   const doubtful = $derived(!!result && result.errors.length + result.lost.length > 0);
   const ready = $derived(edit.checked !== undefined && readable && edit.newer === undefined);
 
+  /** What the suggestions go by. A drop-in is written like its quadlet. */
+  function aboutUnit(): About | undefined {
+    const file = edit.at?.file ?? "";
+    const kind = KINDS.find(({ kind }) => file.endsWith(`.${kind}`))?.kind;
+    const here = () => machines.all.find(({ id }) => id === machine);
+    return kind && {
+      kind,
+      podman: here()?.facts?.podman ?? null,
+      quadlets: () => (here()?.units ?? []).map((unit) => unit.file).filter((one) => one !== file),
+    };
+  }
+
   $effect(() => {
     let gone = false;
     import("../../editor/setup.ts").then(
@@ -60,6 +76,7 @@
         editor = open(host, {
           text: edit.text,
           highlight: what === "env" ? highlightEnv : highlight,
+          about: what === "env" ? undefined : untrack(aboutUnit),
           label: `Text of ${path}`,
           changed: (text) => edit.change(text),
           covered: () => header?.offsetHeight ?? 0,
@@ -71,7 +88,24 @@
     return () => {
       gone = true;
       editor?.close();
+      // The button that was pressed is gone too.
+      void tick().then(() => {
+        if (document.activeElement === document.body) document.querySelector<HTMLElement>("main [data-title]")?.focus();
+      });
     };
+  });
+
+  // What podman says makes the header higher, and moves the text down.
+  $effect(() => {
+    if (!header) return;
+    let height = header.offsetHeight;
+    const observer = new ResizeObserver(() => {
+      if (!header) return;
+      editor?.moved(header.offsetHeight - height);
+      height = header.offsetHeight;
+    });
+    observer.observe(header);
+    return () => observer.disconnect();
   });
 
   // The last ones stay until the text is checked anew, or they would flicker.
@@ -106,7 +140,7 @@
     if (!review && event.key !== "Escape") return;
     event.preventDefault();
     if (review) edit.review();
-    else if (edit.saving) return;
+    else if (edit.saving || editor?.closeList()) return;
     else if (asking) asking = false;
     else if (reviewing) edit.back();
     else if (edit.changed) edit.held = true;
