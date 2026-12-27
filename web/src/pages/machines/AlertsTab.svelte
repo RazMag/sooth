@@ -101,6 +101,7 @@
 </script>
 
 <div class="flex flex-col gap-6">
+  {#if alerts || !old}
   <div class="max-w-150">
     <p>{machine.id} {alerts?.state === "on" ? "sends" : "can send"} you a message when one of its quadlets fails.</p>
     <p class="mt-1 text-label text-muted">
@@ -108,11 +109,16 @@
       has run for ten minutes, and another if systemd gives up.
     </p>
   </div>
+  {/if}
 
-  {#if failed}
+  {#if failed && !old}
     <LoadProblem title="Can't show the alerts" problem={failed} again={() => attempt++} />
   {:else if !alerts}
-    <p class="text-muted">{old ? "Nothing is known while this machine is offline." : "Loading…"}</p>
+    <p class="max-w-150 text-muted">
+      {old
+        ? `Sooth can't reach ${machine.id}, so it can't show whether alerts are on. If they are, ${machine.id} still sends them as long as it's running and has a network connection.`
+        : "Loading…"}
+    </p>
   {:else}
     {#if !alerts.curl}
       <Notice tone="warn" title="curl is missing on this machine">

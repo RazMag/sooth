@@ -726,6 +726,13 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
     return response.writeHead(204).end();
   }
 
+  const timed = /^GET \/api\/machines\/([^/]+)\/timers$/.exec(route);
+  if (timed) {
+    const machine = mock.machine(decodeURIComponent(timed[1]!));
+    if (machine?.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    return json(response, 200, machine.timers ?? []);
+  }
+
   const alerts = /^(GET|PUT|DELETE|POST) \/api\/machines\/([^/]+)\/alerts(\/test)?$/.exec(route);
   if (alerts) {
     const machine = mock.machine(decodeURIComponent(alerts[2]!));

@@ -378,9 +378,13 @@ an `EnvironmentFile=`, isn't said to be missing.
   ntfy or a webhook. It shows the host they go to, but never the whole address or the
   token, so changing them means typing them anew. **Send a test** shows what `curl` says
   if it doesn't work. If something of it is missing or old, it says "Incomplete" and
-  offers to set it up again. Their drop-ins aren't listed under Defaults. Later: more in
-  Overview (the backup folder and the space it uses), and tabs for Git syncs
-  (state, last check, **Sync now**, edit, remove, missing secrets) and Timers.
+  offers to set it up again. Their drop-ins aren't listed under Defaults. **Timers**
+  (built) lists what systemd starts by the clock: when it last ran and how that went, when
+  it runs next, and its schedule, in words if it's a usual one. What failed comes first,
+  then what runs next. Those that come with the system are shown only if they're on.
+  Later: more in
+  Overview (the backup folder and the space it uses), and a tab for Git syncs
+  (state, last check, **Sync now**, edit, remove, missing secrets).
 - **Settings:** one page. Settings that need a restart say so.
 
 ### 4.6 States every screen needs

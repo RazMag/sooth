@@ -10,6 +10,7 @@ use host::files::Revision;
 use host::journal;
 use host::model::{self, LinkState, LiveUnit, Snapshot};
 use host::systemd::{self, Active};
+use host::timers::{self, Since, When};
 use host::{Error, SshProblem};
 use quadlet::ports::{Source, UnitPort, Why};
 use quadlet::{FileName, QuadletFile, UnitKind, env, refs};
@@ -498,6 +499,97 @@ pub(crate) struct MachineDefault {
     pub kind: Kind,
     /// It's for those whose names begin with this. Empty if it's for all.
     pub beginning: String,
+}
+
+/// Something systemd starts by the clock.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Timer {
+    /// With `.timer`.
+    pub name: String,
+    pub description: String,
+    /// Any of them starts it.
+    #[serde(rename = "waitsFor")]
+    pub waits_for: Vec<TimerWhen>,
+    /// The unit it starts, mostly a service.
+    pub starts: String,
+    /// The timer's own state. If it isn't active it starts nothing.
+    pub active: ActiveState,
+    /// Whether it's active again after the machine has restarted.
+    #[serde(rename = "startsAtBoot")]
+    pub starts_at_boot: bool,
+    /// In milliseconds since 1970, as is `last`. Null if nothing is planned, for
+    /// example while what it starts still runs.
+    pub next: Option<u64>,
+    pub last: Option<u64>,
+    /// Null if it doesn't start a service.
+    pub run: Option<TimerRun>,
+}
+
+/// The last run of what a timer starts, whoever has started it.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct TimerRun {
+    pub active: ActiveState,
+    /// `success`, also if it hasn't run since the machine was started. Otherwise
+    /// what went wrong, such as `exit-code`.
+    pub result: String,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(tag = "what", rename_all = "camelCase")]
+pub(crate) enum TimerWhen {
+    /// In systemd's full form, such as `*-*-* 00:00:00`, in the machine's time.
+    Calendar { at: String },
+    /// So many seconds after something.
+    After { seconds: u64, since: TimerSince },
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum TimerSince {
+    TimerStarted,
+    Boot,
+    /// The user's systemd was started.
+    Login,
+    /// The last run.
+    Began,
+    /// The last run.
+    Ended,
+}
+
+impl From<timers::Timer> for Timer {
+    fn from(timer: timers::Timer) -> Self {
+        let when = |when| match when {
+            When::Calendar(at) => TimerWhen::Calendar { at },
+            When::After(time, since) => TimerWhen::After {
+                seconds: time.as_secs(),
+                since: match since {
+                    Since::TimerStarted => TimerSince::TimerStarted,
+                    Since::Boot => TimerSince::Boot,
+                    Since::Login => TimerSince::Login,
+                    Since::Began => TimerSince::Began,
+                    Since::Ended => TimerSince::Ended,
+                },
+            },
+        };
+        Self {
+            name: timer.name,
+            description: timer.description,
+            waits_for: timer.waits_for.into_iter().map(when).collect(),
+            starts: timer.starts,
+            active: timer.active.into(),
+            starts_at_boot: timer.starts_at_boot,
+            next: timer.next.map(|t| t / 1000),
+            last: timer.last.map(|t| t / 1000),
+            run: timer.run.map(|run| TimerRun {
+                active: run.active.into(),
+                result: run.result,
+            }),
+        }
+    }
 }
 
 /// Whether a machine tells someone when a quadlet's service fails.
@@ -1233,6 +1325,10 @@ mod tests {
             UnitDetails,
             DropIn,
             MachineDefault,
+            Timer,
+            TimerRun,
+            TimerWhen,
+            TimerSince,
             Alerts,
             AlertState,
             AlertsTo,

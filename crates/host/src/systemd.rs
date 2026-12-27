@@ -12,10 +12,12 @@ use zbus::names::InterfaceName;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
 use zbus::{MatchRule, Message, MessageStream, message};
 
+use crate::timers::{Run as TimerRun, TimerUnit};
 use crate::{Bus, Error, Result, Transport};
 
 const UNIT_INTERFACE: &str = "org.freedesktop.systemd1.Unit";
 const SERVICE_INTERFACE: &str = "org.freedesktop.systemd1.Service";
+const TIMER_INTERFACE: &str = "org.freedesktop.systemd1.Timer";
 const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit";
 
 /// How long to wait for a unit to start or stop. Podman may have to download
@@ -58,6 +60,18 @@ trait Manager {
     fn load_unit(&self, name: &str) -> zbus::Result<OwnedObjectPath>;
     fn list_units_by_names(&self, names: &[&str]) -> zbus::Result<Vec<ListedUnit>>;
 
+    fn list_units_by_patterns(
+        &self,
+        states: &[&str],
+        patterns: &[&str],
+    ) -> zbus::Result<Vec<ListedUnit>>;
+    /// The path of each file, and whether it's enabled.
+    fn list_unit_files_by_patterns(
+        &self,
+        states: &[&str],
+        patterns: &[&str],
+    ) -> zbus::Result<Vec<(String, String)>>;
+
     #[zbus(signal)]
     fn job_removed(
         &self,
@@ -84,7 +98,7 @@ pub enum Active {
 }
 
 impl Active {
-    fn parse(state: &str) -> Self {
+    pub(crate) fn parse(state: &str) -> Self {
         match state {
             "active" => Self::Active,
             "reloading" | "refreshing" => Self::Reloading,
@@ -284,6 +298,53 @@ impl Systemd {
             cpu: known(cpu).map(Duration::from_nanos),
             memory: known(memory),
             since: known(since).filter(|t| *t > 0),
+        })
+    }
+
+    pub(crate) async fn loaded_timers(&self) -> Result<Vec<String>> {
+        let units = self
+            .manager
+            .list_units_by_patterns(&[], &["*.timer"])
+            .await?;
+        let loaded = units.into_iter().filter(|unit| unit.2 == "loaded");
+        Ok(loaded.map(|unit| unit.0).collect())
+    }
+
+    pub(crate) async fn timer_files(&self) -> Result<Vec<(String, String)>> {
+        let files = self.manager.list_unit_files_by_patterns(&[], &["*.timer"]);
+        Ok(files.await?)
+    }
+
+    pub(crate) async fn timer(&self, name: &str) -> Result<TimerUnit> {
+        let path = self.manager.load_unit(name).await?;
+        let properties = self.properties_at(path).await?;
+        let all =
+            |interface| properties.get_all(InterfaceName::from_static_str_unchecked(interface));
+        let (unit, timer) = tokio::try_join!(all(UNIT_INTERFACE), all(TIMER_INTERFACE))?;
+        let starts = get::<String>(&timer, "Unit").unwrap_or_default();
+        let run = match ServiceName::parse(&starts) {
+            Some(service) => Some(self.timer_run(&service).await?),
+            None => None,
+        };
+        Ok(TimerUnit {
+            description: get(&unit, "Description").unwrap_or_default(),
+            state: get(&unit, "ActiveState").unwrap_or_default(),
+            wanted_by: ["WantedBy", "RequiredBy"]
+                .iter()
+                .flat_map(|key| get::<Vec<String>>(&unit, key).unwrap_or_default())
+                .collect(),
+            calendar: get(&timer, "TimersCalendar").unwrap_or_default(),
+            monotonic: get(&timer, "TimersMonotonic").unwrap_or_default(),
+            starts,
+            run,
+        })
+    }
+
+    async fn timer_run(&self, service: &ServiceName) -> Result<TimerRun> {
+        let (state, run) = tokio::try_join!(self.state(service), self.run(service))?;
+        Ok(TimerRun {
+            active: state.active,
+            result: run.result,
         })
     }
 

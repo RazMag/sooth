@@ -420,6 +420,54 @@ text: string,
 hash: string, problems: Array<Problem>, };
 
 /**
+ * Something systemd starts by the clock.
+ */
+export type Timer = { 
+/**
+ * With `.timer`.
+ */
+name: string, description: string, 
+/**
+ * Any of them starts it.
+ */
+waitsFor: Array<TimerWhen>, 
+/**
+ * The unit it starts, mostly a service.
+ */
+starts: string, 
+/**
+ * The timer's own state. If it isn't active it starts nothing.
+ */
+active: ActiveState, 
+/**
+ * Whether it's active again after the machine has restarted.
+ */
+startsAtBoot: boolean, 
+/**
+ * In milliseconds since 1970, as is `last`. Null if nothing is planned, for
+ * example while what it starts still runs.
+ */
+next: number | null, last: number | null, 
+/**
+ * Null if it doesn't start a service.
+ */
+run: TimerRun | null, };
+
+/**
+ * The last run of what a timer starts, whoever has started it.
+ */
+export type TimerRun = { active: ActiveState, 
+/**
+ * `success`, also if it hasn't run since the machine was started. Otherwise
+ * what went wrong, such as `exit-code`.
+ */
+result: string, };
+
+export type TimerWhen = { "what": "calendar", at: string, } | { "what": "after", seconds: number, since: TimerSince, };
+
+export type TimerSince = "timerStarted" | "boot" | "login" | "began" | "ended";
+
+/**
  * Whether a machine tells someone when a quadlet's service fails.
  */
 export type Alerts = { state: AlertState, 

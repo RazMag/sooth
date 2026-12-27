@@ -206,6 +206,7 @@ fails if the generated file is out of date.
 | `POST .../units/{file}/move` | Put it into another folder, with the files that are only about it. What runs isn't touched |
 | `DELETE .../units/{file}` | With the hash: stop the service, remove the file, reload. `own` also removes the files that are only about it. `inUse` if another quadlet refers to it. 202 if it takes longer than 45 s |
 | `GET`, `POST`, `DELETE .../units/{file}/env` | The env files of a container with their text, never kept by the browser; create the first one, with its line in the quadlet; take one out, and remove the file if no other container uses it |
+| `GET /api/machines/{m}/timers` | The timers with their last and next run, read from systemd |
 | `GET`, `PUT`, `DELETE /api/machines/{m}/alerts` | Whether the machine sends alerts and to which host, turning them on or sending them elsewhere, and turning them off. The address and the token never come back |
 | `POST /api/machines/{m}/alerts/test` | Send a message now. An error is what `curl` said |
 | `GET /api/machines/{m}/defaults` | The drop-ins that are about many quadlets, with their text. They are written like any other |
@@ -458,7 +459,9 @@ rows, and only while the page is open.
 - **Machine defaults:** edit `container.d/` drop-ins as "applies to every
   container on this machine".
 - **sooth's own tokens:** `systemd-creds` user credentials.
-- **Timers:** list each machine's timers with last and next run.
+- **Timers:** list each machine's timers with last and next run. `systemctl
+  list-timers` works out the dates: "5 minutes after the last run" is planned by a clock
+  that stops while the machine sleeps, and only there can that be turned into a date.
 
 ## 6. Code standards
 
@@ -617,7 +620,9 @@ or updates.
 - [x] Alerts: a tab on each machine, to ntfy or a webhook, with a test. The machine sends
       them itself. Tried with a real ntfy server while sooth was stopped, with a container
       that can't start, one that fails over and over, and one that systemd gives up on.
-- [ ] Timers.
+- [x] Timers: a tab on each machine, with the last and next run of each, how the last one
+      went, and a link to the quadlet it starts. Only to look at. Tried with a real systemd,
+      locally and over SSH.
 
 **Done when** v1's host pages work for every machine.
 
