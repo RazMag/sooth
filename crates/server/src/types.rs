@@ -487,6 +487,18 @@ pub(crate) struct DropIn {
     pub shared: bool,
 }
 
+/// A drop-in for many quadlets of a machine.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct MachineDefault {
+    pub path: String,
+    #[serde(flatten)]
+    pub file: FileText,
+    pub kind: Kind,
+    /// It's for those whose names begin with this. Empty if it's for all.
+    pub beginning: String,
+}
+
 /// The env files of a container.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
@@ -1125,6 +1137,7 @@ mod tests {
             ActiveState,
             UnitDetails,
             DropIn,
+            MachineDefault,
             EnvFiles,
             EnvFile,
             AddEnv,

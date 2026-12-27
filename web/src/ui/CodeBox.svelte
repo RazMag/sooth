@@ -24,9 +24,9 @@
 </script>
 
 <div class="overflow-hidden rounded-box border border-line-strong bg-surface">
-  <div class="flex items-center justify-between gap-4 border-b border-line-strong bg-raised px-4 py-2 text-label">
+  <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line-strong bg-raised px-4 py-2 text-label">
     <Path path={name} />
-    <div class="flex shrink-0 items-center gap-4">
+    <div class="flex items-center gap-4">
       <span class="flex items-center gap-1.5 text-muted">
         <Lock size={14} aria-hidden="true" /> Read-only
       </span>

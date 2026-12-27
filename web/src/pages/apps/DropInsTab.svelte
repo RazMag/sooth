@@ -1,17 +1,14 @@
 <script lang="ts">
   import { checkFile, removeFile, unitDetails } from "../../api/client.ts";
   import type { DropIn, Unit, UnitDetails } from "../../api/types.ts";
-  import { highlight, link } from "../../highlight.ts";
-  import type { UnitAddress } from "../../router.svelte.ts";
+  import { machineHref, type UnitAddress } from "../../router.svelte.ts";
   import { edit } from "../../state/edit.svelte.ts";
   import { allowed, nameOf } from "../../status.ts";
   import { SECTION } from "../../templates.ts";
   import Button from "../../ui/Button.svelte";
-  import CodeBox from "../../ui/CodeBox.svelte";
   import Field from "../../ui/Field.svelte";
-  import Notice from "../../ui/Notice.svelte";
-  import Complaints from "./Complaints.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
+  import DropInBox from "./DropInBox.svelte";
   import FileEditor from "./FileEditor.svelte";
   import { filters } from "./filters.svelte.ts";
   import LoadProblem from "./LoadProblem.svelte";
@@ -99,6 +96,12 @@
     saved = { restart: false };
   }
 
+  /** Those for instances of a template aren't. */
+  function isDefault(path: string): boolean {
+    const folder = path.split("/").at(-2) ?? "";
+    return folder === `${unit.kind}.d` || folder.endsWith(`-.${unit.kind}.d`);
+  }
+
   /** What else a shared one is about, by its folder. */
   function others(path: string): string {
     const folder = path.split("/").at(-2) ?? "";
@@ -126,25 +129,21 @@
     {#each details.dropIns as one (one.path)}
       <section class="flex flex-col gap-2">
         {#if one.shared}
-          <p>This one applies to {others(one.path)} on {address.machine}.</p>
+          <p>
+            This one applies to {others(one.path)} on {address.machine}.{#if isDefault(one.path)}{" "}It's one of the
+              <a href={machineHref(address.machine, "defaults")} class="font-medium text-accent hover:underline">machine's defaults</a>.{/if}
+          </p>
         {/if}
         {#if !making && edit.is(address, one.path)}
           {@render editor(one.path)}
         {:else}
-          {#if one.problems.length > 0}
-            <Notice tone="bad" title="Podman can't read this file">
-              <Complaints all={one.problems} />
-              <p class="mt-1">Until this is fixed, podman ignores it.</p>
-            </Notice>
-          {/if}
-          <CodeBox name={one.path} lines={link(highlight(one.text), filters.quadlets(address))} wrong={one.problems.map((p) => p.line)}>
-            {#snippet action()}
-              <div class="flex gap-2">
-                <Button onclick={() => begin(one)} disabled={!online || edit.isOf(address)}>Edit</Button>
-                <Button onclick={() => (removing = one)} disabled={!online || edit.isOf(address)}>Remove</Button>
-              </div>
-            {/snippet}
-          </CodeBox>
+          <DropInBox
+            {one}
+            quadlets={filters.quadlets(address)}
+            free={online && !edit.at}
+            begin={() => begin(one)}
+            remove={() => (removing = one)}
+          />
         {/if}
       </section>
     {:else}

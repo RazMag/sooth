@@ -9,14 +9,14 @@ use host::ChangeError;
 use host::env::{Content, beside};
 use host::files::{FilePath, Revision, WriteError};
 use host::model::{LiveUnit, Snapshot};
-use quadlet::{EditError, FileName, FolderPath, QuadletFile, UnitKind, env};
+use quadlet::{EditError, FileName, FolderPath, QuadletFile, UnitKind, dropins, env};
 
 use crate::App;
 use crate::api::Json;
 use crate::error::ApiError;
 use crate::types::{
-    AddEnv, Check, CheckFile, DropIn, EnvFile, EnvFiles, ErrorCode, FileText, Problem, RemoveEnv,
-    RemoveFile, SaveFile, said,
+    AddEnv, Check, CheckFile, DropIn, EnvFile, EnvFiles, ErrorCode, FileText, MachineDefault,
+    Problem, RemoveEnv, RemoveFile, SaveFile, said,
 };
 use crate::units::{
     Address, already_there, change, find, invalid, no_zero_byte, readable, revision, unreadable,
@@ -31,6 +31,30 @@ pub(crate) fn drop_ins(snapshot: &Snapshot, live: &LiveUnit) -> Vec<DropIn> {
             path: path.to_string(),
             file: FileText::from(&QuadletFile::parse(text)),
             shared: path.folder().rsplit('/').next() != Some(&only_its),
+        })
+    });
+    all.collect()
+}
+
+/// The drop-ins that are about many quadlets of a machine.
+pub(crate) async fn defaults(
+    State(app): State<Arc<App>>,
+    Path(machine): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let snapshot = app.machines.find(&machine)?.snapshot();
+    // They can hold passwords, so no browser should keep them.
+    let headers = [(header::CACHE_CONTROL, "no-store")];
+    Ok((headers, axum::Json(all_defaults(&snapshot))))
+}
+
+fn all_defaults(snapshot: &Snapshot) -> Vec<MachineDefault> {
+    let all = snapshot.folder.drop_ins.iter().filter_map(|(path, text)| {
+        let (kind, beginning) = dropins::common(path.folder())?;
+        Some(MachineDefault {
+            path: path.to_string(),
+            kind: kind.into(),
+            beginning: beginning.to_string(),
+            file: FileText::from(&QuadletFile::parse(text)),
         })
     });
     all.collect()
@@ -264,8 +288,8 @@ fn path_beside(path: &str) -> Result<FilePath, ApiError> {
     parsed.ok_or_else(|| bad(format!("{path} isn't a drop-in or an env file")))
 }
 
-/// Whether there can be a new file: a drop-in for a quadlet that is there, or an
-/// env file that a container is missing.
+/// Whether there can be a new file: a drop-in for a quadlet that is there or for
+/// all of a kind, or an env file that a container is missing.
 fn can_be_new(snapshot: &Snapshot, path: &FilePath) -> Result<(), ApiError> {
     if snapshot.folder.drop_ins.contains_key(path) {
         return Err(already_there(path.as_str()));
@@ -281,7 +305,12 @@ fn can_be_new(snapshot: &Snapshot, path: &FilePath) -> Result<(), ApiError> {
             false => Err(bad(format!("no container uses {path}"))),
         };
     }
-    if !units.any(|live| path.folder() == format!("{}.d", live.unit.folder.join(&live.unit.name))) {
+    // Podman would look in any folder, but there it seems to be about that one.
+    let of_all = UnitKind::ALL.map(|kind| format!("{}.d", kind.extension()));
+    let of_one = |live: &LiveUnit| format!("{}.d", live.unit.folder.join(&live.unit.name));
+    if !of_all.iter().any(|folder| folder == path.folder())
+        && !units.any(|live| path.folder() == of_one(live))
+    {
         return Err(bad(format!("there is no quadlet for {path}")));
     }
     // The same rules as for a new quadlet, whose kind doesn't matter here.
@@ -442,6 +471,21 @@ mod tests {
     }
 
     #[test]
+    fn what_is_about_many() {
+        let s = snapshot(&[
+            ("", "container.d/c.conf", "[Container]\nnonsense\n"),
+            ("m", "web-.pod.d/a.conf", "[Pod]\n"),
+            ("m", "web.container.d/a.conf", "[Container]\n"),
+        ]);
+        let all = all_defaults(&s);
+        let of = |one: &MachineDefault| (one.path.clone(), one.beginning.clone());
+        let expected = [("container.d/c.conf", ""), ("m/web-.pod.d/a.conf", "web-")];
+        let expected = expected.map(|(path, b)| (path.to_string(), b.to_string()));
+        assert_eq!(all.iter().map(of).collect::<Vec<_>>(), expected);
+        assert_eq!(all[0].file.problems.len(), 1);
+    }
+
+    #[test]
     fn where_a_file_can_be_new() {
         let s = some();
         let new = |path: &str| {
@@ -450,11 +494,16 @@ mod tests {
         };
         assert!(new("m/web.container.d/new.conf").is_ok());
         assert!(new("gone.env").is_ok());
+        assert!(new("container.d/new.conf").is_ok());
+        assert!(new("volume.d/c.conf").is_ok());
         for path in [
             "m/web.container.d/a.conf",
             "m/web.container.d/a b.conf",
             "m/other.container.d/a.conf",
-            "container.d/a.conf",
+            "container.d/c.conf",
+            "container.d/a b.conf",
+            "m/container.d/a.conf",
+            "other.d/a.conf",
             "m/other.env",
             "m/new.container",
             "../x.env",

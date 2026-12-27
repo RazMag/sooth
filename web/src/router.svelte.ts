@@ -67,7 +67,8 @@ export function machineOf(path: string): string | null {
   }
 }
 
-export const machineHref = (id: string) => `/machines/${encodeURIComponent(id)}`;
+export const machineHref = (id: string, tab?: string) =>
+  `/machines/${encodeURIComponent(id)}${tab ? `?${new URLSearchParams({ tab })}` : ""}`;
 
 /** How far into Resources a path leads. */
 export interface ResourceAddress {
