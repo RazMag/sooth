@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Jump from "./jump/Jump.svelte";
+  import { PAGES } from "./pages.ts";
   import Apps from "./pages/apps/Apps.svelte";
   import Login from "./pages/login/Login.svelte";
   import Overview from "./pages/overview/Overview.svelte";
@@ -9,22 +11,26 @@
   import { nameOf } from "./status.ts";
   import TopBar from "./TopBar.svelte";
 
-  const TITLES = {
-    overview: "Overview",
-    apps: "Apps",
-    resources: "Resources",
-    updates: "Updates",
-    machines: "Machines",
-    settings: "Settings",
-  };
   const title = $derived(
     router.creating
       ? "New quadlet"
-      : router.unit ? nameOf(router.unit.file) : router.page ? TITLES[router.page] : "Not found",
+      : router.unit ? nameOf(router.unit.file) : (PAGES.find(({ page }) => page === router.page)?.label ?? "Not found"),
   );
   /** Its list and side panel each scroll by themselves. */
   const panes = $derived(router.page === "apps");
+
+  let jumping = $state(false);
+  function key(event: KeyboardEvent) {
+    // On a Mac the editor uses Ctrl+K itself.
+    if (event.defaultPrevented || event.shiftKey || event.altKey || event.key.toLowerCase() !== "k") return;
+    if (session.state !== "in" || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    // One dialog at a time.
+    if (!document.querySelector("dialog[open]")) jumping = true;
+  }
 </script>
+
+<svelte:window onkeydown={key} />
 
 <svelte:head>
   <title>{session.state === "out" ? "Log in" : title} · Sooth</title>
@@ -34,7 +40,7 @@
   <Login />
 {:else if session.state === "in"}
   <div class={{ "mid:flex mid:h-dvh mid:flex-col": panes }}>
-    <TopBar />
+    <TopBar jump={() => (jumping = true)} />
     <!-- Always there, or a screen reader wouldn't notice the text appearing. -->
     <div role="status">
       {#if machines.link === "lost"}
@@ -58,4 +64,5 @@
       {/if}
     </main>
   </div>
+  {#if jumping}<Jump close={() => (jumping = false)} />{/if}
 {/if}

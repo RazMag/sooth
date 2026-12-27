@@ -38,7 +38,7 @@
       <div class={["flex pr-4", wrong.includes(i + 1) && "bg-bad-soft"]}>
         <span class="w-12 shrink-0 pr-4 text-right text-muted select-none" aria-hidden="true">{i + 1}</span>
         <!-- A blank line still needs its height. -->
-        <span class="min-h-6 min-w-0 whitespace-pre-wrap wrap-anywhere">{#each parts as { kind, text }}<span class={LOOKS[kind]}>{text}</span>{/each}</span>
+        <span class="min-h-6 min-w-0 whitespace-pre-wrap wrap-anywhere">{#each parts as { kind, text, href }}{#if href}<a {href} class="text-accent underline underline-offset-2 hover:decoration-2">{text}</a>{:else}<span class={LOOKS[kind]}>{text}</span>{/if}{/each}</span>
       </div>
     {/each}
   </div>

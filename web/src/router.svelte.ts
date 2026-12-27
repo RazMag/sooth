@@ -80,13 +80,14 @@ class Router {
     document.addEventListener("click", (event) => this.#follow(event));
   }
 
-  /** `replace` is for steps nobody wants to take back one by one. */
-  go(address: string, { replace = false } = {}) {
-    if (!this.guard(new URL(address, location.href))) return;
+  /** False if the guard said no. `replace` is for steps nobody wants to take back one by one. */
+  go(address: string, { replace = false } = {}): boolean {
+    if (!this.guard(new URL(address, location.href))) return false;
     if (replace) history.replaceState(null, "", address);
     else history.pushState(null, "", address);
     this.#read();
     scrollTo(0, 0);
+    return true;
   }
 
   #read() {

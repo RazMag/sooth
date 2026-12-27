@@ -1,7 +1,7 @@
 <script lang="ts">
   import { unitDetails } from "../../api/client.ts";
   import type { Unit, UnitDetails } from "../../api/types.ts";
-  import { highlight } from "../../highlight.ts";
+  import { highlight, link } from "../../highlight.ts";
   import type { UnitAddress } from "../../router.svelte.ts";
   import { edit } from "../../state/edit.svelte.ts";
   import { allowed } from "../../status.ts";
@@ -10,6 +10,7 @@
   import Notice from "../../ui/Notice.svelte";
   import Complaints from "./Complaints.svelte";
   import FileEditor from "./FileEditor.svelte";
+  import { filters } from "./filters.svelte.ts";
   import LoadProblem from "./LoadProblem.svelte";
   import { finish, type Saved } from "./saving.ts";
   import SavedNotice from "./SavedNotice.svelte";
@@ -76,7 +77,7 @@
         <p class="mt-1">Until this is fixed, podman ignores every quadlet in the same folder.</p>
       </Notice>
     {/if}
-    <CodeBox name={path} lines={highlight(details.text)} {wrong}>
+    <CodeBox name={path} lines={link(highlight(details.text), filters.quadlets(address))} {wrong}>
       {#snippet action()}
         <Button onclick={begin} disabled={!online}>Edit</Button>
       {/snippet}

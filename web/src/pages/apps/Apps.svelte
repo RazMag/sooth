@@ -85,10 +85,23 @@
     }
   });
 
+  // One can come here without having pressed its row.
+  $effect(() => {
+    if (!open) return;
+    const row = rows().find((row) => row.dataset.row === unitHref(open));
+    row?.closest("tr")?.scrollIntoView({ block: "nearest" });
+  });
+
   function key(event: KeyboardEvent) {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === "Escape" && beside) {
       router.go(filters.list);
+      return;
+    }
+    // The rest of the list would be in between.
+    if (event.key === "Enter" && open && (event.target as Element).matches("a[data-row][aria-current]")) {
+      event.preventDefault();
+      panel?.querySelector<HTMLElement>("[data-title]")?.focus();
       return;
     }
     const typing = (event.composedPath()[0] as Element).matches?.("input, select, textarea, [contenteditable]");
@@ -98,9 +111,23 @@
       return;
     }
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    const all = step ? rows() : [];
-    const at = all.findIndex((row) => row === document.activeElement);
-    if (!step || at < 0) return;
+    // Without its list there is nothing to move through.
+    const all = step && page.offsetParent !== null ? rows() : [];
+    const { activeElement: here } = document;
+    let at = all.findIndex((row) => row === here);
+    if (!step || all.length === 0) return;
+    if (at < 0) {
+      // Down from the filter leads into the list, and from the panel's title on in it.
+      const title = here === document.body || here?.matches("[data-title]");
+      if (open && title) {
+        at = all.findIndex((row) => row.dataset.row === unitHref(open));
+        if (at < 0) return;
+      } else if (step < 0 || !here?.matches("[data-filter]")) return;
+    } else if (at + step < 0) {
+      event.preventDefault();
+      page.querySelector<HTMLElement>("[data-filter]")?.focus();
+      return;
+    }
     event.preventDefault();
     const next = all[at + step];
     next?.focus();

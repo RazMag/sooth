@@ -570,14 +570,11 @@ survives the SSH machine rebooting. **Done.**
 ### Phase 2: daily use
 
 - [x] Apps list: grouping, filters, selection, bulk actions, CPU and memory.
-- [ ] Unit page with the edit lock, diff, conflicts and editor help.
-      **Begun:** a side panel in Apps with its own address, the read-only quadlet with
-      the lines podman can't read, live logs, start, stop and restart, and editing
-      with the lock, check, diff and conflicts. Editor help is still to come.
+- [x] Unit page with the edit lock, diff, conflicts and editor help.
 - [x] The write path from section 4.4, including the staged check.
 - [x] Create, delete, move, folders, env files, drop-ins, live logs. A folder is made by
       using it.
-- [ ] Ctrl+K, keyboard use, phone layout.
+- [x] Ctrl+K, keyboard use, phone layout.
 
 **Done when** you can manage your own machines with it instead of v1, without git
 or updates.

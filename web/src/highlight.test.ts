@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { highlight, highlightEnv } from "./highlight.ts";
+import { highlight, highlightEnv, link } from "./highlight.ts";
 
 const kinds = (text: string) => highlight(text).map((line) => line.map((part) => part.kind).join());
 
@@ -27,4 +27,16 @@ test("nothing is lost", () => {
 test("the parts of an env file", () => {
   const kinds = highlightEnv("# hi\n[A]=1\n; B=2 \\\nC\n=x\n").map((line) => line.map((part) => part.kind).join());
   expect(kinds).toEqual(["comment", "key,text", "key,text", "text", "text"]);
+});
+
+test("names of quadlets become links, and nothing is lost", () => {
+  const text = "[Container]\n# pg.volume\nVolume=pg.volume:/data,z\nAfter=a.container pg.volume.old\n";
+  const lines = link(highlight(text), new Map([["pg.volume", "/pg"], ["a.container", "/a"]]));
+  expect(lines.map((parts) => parts.map((part) => part.text).join(""))).toEqual(text.split("\n").slice(0, -1));
+  expect(lines.map((parts) => parts.filter(({ href }) => href).map((part) => `${part.text} ${part.href}`))).toEqual([
+    [],
+    [],
+    ["pg.volume /pg"],
+    ["a.container /a"],
+  ]);
 });

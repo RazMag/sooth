@@ -6,6 +6,8 @@ export type PartKind = "section" | "key" | "comment" | "text";
 export interface Part {
   kind: PartKind;
   text: string;
+  /** Where it leads. */
+  href?: string;
 }
 
 function linesOf(text: string): string[] {
@@ -26,6 +28,36 @@ export function highlightEnv(text: string): Part[][] {
       { kind: "text", text: line.slice(at) },
     ];
   });
+}
+
+/** What a line after these would be in: a section, and maybe a value that goes on after a `\`. */
+export function placeAfter(lines: string[]): { section: string; continues: boolean } {
+  let [section, continues] = ["", false];
+  for (const line of lines) {
+    const bare = line.trim();
+    if (bare === "" || bare.startsWith("#") || bare.startsWith(";")) continue;
+    if (!continues && bare.startsWith("[")) section = bare.replace(/^\[|\]$/g, "");
+    continues = bare.endsWith("\\");
+  }
+  return { section, continues };
+}
+
+/** Makes links of the names of quadlets, as in `Volume=pg.volume:/data`. */
+export function link(lines: Part[][], hrefs: ReadonlyMap<string, string>): Part[][] {
+  return lines.map((parts) =>
+    parts.flatMap((part) => {
+      if (part.kind !== "text") return [part];
+      const pieces: Part[] = [];
+      for (const text of part.text.split(/([\s:,="']+)/)) {
+        const href = hrefs.get(text);
+        const last = pieces.at(-1);
+        if (href) pieces.push({ kind: "text", text, href });
+        else if (last && !last.href) last.text += text;
+        else pieces.push({ kind: "text", text });
+      }
+      return pieces.filter(({ text }, i) => text || i === 0);
+    }),
+  );
 }
 
 /** Each line in parts, which together are exactly that line. */

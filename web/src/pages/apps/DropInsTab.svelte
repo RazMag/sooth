@@ -1,7 +1,7 @@
 <script lang="ts">
   import { checkFile, removeFile, unitDetails } from "../../api/client.ts";
   import type { DropIn, Unit, UnitDetails } from "../../api/types.ts";
-  import { highlight } from "../../highlight.ts";
+  import { highlight, link } from "../../highlight.ts";
   import type { UnitAddress } from "../../router.svelte.ts";
   import { edit } from "../../state/edit.svelte.ts";
   import { allowed, nameOf } from "../../status.ts";
@@ -13,6 +13,7 @@
   import Complaints from "./Complaints.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import FileEditor from "./FileEditor.svelte";
+  import { filters } from "./filters.svelte.ts";
   import LoadProblem from "./LoadProblem.svelte";
   import ProblemNotice from "./ProblemNotice.svelte";
   import { finish, type Saved } from "./saving.ts";
@@ -136,7 +137,7 @@
               <p class="mt-1">Until this is fixed, podman ignores it.</p>
             </Notice>
           {/if}
-          <CodeBox name={one.path} lines={highlight(one.text)} wrong={one.problems.map((p) => p.line)}>
+          <CodeBox name={one.path} lines={link(highlight(one.text), filters.quadlets(address))} wrong={one.problems.map((p) => p.line)}>
             {#snippet action()}
               <div class="flex gap-2">
                 <Button onclick={() => begin(one)} disabled={!online || edit.isOf(address)}>Edit</Button>

@@ -1,4 +1,5 @@
 import { router, NEW, type UnitAddress, unitHref, type View } from "../../router.svelte.ts";
+import { machines } from "../../state/machines.svelte.ts";
 import { type By, type Filter, type Show, SHOW } from "./groups.ts";
 
 /** Those parts of the address that are about the list. */
@@ -57,6 +58,12 @@ class Filters implements Filter {
 
   unit(unit: UnitAddress, view?: View) {
     return this.#keep(unitHref(unit, view));
+  }
+
+  /** The other quadlets on the same machine, by their files. */
+  quadlets({ machine, file }: UnitAddress): Map<string, string> {
+    const units = machines.all.find(({ id }) => id === machine)?.units ?? [];
+    return new Map(units.filter((unit) => unit.file !== file).map((unit) => [unit.file, this.unit({ machine, file: unit.file })]));
   }
 
   #keep(href: string) {

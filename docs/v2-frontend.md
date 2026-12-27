@@ -277,6 +277,14 @@ The write path is section 4.4 of the architecture plan. On screen:
    "Finish or cancel your edit first."
 5. Saving locks the file again.
 
+**Help while typing:** the editor offers the keys of the section one is in, and only
+those the machine's podman reads. Each comes with podman's own explanation and an
+example. After `Volume=`, `Network=`, `Pod=`, `Image=` and a dependency such as `After=`
+it offers the quadlets of the same machine. Ctrl+Space asks for the list, Enter or Tab
+takes what is marked, Esc closes only the list. Resting on a key explains it too, and
+says if this podman is too old for it. Systemd's own keys have only their names, with a
+link to its manual. In the read-only text the names of other quadlets are links.
+
 What podman rejects can be saved with **Save anyway**, which never restarts. What
 podman can't read can't be saved: it would take the folder's other quadlets down.
 
@@ -369,11 +377,16 @@ list instead of sitting beside it.
 | Key | Does |
 |---|---|
 | Ctrl+K or Cmd+K | Jump to a container, resource, machine or action |
-| Up, Down | Move through the list; the open panel follows |
-| Enter | Open the panel |
+| Up, Down | Move through the list; the open panel follows. Down from the filter goes into the list |
+| Enter | Open the panel, and once more to go into it |
 | Esc | Close the menu, dialog or panel, in that order |
 | `/` | Go to the filter |
 | Ctrl+S or Cmd+S while editing | Review changes |
+
+**Jump to** looks in names first, then in images, folders and machines, and lists the
+best match first. Typing nothing shows the pages, machines and containers. An action has
+to be asked for: `restart caddy`, or the beginning of it. It opens the container's panel,
+which shows how it goes. A machine leads to what runs on it, until it has a page.
 
 Every control works by keyboard and shows a 2 px accent focus ring. Closing a panel
 or dialog puts focus back where it was. Status changes are announced politely, and
@@ -383,13 +396,14 @@ only for failures and for actions the user started.
 
 ```text
 web/src/
-  main.ts  App.svelte  TopBar.svelte  router.svelte.ts  status.ts  highlight.ts  diff.ts  log.ts
+  main.ts  App.svelte  TopBar.svelte  pages.ts  router.svelte.ts  status.ts  highlight.ts  diff.ts  log.ts
   api/         client.ts  events.ts  logs.ts  merge.ts  types.ts (generated from Rust)
   state/       machines.svelte.ts  session.svelte.ts  actions.svelte.ts  edit.svelte.ts
                usage.svelte.ts  screen.svelte.ts  clock.svelte.ts
   ui/          Button  Status  Badge  Notice  Table  Facts  Segmented  Tabs  Menu
                Dialog  Panel  CodeBox  Diff  Toast
-  editor/      setup.ts  complete.ts                        (loaded on first Edit)
+  editor/      setup.ts  complete.ts  suggest.ts  keys.json (generated)  (loaded on first Edit)
+  jump/        Jump.svelte  find.ts                         (Ctrl+K)
   pages/       overview/  apps/  resources/  new/  updates/  machines/  settings/
   styles/      tokens.css  base.css
 ```
@@ -406,7 +420,7 @@ web/src/
 - **One Resources page** driven by a description of each kind: columns, facts,
   actions. Not seven copies.
 - **Read-only code is not CodeMirror.** A small highlighter shared with the diff
-  draws it, so the editor (about 90 KB) loads only when someone presses Edit.
+  draws it, so the editor (about 120 KB) loads only when someone presses Edit.
 
 ### State
 
@@ -466,7 +480,6 @@ Settle these when they are built, or mock them up first if they turn out awkward
 - A git sync that failed, and "Force resync"
 - Choosing `local` instead of `registry` for automatic updates
 - Offering to pull an image that isn't there yet, to find its ports
-- Ctrl+K open
 - Adding a machine, with its host key to accept
 - Signing in, and setting the first password
 - Resources, Updates, Machines and Settings on a phone
