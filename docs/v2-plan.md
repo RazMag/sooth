@@ -279,10 +279,15 @@ Environment=SYNC_REMOTE=git@github.com:me/homelab.git
 Environment=SYNC_BRANCH=main
 Environment=SYNC_PATH=machines/nas/media
 Environment=SYNC_FOLDER=media
-Secret=media-deploy-key,type=mount
-Volume=%E/containers/systemd:/quadlets
-Volume=%S/sooth-sync:/state
+# The same paths inside as outside.
+Environment=SYNC_QUADLETS=%E/containers/systemd
+Environment=SYNC_STATE=%S/sooth-sync
+Volume=%E/containers/systemd:%E/containers/systemd
+Volume=%S/sooth-sync:%S/sooth-sync
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user-bus
 Volume=%t/bus:/run/user-bus
+# For ssh. For https it's a token, with target=git-token.
+Secret=media-deploy-key,type=mount,target=git-key
 UserNS=keep-id
 SecurityLabelDisable=true
 
@@ -303,11 +308,16 @@ WantedBy=timers.target
 ```
 
 `UserNS=keep-id` matters: without it the process claims to be root while the
-socket sees the real user, and D-Bus refuses the login. The checkout lives in
-`~/.local/state/sooth-sync`, with a symlink in the quadlet folder pointing at
+socket sees the real user, and D-Bus refuses the login. The two folders have the same
+path in the container as on the machine, because the link the sync makes, and the services
+podman makes, name them. The checkout lives in
+`~/.local/state/sooth-sync/<folder>/repo`, with a symlink in the quadlet folder pointing at
 `SYNC_PATH`, so one repository can serve several machines and shared folders. A unit's
 `SourcePath` then names the file in the checkout, not the one in the quadlet folder, so
 compare resolved paths.
+
+The git server's key is accepted the first time and kept in `known_hosts` next to the
+checkout. If it changes, the sync fails.
 
 **What starts a sync.** The timer, sooth after a push, "Sync now", or
 `systemctl --user start media-sync.service`. The sync quadlet has no `[Install]`
@@ -329,6 +339,18 @@ section; only the timer is enabled. The interval can be changed per folder.
    ones that start at boot or belong to a running pod. Wait for each to finish
    starting, which with `Notify=healthy` means until its health check passes.
 
+"Changed" is what podman makes of the files in step 3 compared with before, not the files
+themselves: a comment or a move restarts nothing, and a drop-in for all containers
+restarts them all. Podman writes some options, such as labels, in another order each time,
+so the order is ignored where it doesn't matter. A file that a unit names, or that is in a
+folder it mounts, counts as well.
+
+Before step 5 the sync writes down what it's about to do. If it's interrupted, by a reboot
+for example, the next run finishes that first. Files that somebody put into the checkout
+are never overwritten: if the repository has one of the same name, the sync says so in
+step 3. A branch that was rewritten on the server is followed, unless there are commits on
+the machine that the server doesn't have.
+
 Units stopped on purpose stay stopped. Volumes and networks are left alone. Any
 failure in these steps makes the sync service fail, so the sync card and alerts
 show it.
@@ -338,7 +360,7 @@ failure (commit, step, reason) next to the checkout in `~/.local/state/sooth-syn
 
 | Failure | Next timer runs |
 |---|---|
-| Commit rejected in step 3, or undone in step 7 | Fetch only, and skip that commit until a new one arrives or someone presses "Sync now" |
+| Commit rejected in step 3, or undone in steps 5 to 7 | Fetch only, and skip that commit until a new one arrives or someone presses "Sync now" |
 | Temporary: network, registry, a failed pull | Try again; nothing has been touched yet |
 | A unit fails to start in step 8 | Nothing to do: the files are in place and the unit itself shows as failed. Not undone, not restarted again |
 
@@ -348,7 +370,9 @@ pushes a fix or reverts the commit. Podman's own image updates are different: th
 go back by themselves (section 5.3).
 
 Alerts fire once per failure, not once per run: a repeat of the recorded failure
-logs a line and exits successfully. The sync card reads the record, so it keeps
+logs a line and exits successfully. A failure to fetch is recorded beside one about a
+commit, so that a bad commit isn't tried again after the network was down. The sync card
+reads the record (`failures.json`), so it keeps
 showing the problem until a sync succeeds. Deleting the record is safe and costs
 one more attempt.
 
@@ -364,9 +388,10 @@ Steps 5 to 8 port v1's tested logic, with these gaps closed:
 
 The container has no podman. Steps 3 and 4 ask systemd, over the bus, to run the
 machine's own generator and `podman pull` as short transient units
-(`StartTransientUnit`), with `StandardOutputFile` and `StandardErrorFile` pointing into
-`~/.local/state/sooth-sync` so the container can read what they said. A failed one stays
-listed until `ResetFailedUnit`. Bus access also means the sync can run commands as the
+(`StartTransientUnit`). What they say, and their exit code, goes into files in
+`~/.local/state/sooth-sync` that the container reads. With `CollectMode` systemd forgets
+also those that failed. An image is downloaded beforehand only if the machine doesn't have
+it, as podman would do it at the start. Bus access also means the sync can run commands as the
 user, so the guide says to protect the branch it follows.
 
 **Editing.**
@@ -579,7 +604,7 @@ Throwaway code, run on a Debian 13.8 server with Podman 5.4.2 and systemd 257.13
 - [ ] `sooth-sync` in a rootless container reaching the user bus with `keep-id`,
       with and without SELinux.
       **Works without SELinux**, and is refused without `keep-id`, as expected. Files it
-      writes belong to the user. Still to do on a machine that enforces SELinux.
+      writes belong to the user, and `ssh` takes a key from a podman secret as it is. Still to do on a machine that enforces SELinux.
 - [x] `sooth-sync` running the machine's generator and `podman pull` through
       `StartTransientUnit`, and reading their result.
       **Works**, including failures and timeouts. The generator is
@@ -678,8 +703,13 @@ across two machines.
 
 ### Phase 5: git
 
-- [ ] `sooth-sync` binary, image and publishing; quadlet and timer setup.
-- [ ] The sync steps in section 5.2, including the gaps closed from v1.
+- [x] `sooth-sync` binary, image and publishing. A push to `v2-small` publishes the image as
+      `edge`; `2` comes with the release.
+- [x] The sync steps in section 5.2, including the gaps closed from v1.
+      Tried in its container with real podman and a repository over SSH: changed, new and
+      removed containers, env files and mounted folders, a commit podman rejects, no network,
+      an image that doesn't exist, one that doesn't start, and a sync stopped half way.
+- [ ] Setting it up in sooth: quadlet, timer, key, state and "Sync now" for each machine.
 - [ ] Edit, commit, push, apply; conflicts; changes made on a machine; history.
 - [ ] One repository serving several machines.
 

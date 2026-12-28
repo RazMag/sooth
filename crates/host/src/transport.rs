@@ -1,5 +1,6 @@
 //! Getting to a machine.
 
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +12,9 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use zbus::connection::Builder;
 
 use crate::command::own;
+use crate::outside::Outside;
 use crate::ssh::Ssh;
+use crate::systemd::Systemd;
 use crate::{Cmd, Error, Output, Result, SshHost, SshProblem};
 
 /// Time for one call to systemd. Reloading runs every generator, so this is
@@ -24,9 +27,19 @@ const BUS_CONNECT: Duration = Duration::from_secs(20);
 pub enum Transport {
     Local,
     Ssh(Arc<Ssh>),
+    /// This machine, for a program in a container.
+    Outside(Arc<Outside>),
 }
 
 impl Transport {
+    /// For a program in a container that has the user's bus, but nothing else of
+    /// the machine. `folder` is for the files of what runs. It has to be the same
+    /// folder inside and outside, and used by nobody else.
+    pub async fn outside(folder: PathBuf) -> Result<Self> {
+        let outside = Outside::new(Systemd::connect(&Self::Local).await?, folder)?;
+        Ok(Self::Outside(Arc::new(outside)))
+    }
+
     pub fn ssh(host: SshHost) -> Result<Self> {
         Ok(Self::Ssh(Arc::new(Ssh::new(host)?)))
     }
@@ -55,6 +68,9 @@ impl Transport {
     /// Giving up after the timeout doesn't stop what is running on a remote
     /// machine.
     pub async fn output(&self, cmd: Cmd) -> Result<Output> {
+        if let Self::Outside(outside) = self {
+            return outside.output(cmd).await;
+        }
         let (what, after) = (cmd.what.clone(), cmd.timeout);
         tokio::time::timeout(after, self.collect(cmd))
             .await
@@ -114,7 +130,7 @@ impl Transport {
     /// Connects to the user's systemd.
     pub async fn bus(&self) -> Result<Bus> {
         let (builder, link) = match self {
-            Self::Local => (Builder::session()?, None),
+            Self::Local | Self::Outside(_) => (Builder::session()?, None),
             Self::Ssh(ssh) => {
                 let (stream, link) = BusLink::open(ssh)?;
                 (Builder::unix_stream(stream), Some(link))
@@ -163,6 +179,10 @@ impl Transport {
                 cmd
             }
             Self::Ssh(ssh) => ssh.command("exec sh -s"),
+            Self::Outside(_) => {
+                let source = std::io::Error::other("not from inside a container");
+                return Err(self.cannot_spawn(source));
+            }
         };
         let mut process = cmd
             .stdin(Stdio::piped())

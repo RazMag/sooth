@@ -1,0 +1,63 @@
+name: Sync image
+
+# The container that git folders are synced with (crates/sync). Pull requests only
+# build it. A push to `v2-small` publishes it as `edge`; the tag `2` comes with the
+# release of v2.
+on:
+  push:
+    branches: [v2-small]
+    paths: &paths
+      - Cargo.lock
+      - Cargo.toml
+      - .containerignore
+      - crates/quadlet/**
+      - crates/host/**
+      - crates/sync/**
+      - .github/workflows/sync-image.yml
+  pull_request:
+    paths: *paths
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/sooth-sync
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: podman build -t sooth-sync -f crates/sync/Containerfile .
+      # Without its settings it says which one is missing.
+      - run: podman run --rm sooth-sync 2>&1 | grep "SYNC_FOLDER isn't set"
+      - run: podman run --rm --entrypoint sh sooth-sync -c 'git --version && ssh -V'
+      - if: github.event_name == 'push'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
+          printf %s "$TOKEN" | podman login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          podman push sooth-sync "$image:edge-${{ matrix.arch }}"
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
+          printf %s "$TOKEN" | podman login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          podman manifest create sooth-sync "$image:edge-amd64" "$image:edge-arm64"
+          podman manifest push --all sooth-sync "docker://$image:edge"

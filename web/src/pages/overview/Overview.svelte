@@ -29,7 +29,7 @@
       <MachineNotice {machine} />
     {/each}
     {#if later.length > 0}
-      <Notice tone="warn" title="{plural(later.length, "thing")} will go wrong later">
+      <Notice tone="warn" title={plural(later.length, "configuration warning")}>
         <ul class="mt-1">
           {#each later as one (`${one.kind} ${one.machine.id}/${one.name}`)}
             <li>

@@ -1,0 +1,9 @@
+# For crates/sync/Containerfile, which needs only the Rust sources.
+.git
+target
+**/node_modules
+web/dist
+# The image brings its own.
+rust-toolchain.toml
+# Settings that can name real machines.
+dev.toml

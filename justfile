@@ -32,6 +32,10 @@ test-podman:
 test-machine HOST="":
     SOOTH_TEST_HOST={{quote(HOST)}} cargo test -p host --test machine --test connection -- --ignored --test-threads=4
 
+# Build the container that syncs a folder from git (crates/sync).
+sync-image:
+    podman build -t sooth-sync -f crates/sync/Containerfile .
+
 # Regenerate web/src/api/types.ts after a change to crates/server/src/types.rs.
 types:
     UPDATE_TYPES=1 cargo test -p server --lib typescript

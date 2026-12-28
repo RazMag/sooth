@@ -1,0 +1,11 @@
+# The container that brings a folder of quadlets up to date from git. Build it from
+# the top of the repository: just sync-image
+FROM docker.io/library/rust:1-alpine AS build
+WORKDIR /sooth
+COPY . .
+RUN cargo build --release --locked --package sync
+
+FROM docker.io/library/alpine:3
+RUN apk add --no-cache git openssh-client-default
+COPY --from=build /sooth/target/release/sooth-sync /usr/local/bin/
+ENTRYPOINT ["sooth-sync"]
