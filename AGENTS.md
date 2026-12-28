@@ -27,7 +27,7 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 |---|---|---|
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, secrets, registry logins, variables, volumes and their backups, podman's own updates, the live model |
-| `crates/sync` | Empty | Git update and applying it |
+| `crates/sync` | Done, but sooth can't set it up yet | Bringing a folder up to date from git and applying it. Builds `sooth-sync`, which runs in a container of its own (`Containerfile`), without sooth |
 | `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, machine defaults, timers, alerts, image updates, backups, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
 | `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines with their defaults, backups, timers and alerts, Resources with volumes, ports, secrets, variables and registries, Updates, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
@@ -64,13 +64,18 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `Transport` (`transport.rs`) is the only code that knows whether a machine is
   local or behind SSH. Everything else goes through `run`, `output`, `stream`
   and `bus`, so never use `std::fs` or `Command` for something on a machine.
+- `Transport::Outside` (`outside.rs`) is for a program in a container: systemd runs the script on the
+  machine, as a service that exists only for this. It can't `stream`. Its folder has the same path inside
+  and outside.
 - A `Cmd` is a POSIX `sh` script sent to `sh -s` over stdin. Changing values go
   in with `arg()` and are used as `"$1"`; never format them into the script. To
   give a program a secret: `printf %s "$1" | program`.
 - `files` reads the whole folder in one round trip and writes only if the file
   still has the text the edit was based on (`Revision`). `check` runs podman's
   generator on a copy, before and after a change, and reports only what's new,
-  including services that would disappear.
+  including services that would disappear. `Check::compare` decides what counts as a change to a
+  service. The generator doesn't write everything in the same order each time, so never compare its
+  text as it is.
 - `LiveUnit::unit` is the quadlet's own file, for showing and editing. `whole` is what podman
   goes by, with the drop-ins added: use that for everything the unit *does*.
 - Env files aren't in the snapshot, because they can hold passwords. `Files::env_files` reads
@@ -149,6 +154,24 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   the repo. All tests in `tests/machine.rs` share one SSH connection: what ends it, as
   `Machine::stop` does, belongs in `tests/connection.rs`. A server allows about 10 sessions on a
   connection; `ssh` opens another one for more, so not too many tests may run at once.
+
+`crates/sync`:
+
+- `Sync::run` (`sync.rs`) does one round, a timer the next. The steps and the reasons are in section 5.2 of
+  `docs/v2-plan.md`. It keeps nothing but what is in its state folder: `repo`, `known_hosts`,
+  `failures.json`, and `unfinished.json` while it changes something.
+- Until `carry_out` nothing that runs is touched, so what fails before may be tried again every time.
+  A failure after that is final for its commit (`Failure::is_final`), or services would stop and start every
+  few minutes.
+- `unfinished.json` is written before the first change. The next run carries it out again, so every step of
+  `change` has to be fine with having been done already.
+- `failures.json` will be read by sooth. It exits with an error only for a failure that isn't in there, because
+  that is what alerts someone.
+- What it does to a service is decided in `plan.rs` from what podman makes of the files, never from the names of
+  changed files alone.
+- `Machine` is all it asks of a machine. Tests use the made-up one in `testing.rs`, with a real git repository.
+- Nothing that's in the checkout but not in the repository is ever overwritten or removed: containers keep data there.
+- `just sync-image` builds the container. `sync-image.yml` builds it for pull requests, and publishes it.
 
 `crates/server`:
 

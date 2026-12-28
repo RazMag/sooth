@@ -223,11 +223,7 @@ impl Snapshot {
             .filter_map(|u| Some((u.service.clone(), u.state.clone()?)))
             .collect();
         // They come in the order podman reads them, and the first counts.
-        let mut names = BTreeSet::new();
-        let (units, ignored): (Vec<_>, Vec<_>) = tree
-            .units
-            .into_iter()
-            .partition(|unit| names.insert(unit.name.clone()));
+        let (units, ignored) = first_of_each_name(tree.units);
         let applying: Vec<_> = units
             .iter()
             .map(|unit| applying(unit, &tree.drop_ins))
@@ -349,6 +345,22 @@ impl Snapshot {
             });
         }
     }
+}
+
+fn first_of_each_name(units: Vec<Unit>) -> (Vec<Unit>, Vec<Unit>) {
+    let mut names = BTreeSet::new();
+    units
+        .into_iter()
+        .partition(|unit| names.insert(unit.name.clone()))
+}
+
+/// The quadlets podman goes by, with their drop-ins.
+pub fn whole(tree: &Tree) -> Vec<Unit> {
+    let (units, _) = first_of_each_name(tree.units.clone());
+    units
+        .iter()
+        .map(|unit| with_drop_ins(unit, &applying(unit, &tree.drop_ins), &tree.drop_ins))
+        .collect()
 }
 
 fn applying(unit: &Unit, all: &BTreeMap<FilePath, String>) -> Vec<FilePath> {

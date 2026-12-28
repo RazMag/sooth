@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use zbus::fdo::PropertiesProxy;
 use zbus::names::InterfaceName;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
+use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::{MatchRule, Message, MessageStream, message};
 
 use crate::timers::{Run as TimerRun, TimerUnit};
@@ -56,6 +56,14 @@ trait Manager {
     fn start_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
     fn stop_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
     fn restart_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
+    #[allow(clippy::type_complexity)]
+    fn start_transient_unit(
+        &self,
+        name: &str,
+        mode: &str,
+        properties: &[(&str, Value<'_>)],
+        aux: &[(&str, Vec<(&str, Value<'_>)>)],
+    ) -> zbus::Result<OwnedObjectPath>;
     fn reset_failed_unit(&self, name: &str) -> zbus::Result<()>;
     fn load_unit(&self, name: &str) -> zbus::Result<OwnedObjectPath>;
     fn list_units_by_names(&self, names: &[&str]) -> zbus::Result<Vec<ListedUnit>>;
@@ -422,32 +430,15 @@ impl Systemd {
             let _ = self.manager.reset_failed_unit(service.as_str()).await;
         }
         // Listen first, so that a job that ends at once isn't missed.
-        let mut removed = self.manager.receive_job_removed().await?;
+        let removed = self.manager.receive_job_removed().await?;
         let name = service.as_str();
         let job = match action {
             Action::Start => self.manager.start_unit(name, "replace").await,
             Action::Stop => self.manager.stop_unit(name, "replace").await,
             Action::Restart => self.manager.restart_unit(name, "replace").await,
         }?;
-        let finished = async {
-            while let Some(signal) = removed.next().await {
-                let args = signal.args()?;
-                if *args.job() == *job {
-                    return Ok(args.result().to_string());
-                }
-            }
-            Err(self.lost().await)
-        };
-        let job = tokio::time::timeout(JOB, finished)
-            .await
-            .unwrap_or_else(|_| {
-                Err(Error::Timeout {
-                    what: format!("waiting for {service}"),
-                    after: JOB,
-                })
-            })?;
-        // Signals nobody picks up would block the replies.
-        drop(removed);
+        let what = || format!("waiting for {service}");
+        let job = self.finished(removed, &job, what, JOB).await?;
         if action != Action::Stop && job == "done" {
             tokio::time::sleep(SETTLE).await;
         }
@@ -461,6 +452,65 @@ impl Systemd {
             state = self.state(service).await?;
         }
         Ok(Outcome { state, problem })
+    }
+
+    /// Waits until a job is over, and says how it ended. The signals are taken, because
+    /// those nobody picks up would block the replies.
+    async fn finished(
+        &self,
+        mut removed: JobRemovedStream,
+        job: &OwnedObjectPath,
+        what: impl Fn() -> String,
+        after: Duration,
+    ) -> Result<String> {
+        let finished = async {
+            while let Some(signal) = removed.next().await {
+                let args = signal.args()?;
+                if *args.job() == **job {
+                    return Ok(args.result().to_string());
+                }
+            }
+            Err(self.lost().await)
+        };
+        let timeout = tokio::time::timeout(after, finished);
+        timeout.await.unwrap_or_else(|_| {
+            Err(Error::Timeout {
+                what: what(),
+                after,
+            })
+        })
+    }
+
+    /// Runs a program as a service that exists only for this, and waits for its
+    /// end. Systemd forgets it afterwards, also if it failed or took longer than
+    /// allowed, so the program has to leave word of how it went.
+    pub(crate) async fn run_service(
+        &self,
+        name: &str,
+        description: &str,
+        argv: &[&str],
+        allowed: Duration,
+    ) -> Result<()> {
+        let micros = u64::try_from(allowed.as_micros()).unwrap_or(u64::MAX);
+        // The program, its arguments, and whether a failure is to be ignored.
+        let start = vec![(argv.first().copied().unwrap_or_default(), argv, false)];
+        let properties = [
+            ("Description", Value::from(description)),
+            ("Type", Value::from("oneshot")),
+            ("TimeoutStartUSec", Value::from(micros)),
+            ("CollectMode", Value::from("inactive-or-failed")),
+            ("ExecStart", Value::from(start)),
+        ];
+        let removed = self.manager.receive_job_removed().await?;
+        let started = self
+            .manager
+            .start_transient_unit(name, "fail", &properties, &[]);
+        let job = started.await?;
+        // Systemd is the one to stop it, and then says so.
+        let after = allowed + Duration::from_secs(2 * 60);
+        let what = || description.to_string();
+        self.finished(removed, &job, what, after).await?;
+        Ok(())
     }
 
     /// Starts something that can take long, and doesn't wait for it.

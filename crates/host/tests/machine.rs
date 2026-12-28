@@ -98,6 +98,41 @@ impl TestUnit {
     }
 }
 
+/// As a program in a container runs them, though this one isn't in any.
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn commands_through_systemd() {
+    if !matches!(machine(), Transport::Local) {
+        return;
+    }
+    let dir = sh(
+        &machine(),
+        "mktemp -d \"$XDG_RUNTIME_DIR/sooth-test-XXXXXX\"",
+        &[],
+    )
+    .await;
+    let run = std::path::Path::new(&dir).join("it's $HOME %h");
+    let outside = Transport::outside(run.clone()).await.unwrap();
+    let odd = "it's $(id) `id` \"x\" ${HOME} %h \\ \n\ttab é 😀";
+    let echo = Cmd::script("test", "printf %s \"$1\"; echo no >&2; exit 7").arg(odd);
+    let out = outside.output(echo).await.unwrap();
+    assert_eq!((out.code, &*out.text(), &*out.stderr), (7, odd, "no"));
+    // It isn't a child of this process.
+    let service = "case $(cat /proc/self/cgroup) in *sooth-run-*) echo yes;; esac";
+    assert_eq!(sh(&outside, service, &[]).await, "yes");
+
+    let started = Instant::now();
+    let slow = Cmd::program(&["sleep", "20"]).timeout(Duration::from_secs(1));
+    let error = outside.run(slow).await.unwrap_err();
+    assert!(matches!(error, Error::Timeout { .. }), "{error:?}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    assert_eq!(std::fs::read_dir(&run).unwrap().count(), 0);
+    let left = "systemctl --user list-units --all --no-legend 'sooth-run-*'";
+    assert_eq!(sh(&machine(), left, &[]).await, "");
+    sh(&machine(), "rm -r -- \"$1\"", &[&dir]).await;
+}
+
 #[tokio::test]
 #[ignore = "needs a machine"]
 async fn commands() {

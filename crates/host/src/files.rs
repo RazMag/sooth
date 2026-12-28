@@ -144,6 +144,55 @@ pub struct Tree {
     pub stamp: Stamp,
 }
 
+impl Tree {
+    /// One with only these files, for asking what podman would make of them.
+    pub fn of(files: impl IntoIterator<Item = (FilePath, String)>) -> Self {
+        let mut tree = Self::empty(Stamp(Vec::new()));
+        for (path, text) in files {
+            tree.add(path, text);
+        }
+        tree.sort();
+        tree
+    }
+
+    fn empty(stamp: Stamp) -> Self {
+        Self {
+            units: Vec::new(),
+            drop_ins: BTreeMap::new(),
+            folders: Vec::new(),
+            empty: Vec::new(),
+            not_text: Vec::new(),
+            stamp,
+        }
+    }
+
+    fn add(&mut self, path: FilePath, text: String) {
+        if path.is_drop_in() {
+            self.drop_ins.insert(path, text);
+        } else if path.is_quadlet()
+            && let (Ok(name), Ok(folder)) = (
+                FileName::parse(path.name()),
+                FolderPath::parse(path.folder()),
+            )
+        {
+            self.units.push(Unit {
+                name,
+                folder,
+                file: QuadletFile::parse(&text),
+            });
+        }
+    }
+
+    fn sort(&mut self) {
+        self.folders.sort();
+        // Podman walks through the folders one by one, so `a/b` is before `a-b`.
+        self.units.sort_by(|a, b| {
+            let (x, y) = (a.folder.as_str().split('/'), b.folder.as_str().split('/'));
+            a.name.cmp(&b.name).then_with(|| x.cmp(y))
+        });
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
     /// The file isn't the one the change was based on. This is what it says
@@ -411,19 +460,11 @@ fn unexpected(detail: String) -> Error {
 }
 
 fn unpack(archive: &[u8], stamp: Stamp) -> std::io::Result<Tree> {
-    let mut tree = Tree {
-        units: Vec::new(),
-        drop_ins: BTreeMap::new(),
-        folders: Vec::new(),
-        empty: Vec::new(),
-        not_text: Vec::new(),
-        stamp,
-    };
+    let mut tree = Tree::empty(stamp);
     for entry in tar::Archive::new(archive).entries()? {
         let mut entry = entry?;
         let path = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
         let path = path.trim_end_matches('/');
-        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
         // Odd enough names (a line break, say) are left out: nothing else here
         // could address them.
         let Some(file) = FilePath::parse(path) else {
@@ -443,25 +484,9 @@ fn unpack(archive: &[u8], stamp: Stamp) -> std::io::Result<Tree> {
             tree.not_text.push(file);
             continue;
         };
-        if in_drop_ins(folder) {
-            // Podman loads no quadlets from these folders.
-            if name.ends_with(".conf") {
-                tree.drop_ins.insert(file, text);
-            }
-        } else if let (Ok(name), Ok(folder)) = (FileName::parse(name), FolderPath::parse(folder)) {
-            tree.units.push(Unit {
-                name,
-                folder,
-                file: QuadletFile::parse(&text),
-            });
-        }
+        tree.add(file, text);
     }
-    tree.folders.sort();
-    // Podman walks through the folders one by one, so `a/b` is before `a-b`.
-    tree.units.sort_by(|a, b| {
-        let (x, y) = (a.folder.as_str().split('/'), b.folder.as_str().split('/'));
-        a.name.cmp(&b.name).then_with(|| x.cmp(y))
-    });
+    tree.sort();
     Ok(tree)
 }
 

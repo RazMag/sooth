@@ -6,6 +6,9 @@
 //! What runs on a machine is always a shell script sent to `sh -s` over its
 //! standard input, here as well as over SSH. See [`Cmd`] for why.
 //!
+//! A program in a container has no way to run something on its machine, except
+//! through systemd: see [`Transport::outside`].
+//!
 //! [`Machine`] puts it together: it keeps a [`model::Snapshot`] of a machine up
 //! to date for as long as it exists.
 
@@ -14,6 +17,7 @@ mod environment;
 mod error;
 mod host_key;
 mod machine;
+mod outside;
 mod ssh;
 mod transport;
 mod watch;

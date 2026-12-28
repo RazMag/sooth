@@ -50,6 +50,21 @@ exit 0
         Ok(read_health(&self.run(cmd).await?.text()))
     }
 
+    /// Those of the images that aren't on the machine.
+    pub async fn missing_images(&self, images: &[String]) -> Result<Vec<String>> {
+        let script = r#"
+command -v podman >/dev/null || { echo "podman is missing on this machine" >&2; exit 1; }
+for i; do
+  podman image exists -- "$i"
+  case $? in 0) ;; 1) printf '%s\n' "$i" ;; *) exit 1 ;; esac
+done
+"#;
+        let cmd = Cmd::script("podman image exists", script).timeout(Duration::from_secs(60));
+        let cmd = images.iter().fold(cmd, |cmd, image| cmd.arg(image));
+        let out = self.run(cmd).await?.text();
+        Ok(out.lines().map(str::to_string).collect())
+    }
+
     /// Downloads an image. The error is podman's own.
     pub async fn pull(&self, image: &str) -> Result<()> {
         let cmd = Cmd::program(&["podman", "pull", "--quiet", "--", image]);
