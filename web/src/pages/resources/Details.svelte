@@ -1,23 +1,25 @@
 <script lang="ts">
   import X from "@lucide/svelte/icons/x";
   import { removeValue, signOut } from "../../api/client.ts";
-  import { names, RESOURCES, type Resource, type ResourceKind, setBy } from "../../resources.ts";
-  import { router, unitHref } from "../../router.svelte.ts";
+  import { canAdd, names, RESOURCES, type Resource, type ResourceKind, setBy } from "../../resources.ts";
+  import { router } from "../../router.svelte.ts";
+  import type { Copies } from "../../state/backups.svelte.ts";
   import { clock } from "../../state/clock.svelte.ts";
   import { machines } from "../../state/machines.svelte.ts";
-  import { ago, statusOf } from "../../status.ts";
+  import { ago } from "../../status.ts";
   import Button from "../../ui/Button.svelte";
   import Command from "../../ui/Command.svelte";
   import Facts from "../../ui/Facts.svelte";
   import { keepFocus } from "../../ui/focus.ts";
   import Notice from "../../ui/Notice.svelte";
-  import Status from "../../ui/Status.svelte";
   import ConfirmDialog from "../apps/ConfirmDialog.svelte";
   import MachineNotice from "../MachineNotice.svelte";
   import type { Asked } from "./Dialogs.svelte";
   import PortDetails from "./PortDetails.svelte";
   import RestartNotice from "../RestartNotice.svelte";
   import SecretValue from "./SecretValue.svelte";
+  import UsedBy from "./UsedBy.svelte";
+  import VolumeDetails from "./VolumeDetails.svelte";
 
   interface Props {
     address: { machine: string; name: string };
@@ -29,8 +31,10 @@
     /** Where one goes from here. */
     close: string;
     ask: (what: Asked) => void;
+    /** For volumes. */
+    copies: Copies;
   }
-  let { address, kind, resource, changed, close, ask }: Props = $props();
+  let { address, kind, resource, changed, close, ask, copies }: Props = $props();
 
   const machine = $derived(machines.all.find(({ id }) => id === address.machine));
   const old = $derived(machines.link === "lost" || machine?.link.state !== "online");
@@ -50,11 +54,11 @@
   let removing = $state(false);
   async function remove() {
     if (kind === "registries") await signOut(address.machine, address.name);
-    else if (kind !== "ports") await removeValue(address.machine, kind, address.name);
+    else if (canAdd(kind)) await removeValue(address.machine, kind, address.name);
     router.go(close);
   }
-  const add = () => kind !== "ports" && ask({ what: "add", kind, ...address });
-  const again = () => kind !== "ports" && ask({ what: "change", kind, ...address, user: login?.user ?? undefined });
+  const add = () => canAdd(kind) && ask({ what: "add", kind, ...address });
+  const again = () => canAdd(kind) && ask({ what: "change", kind, ...address, user: login?.user ?? undefined });
 </script>
 
 <div class="flex items-start gap-2">
@@ -76,6 +80,11 @@
   <div class="mt-2 flex flex-col gap-4">
     <div class="empty:hidden"><MachineNotice {machine} /></div>
     <PortDetails {resource} opened={resource.opened} {old} />
+  </div>
+{:else if resource && machine && kind === "volumes"}
+  <div class="mt-2 flex flex-col gap-4">
+    <div class="empty:hidden"><MachineNotice {machine} /></div>
+    <VolumeDetails {resource} known={copies.all[machine.id]} {old} reload={() => void copies.load(machine.id)} />
   </div>
 {:else if resource && machine}
   <div class="mt-2 flex flex-col gap-4">
@@ -143,26 +152,7 @@
         <p class="text-label text-muted">Sooth changes only variables it has set itself.</p>
       {/if}
     {/if}
-    <section>
-      <h3 class="text-label font-medium text-muted">Used by</h3>
-      {#if users.length === 0}
-        <p>{kind === "registries" ? "No image on this machine is from there." : "No quadlet uses it."}</p>
-      {:else}
-        <ul class="mt-1 overflow-hidden rounded-box border border-line-strong bg-surface">
-          {#each users as unit (unit.file)}
-            <li class="border-b border-line last:border-0">
-              <a
-                href={unitHref({ machine: machine.id, file: unit.file })}
-                class="flex min-h-11 items-center justify-between gap-4 px-4 -outline-offset-2 hover:bg-raised mid:min-h-9.5"
-              >
-                <span class="min-w-0 truncate font-medium" title={unit.file}>{unit.file}</span>
-                <Status {...statusOf(unit.state, unit.kind)} {old} />
-              </a>
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    </section>
+    <UsedBy machine={machine.id} {users} none={kind === "registries" ? "No image on this machine is from there." : "No quadlet uses it."} {old} />
   </div>
 {:else if waiting}
   <p class="mt-2 text-muted">Looking…</p>

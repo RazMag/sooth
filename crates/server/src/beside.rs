@@ -169,7 +169,7 @@ fn new_env(live: &LiveUnit) -> Result<FilePath, ApiError> {
     FilePath::parse(&path).ok_or_else(|| bad(format!("{path} isn't inside the quadlet folder")))
 }
 
-pub(crate) fn bad(message: String) -> ApiError {
+pub(crate) fn bad(message: impl Into<String>) -> ApiError {
     ApiError::new(ErrorCode::BadRequest, message)
 }
 

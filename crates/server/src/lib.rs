@@ -7,6 +7,7 @@
 mod alerts;
 mod api;
 mod auth;
+mod backups;
 mod beside;
 mod config;
 mod config_file;

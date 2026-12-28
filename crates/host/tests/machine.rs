@@ -6,11 +6,14 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use host::alerts::{AlertState, Target, TargetKind};
+use host::backups::{BackupError, Job, Step};
 use host::files::{FilePath, Files, Revision, WriteError};
-use host::model::LinkState;
+use host::model::{LinkState, LiveUnit};
+use host::supplies::Supplies;
 use host::systemd::{Action, Active, Change, Systemd};
 use host::timers::{Since, When};
 use host::{ChangeError, Cmd, Error, Follower, HostKey, Machine, SshHost, SshProblem, Transport};
@@ -1089,4 +1092,117 @@ async fn the_machines_key() {
     println!("{key:?}");
     assert!(key.fingerprint.starts_with("SHA256:"));
     HostKey::trust(&host, &key.fingerprint).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a real machine"]
+async fn backups() {
+    let on_machine = machine();
+    let name = format!("sooth-test-{}", std::process::id());
+    let folder = Folder::new().await;
+    sh(&on_machine, "mkdir \"$1/q\"", &[&folder.dir]).await;
+    let backups = format!("{}/b", folder.dir);
+    let user = TestUnit::new("volume", "[Service]\nExecStart=sleep 600\n").await;
+    sh(&on_machine, "podman volume create -- \"$1\"", &[&name]).await;
+    let run = async |script: &str| {
+        let script = format!(
+            "at=$(podman volume inspect --format '{{{{.Mountpoint}}}}' -- \"$1\")\ncd \"$at\"\n{script}"
+        );
+        sh(&on_machine, &script, &[&name]).await
+    };
+    run("echo old > file; mkdir folder; echo x > folder/.hidden").await;
+    folder
+        .sh(&format!(
+            "printf '[Unit]\\n[Container]\\nImage=x\\nServiceName={}\\nVolume={name}:/d\\n' > a.container",
+            user.service.as_str().trim_end_matches(".service")
+        ))
+        .await;
+    sh(
+        &on_machine,
+        "systemctl --user daemon-reload; systemctl --user start -- \"$1\"",
+        &[user.service.as_str()],
+    )
+    .await;
+    let one = Machine::start(folder.files.clone());
+    let mut follower = one.follow();
+    until(&mut follower, "up, with its volume", |f| {
+        let s = f.snapshot();
+        let is_up =
+            |u: &Arc<LiveUnit>| u.state.as_ref().is_some_and(|s| s.active == Active::Active);
+        let is_there = |s: &Arc<Supplies>| s.volumes.iter().any(|v| v.name == name);
+        s.units.values().any(is_up) && s.supplies.as_ref().is_some_and(is_there)
+    })
+    .await;
+
+    let steps = std::sync::Mutex::new(Vec::new());
+    let say = |step| steps.lock().unwrap().push(step);
+    let back_up = Job::BackUp {
+        volumes: vec![name.clone()],
+    };
+    // Someone else's folder isn't made by itself.
+    let gone = one.back_up(&backups, &back_up, say).await.unwrap_err();
+    assert_eq!(gone.to_string(), format!("there is no folder {backups}"));
+    assert!(matches!(gone, BackupError::Refused(_)));
+    on_machine.prepare_backups(&backups).await.unwrap();
+
+    steps.lock().unwrap().clear();
+    let made = one.back_up(&backups, &back_up, say).await.unwrap();
+    let copying = Step::Copying(name.clone());
+    let all = [
+        Step::Checking,
+        Step::Stopping,
+        copying.clone(),
+        Step::Starting,
+    ];
+    assert_eq!(std::mem::take(&mut *steps.lock().unwrap()), all);
+    let found = on_machine.backups(&backups).await.unwrap();
+    assert_eq!((&found.folder, found.running), (&backups, false));
+    assert!(found.free.unwrap() > 0 && found.problem.is_none());
+    let [backup] = &*found.files else {
+        panic!("{found:?}")
+    };
+    assert_eq!((&backup.file, &backup.volume), (&made[0], &name));
+    let mode = format!("stat -c %a \"$1/{}\"", backup.file);
+    assert_eq!(sh(&on_machine, &mode, &[&backups]).await, "600");
+
+    run("echo new > file; echo later > later").await;
+    let restore = Job::Restore {
+        file: backup.file.clone(),
+        first: true,
+    };
+    // Names have seconds in them, but nothing may be lost if two are the same.
+    let made = one.back_up(&backups, &restore, say).await.unwrap();
+    assert_ne!(made[0], backup.file);
+    assert!(
+        steps
+            .lock()
+            .unwrap()
+            .contains(&Step::Restoring(name.clone()))
+    );
+    let now = run("cat file folder/.hidden; ls").await;
+    assert_eq!(now, "old\nx\nfile\nfolder");
+    let state = one.systemd().unwrap().state(&user.service).await.unwrap();
+    assert_eq!(state.active, Active::Active);
+    let size = on_machine.volume_size(&name).await.unwrap();
+    assert!(size.is_some_and(|size| size > 5));
+
+    // What isn't whole is noticed while the volume is still there.
+    let cut = format!("{name}-2020-01-01-000000.tar");
+    let script = format!("cd \"$1\" && head -c 1024 {} > {cut}", backup.file);
+    sh(&on_machine, &script, &[&backups]).await;
+    let restore = Job::Restore {
+        file: cut.clone(),
+        first: false,
+    };
+    let refused = one.back_up(&backups, &restore, say).await.unwrap_err();
+    assert!(matches!(refused, BackupError::Refused(_)), "{refused:?}");
+    assert_eq!(run("cat file").await, "old");
+    on_machine.remove_backup(&backups, &cut).await.unwrap();
+    let left = on_machine.backups(&backups).await.unwrap().files;
+    assert_eq!(left.len(), 2);
+
+    drop((follower, one));
+    user.remove().await;
+    sh(&on_machine, "podman volume rm -- \"$1\"", &[&name]).await;
+    folder.remove().await;
 }

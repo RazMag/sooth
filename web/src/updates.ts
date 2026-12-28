@@ -136,6 +136,7 @@ export function version({ state }: Unit, image: ContainerImage | undefined, chec
 
 export const STEPS: Record<SwitchStep, string> = {
   downloading: "Downloading",
+  backingUp: "Backing up",
   saving: "Saving",
   restarting: "Restarting",
   done: "Switched",

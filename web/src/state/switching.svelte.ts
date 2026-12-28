@@ -8,6 +8,8 @@ export interface Progress {
   /** Not begun if there is none: another one on that machine comes first. */
   step?: SwitchStep;
   problem?: Error;
+  /** The volumes that are backed up first. */
+  backup: string[];
 }
 
 /** Containers that get another version together. */
@@ -28,13 +30,14 @@ class Switching {
 
   async start(title: string, switches: Switch[]) {
     const keyOf = ({ machine, file }: { machine: string; file: string }) => `${machine}/${file}`;
-    const all = new SvelteMap<string, Progress>(switches.map((one) => [keyOf(one), { machine: one.machine, file: one.file }]));
+    const all = new SvelteMap<string, Progress>(switches.map((one) => [keyOf(one), { machine: one.machine, file: one.file, backup: one.backup }]));
     const batch: Batch = $state({ id: this.#next++, title, all, over: false });
     this.batches = [batch, ...this.batches];
     try {
       for await (const { machine, file, step, problem } of switchImages(switches)) {
         const failed = problem ? new Problem(problem.code, problem.message) : undefined;
-        all.set(keyOf({ machine, file }), { machine, file, step, problem: failed });
+        const key = keyOf({ machine, file });
+        all.set(key, { ...all.get(key)!, step, problem: failed });
       }
       if ([...all.values()].some(({ step, problem }) => step !== "done" && !problem)) {
         batch.problem = new Problem("noAnswer", "The connection to sooth was lost. What was begun is still carried out.");

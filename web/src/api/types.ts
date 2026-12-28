@@ -192,7 +192,12 @@ ignored: Array<string>, };
  */
 export type Supplies = { secrets: Array<Secret>, 
 /**
- * Why nobody knows which secrets there are, or only which there were.
+ * Those with a name. Podman makes others for one container only, and removes them
+ * with it.
+ */
+volumes: Array<Volume>, 
+/**
+ * Why nobody knows which of these there are, or only which there were.
  */
 problem: string | null, 
 /**
@@ -226,6 +231,8 @@ session: boolean,
  * Whether there is one that isn't. With `session` too, it's another one.
  */
 saved: boolean, };
+
+export type Volume = { name: string, driver: string, };
 
 /**
  * Something quadlets can use as `${NAME}`.
@@ -304,6 +311,10 @@ variables: Array<string>,
  * Those of them that are empty if the machine doesn't have them.
  */
 neededVariables: Array<string>, 
+/**
+ * The volumes it uses, as podman calls them. For a `.volume` the one it makes.
+ */
+volumes: Array<string>, 
 /**
  * Null if systemd can't say, as for a template.
  */
@@ -865,6 +876,93 @@ releases: boolean, };
 export type HealthCheck = "none" | "ignored" | "waits";
 
 /**
+ * A machine's backups of volumes.
+ */
+export type Backups = { 
+/**
+ * Its full path.
+ */
+folder: string, 
+/**
+ * Whether someone has chosen it.
+ */
+chosen: boolean, 
+/**
+ * Why nobody knows which there are.
+ */
+problem: string | null, 
+/**
+ * In bytes, on the disk that has the folder.
+ */
+free: number | null, 
+/**
+ * Whether one is being made or restored right now.
+ */
+running: boolean, 
+/**
+ * The newest first.
+ */
+files: Array<Backup>, };
+
+export type Backup = { file: string, volume: string, 
+/**
+ * In milliseconds since 1970.
+ */
+at: number, 
+/**
+ * In bytes.
+ */
+size: number, };
+
+export type BackUp = { volumes: Array<string>, };
+
+export type Restore = { 
+/**
+ * Its name says which volume it's for.
+ */
+file: string, 
+/**
+ * Whether to back up what is in the volume now.
+ */
+first: boolean, };
+
+export type BackupFile = { file: string, };
+
+export type BackupFolder = { 
+/**
+ * Null for the usual one.
+ */
+folder: string | null, };
+
+export type VolumeSize = { 
+/**
+ * In bytes. Null for one that is only there while something uses it, such as a
+ * network drive.
+ */
+size: number | null, };
+
+/**
+ * How far it is. The last one is [`BackupStep::Done`], also if it didn't work.
+ */
+export type BackupEvent = { step: BackupStep, 
+/**
+ * The one that is copied or restored.
+ */
+volume: string | null, 
+/**
+ * Those that were made, in the end.
+ */
+files: Array<string>, problem: ApiError | null, 
+/**
+ * How things are if there is a problem.
+ */
+after: AfterProblem | null, };
+
+export type BackupStep = "waiting" | "checking" | "stopping" | "copying" | "restoring" | "starting" | "done";
+
+export type AfterProblem = "asBefore" | "notWhole" | "notStarted" | "unknown";
+
+/**
  * Containers to switch to another version.
  */
 export type SwitchRequest = { switches: Array<Switch>, };
@@ -880,7 +978,11 @@ file: string, tag: string,
 /**
  * From the [`UpdateSuggestion`] that was looked at.
  */
-hash: string, };
+hash: string, 
+/**
+ * The volumes to back up before. If that doesn't work it isn't switched.
+ */
+backup: Array<string>, };
 
 /**
  * How far one of them is.
@@ -891,7 +993,7 @@ export type SwitchEvent = { machine: string, file: string, step: SwitchStep,
  */
 problem: ApiError | null, };
 
-export type SwitchStep = "downloading" | "saving" | "restarting" | "done";
+export type SwitchStep = "downloading" | "backingUp" | "saving" | "restarting" | "done";
 
 export type SeriesCheck = { newest: string, 
 /**

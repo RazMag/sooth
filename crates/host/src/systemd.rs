@@ -27,7 +27,7 @@ const JOB: Duration = Duration::from_secs(15 * 60);
 /// How long to wait after a start before believing it. For systemd a container
 /// has started once it runs, also if it finds nothing but mistakes in its
 /// settings and gives up at once.
-const SETTLE: Duration = Duration::from_secs(1);
+pub(crate) const SETTLE: Duration = Duration::from_secs(1);
 
 /// name, description, load state, active state, sub state, followed unit,
 /// object path, job id, job type, job path
@@ -355,6 +355,12 @@ impl Systemd {
             what: "systemd".to_string(),
             detail: format!("no state for {service}"),
         })
+    }
+
+    /// What is wrong with a service that something else started a moment ago.
+    pub(crate) async fn after_start(&self, service: &ServiceName) -> Result<Option<String>> {
+        let (state, run) = tokio::try_join!(self.state(service), self.run(service))?;
+        Ok(problem(Action::Start, "done", &state, &run))
     }
 
     async fn properties(&self, service: &ServiceName) -> Result<PropertiesProxy<'_>> {

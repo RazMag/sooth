@@ -6,7 +6,7 @@ const unit = (path: string, more: Partial<Unit> = {}): Unit => {
   const [file, folder = ""] = path.split("/").reverse() as [string, string?];
   const state = { loaded: true, active: "active", sub: "running" } as const;
   const kind = file.split(".").pop() as Kind;
-  return { file, folder, kind, service: "", image: null, runs: null, imageFrom: null, autoUpdate: null, pod: null, ports: [], dropIns: [], secrets: [], variables: [], neededVariables: [], onHostNetwork: false, state, ...more };
+  return { file, folder, kind, service: "", image: null, runs: null, imageFrom: null, autoUpdate: null, pod: null, ports: [], dropIns: [], secrets: [], variables: [], neededVariables: [], volumes: [], onHostNetwork: false, state, ...more };
 };
 
 const machine = (id: string, units: Unit[]): Machine => ({

@@ -1,9 +1,9 @@
 // Requests to the server. No Svelte here.
 
 import type {
-  Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, AddMachine, Alerts, AlertTarget, Answers, ApiError, Check, CheckFile, CheckRequest, Create, EnvFiles,
-  ErrorCode, HostKey, ImageUpdates, LogOut, MachineDefault, Move, Named, Place, RegistryLogin, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Save,
-  SaveFile, SecretValue, SeriesCheck, SetAlerts, SetUpdateTimer, SetValue, SshAddress, Suggestion, Switch, SwitchEvent, SwitchRequest, Tested, Timer, TrustKey, UnitDetails, UnitName, UpdateSuggestion, Usage, WantedUpdates,
+  Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, AddMachine, Alerts, AlertTarget, Answers, ApiError, BackupEvent, BackupFile, BackupFolder, Backups, BackUp, Check, CheckFile, CheckRequest, Create, EnvFiles,
+  ErrorCode, HostKey, ImageUpdates, LogOut, MachineDefault, Move, Named, Place, RegistryLogin, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Restore, Save,
+  SaveFile, SecretValue, SeriesCheck, SetAlerts, SetUpdateTimer, SetValue, SshAddress, Suggestion, Switch, SwitchEvent, SwitchRequest, Tested, Timer, TrustKey, UnitDetails, UnitName, UpdateSuggestion, Usage, VolumeSize, WantedUpdates,
 } from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
@@ -182,6 +182,34 @@ export async function* actOnAll(units: UnitName[], action: Action): AsyncGenerat
 /** Gives containers another tag, on any number of machines, and says how far each of them is. */
 export async function* switchImages(switches: Switch[]): AsyncGenerator<SwitchEvent> {
   yield* messages<SwitchEvent>(await call("POST", "/api/updates/switch", { switches } satisfies SwitchRequest));
+}
+
+/** A machine's backups of volumes. */
+export async function machineBackups(machine: string): Promise<Backups> {
+  return (await call("GET", `${machinePath(machine)}/backups`)).json();
+}
+
+/** Copies volumes, and says how far it is. Who uses them is stopped meanwhile. */
+export async function* backUp(machine: string, volumes: string[]): AsyncGenerator<BackupEvent> {
+  yield* messages<BackupEvent>(await call("POST", `${machinePath(machine)}/backups`, { volumes } satisfies BackUp));
+}
+
+/** Puts a backup in the place of what is in its volume. */
+export async function* restoreBackup(machine: string, backup: Restore): AsyncGenerator<BackupEvent> {
+  yield* messages<BackupEvent>(await call("POST", `${machinePath(machine)}/backups/restore`, backup));
+}
+
+export const removeBackup = (machine: string, file: string) =>
+  call("DELETE", `${machinePath(machine)}/backups`, { file } satisfies BackupFile);
+
+/** Where backups go from now on. Null is the usual folder. */
+export const setBackupFolder = (machine: string, folder: string | null) =>
+  call("PUT", `${machinePath(machine)}/backups/folder`, { folder } satisfies BackupFolder);
+
+/** In bytes. Null if it can't be told. Can take a while. */
+export async function volumeSize(machine: string, volume: string): Promise<number | null> {
+  const answer = await call("GET", `${machinePath(machine)}/volumes/${encodeURIComponent(volume)}/size`);
+  return ((await answer.json()) as VolumeSize).size;
 }
 
 /** Those of an event stream, until it ends or the connection does. */

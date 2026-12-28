@@ -7,11 +7,12 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type {
-  Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, Alerts, Answers, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
+  Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, AfterProblem, Alerts, Answers, BackUp, BackupEvent, BackupFolder, Backups, BackupStep, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
   Event, FileText, HostKey, ImageUpdate, ImageUpdates, Link, LinkProblem, LogEvent, LogLine, LogOut, Machine, MachineDefault, Move, Named, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder,
-  RegistryLogin, RenameFolder, Save, SaveFile, SetAlerts, SetUpdateTimer, SetValue, SshAddress, Suggestion, Switch, SwitchEvent, SwitchRequest, SwitchStep, Supplies, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, UpdateSuggestion, Usage, WantedUpdates,
+  RegistryLogin, RenameFolder, Restore, Save, SaveFile, SetAlerts, SetUpdateTimer, SetValue, SshAddress, Suggestion, Switch, SwitchEvent, SwitchRequest, SwitchStep, Supplies, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, UpdateSuggestion, Usage, WantedUpdates,
 } from "../src/api/types.ts";
-import { about, alertFiles, facts, offline, type MockMachine, type MockSupplies, type MockUnit, IMAGES, NO_IMAGE, NO_TAGS, portsOf, type Scenario, SCENARIOS, TAGS, unit as newUnit } from "./data.ts";
+import { about, alertFiles, copyOf, facts, offline, type MockMachine, type MockSupplies, type MockUnit, IMAGES, NO_IMAGE, NO_TAGS, portsOf, type Scenario, SCENARIOS, TAGS, unit as newUnit, volumesOf } from "./data.ts";
+import { APPS } from "../src/status.ts";
 
 const HOUR = 3_600_000;
 const BEGAN = Date.now();
@@ -242,7 +243,7 @@ class Mock {
     return null;
   }
 
-  async switch({ machine, file, tag, hash }: Switch, send: (event: SwitchEvent) => void) {
+  async switch({ machine, file, tag, hash, backup }: Switch, send: (event: SwitchEvent) => void) {
     const say = (step: SwitchStep, code?: ErrorCode, message = "") =>
       send({ machine, file, step, problem: code ? { code, message, details: null } : null });
     say("downloading");
@@ -252,12 +253,55 @@ class Mock {
     if (unit.image!.replace(/:[^:/]*$/, `:${tag}`) === NO_IMAGE) {
       return say("downloading", "machine", `podman pull failed: Error: initializing source docker://${NO_IMAGE}: reading manifest ${tag}: denied`);
     }
+    if (backup.length > 0) {
+      say("backingUp");
+      const { problem } = await this.backUp(machine, backup, () => undefined);
+      if (problem) return say("backingUp", problem.code, problem.message);
+    }
     say("saving");
     if (await this.save(machine, file, { text, hash })) return say("saving", "conflict", "the file has changed in the meantime");
     say("restarting");
     const problem = unit.state && unit.state.active !== "inactive" ? await this.act(machine, file, "restart") : null;
     if (problem) say("restarting", "unitFailed", problem);
     else say("done");
+  }
+
+  /** `mosquitto-data` doesn't fit, and restoring `old-wiki` fails half way. Answers with the last event. */
+  async backUp(id: string, volumes: string[], send: (event: BackupEvent) => void, from?: string): Promise<BackupEvent> {
+    const mock = this.machine(id)!;
+    const event = { volume: null, files: [], problem: null, after: null };
+    const say = async (step: BackupStep, ms: number, volume: string | null = null) => {
+      send({ ...event, step, volume });
+      await new Promise((done) => setTimeout(done, ms));
+    };
+    const failed = (after: AfterProblem, message: string): BackupEvent =>
+      ({ ...event, step: "done", after, problem: { code: "machine", message, details: null } });
+    await say("checking", 700);
+    if (mock.backups?.problem) return failed("asBefore", mock.backups.problem);
+    if (volumes.includes("mosquitto-data")) {
+      return failed("asBefore", "there isn't enough room in /home/me/sooth-backups: 81GB are needed, and 52GB are free");
+    }
+    const users = mock.units.filter((unit) => APPS.includes(unit.kind) && unit.state?.sub === "running" && volumesOf(mock.units, unit).some((name) => volumes.includes(name)));
+    if (users.length > 0) {
+      send({ ...event, step: "stopping" });
+      await Promise.all(users.map(({ file }) => this.act(id, file, "stop")));
+    }
+    const files: string[] = [];
+    for (const volume of from?.startsWith("no ") ? [] : volumes) {
+      await say("copying", 2_500, volume);
+      const copy = copyOf(volume, Date.now(), 217e6);
+      mock.backups = { ...mock.backups, files: [copy, ...(mock.backups?.files ?? [])] };
+      files.push(copy.file);
+    }
+    if (from !== undefined) {
+      await say("restoring", 2_000, volumes[0]);
+      if (volumes[0] === "old-wiki") return failed("notWhole", "unexpected EOF");
+    }
+    if (users.length > 0) {
+      send({ ...event, step: "starting" });
+      await Promise.all(users.map(({ file }) => this.act(id, file, "start")));
+    }
+    return { ...event, step: "done", files };
   }
 
   readonly #started = new Map<MockUnit, number>();
@@ -467,9 +511,11 @@ class Mock {
   }
 }
 
-function suppliesOf({ facts, supplies = {} }: MockMachine): Supplies | null {
+function suppliesOf(mock: MockMachine): Supplies | null {
+  const { facts, supplies = {} } = mock;
+  const volumes = supplies.problem ? [] : madeVolumes(mock).map((name) => ({ name, driver: "local" }));
   const { secrets = [], problem = null, logins = [], variables = [] } = supplies;
-  return facts && { secrets: secrets.map(({ name, changed }) => ({ name, changed })), problem, logins, variables };
+  return facts && { secrets: secrets.map(({ name, changed }) => ({ name, changed })), volumes, problem, logins, variables };
 }
 
 const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -581,7 +627,13 @@ function check({ file, service }: Pick<MockUnit, "file" | "service">, text: stri
 /** Without what the event stream doesn't have. */
 function sent(mock: MockMachine, unit: MockUnit): Unit {
   const { text: _, problems: __, log: ___, ...rest } = unit;
-  return { ...rest, ...portsOf(mock.units, unit), ...imageOf(mock, unit), dropIns: dropInsOf(mock, unit) };
+  return { ...rest, ...portsOf(mock.units, unit), ...imageOf(mock, unit), volumes: volumesOf(mock.units, unit), dropIns: dropInsOf(mock, unit) };
+}
+
+/** Podman makes them when what uses them starts for the first time. */
+function madeVolumes({ units, supplies }: MockMachine): string[] {
+  const used = units.filter(({ state }) => state?.loaded && state.active !== "inactive").flatMap((unit) => volumesOf(units, unit));
+  return [...new Set([...(supplies?.volumes ?? []), ...used])].sort();
 }
 
 function imageOf({ units }: MockMachine, { kind, image, file }: MockUnit): Pick<Unit, "runs" | "imageFrom"> {
@@ -846,6 +898,44 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
       else supplies.variables = [...others(variables), ...(gone ? [] : [{ name, value, file: "50-sooth.conf", ours: true }])];
     });
     return response.writeHead(204).end();
+  }
+
+  const backed = /^(GET|POST|DELETE|PUT) \/api\/machines\/([^/]+)\/backups(?:\/(restore|folder))?$/.exec(route);
+  if (backed) {
+    const [method, id, more] = [backed[1], decodeURIComponent(backed[2]!), backed[3]];
+    const machine = mock.machine(id);
+    if (machine?.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    const { folder, files = [], problem = null } = machine.backups ?? {};
+    if (method === "GET") {
+      await new Promise((done) => setTimeout(done, 400));
+      return json(response, 200, {
+        folder: folder ?? "/home/me/sooth-backups", chosen: folder !== undefined, problem, free: problem ? null : 52.3e9, running: false, files: problem ? [] : files,
+      } satisfies Backups);
+    }
+    const body = JSON.parse(await read(request)) as BackUp & Restore & BackupFolder;
+    if (method === "PUT") {
+      await new Promise((done) => setTimeout(done, 500));
+      if (body.folder?.startsWith("/root")) return refuse(response, 500, "machine", `looking at the folder failed: mkdir: cannot create directory '${body.folder}': Permission denied`);
+      if (body.folder && !body.folder.startsWith("/")) return refuse(response, 400, "badRequest", "the full path of a folder is needed, such as /mnt/disk/backups");
+      machine.backups = { folder: body.folder ?? undefined, files: [] };
+      return response.writeHead(204).end();
+    }
+    if (method === "DELETE") {
+      machine.backups = { ...machine.backups, files: files.filter(({ file }) => file !== body.file) };
+      return response.writeHead(204).end();
+    }
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    const send = (event: BackupEvent) => response.write(`data: ${JSON.stringify(event)}\n\n`);
+    const restored = files.find(({ file }) => file === body.file);
+    const from = more ? (body.first ? body.file : `no ${body.file}`) : undefined;
+    send(await mock.backUp(id, restored ? [restored.volume] : body.volumes, send, from));
+    return response.end();
+  }
+
+  const measured = /^GET \/api\/machines\/([^/]+)\/volumes\/([^/]+)\/size$/.exec(route);
+  if (measured) {
+    await new Promise((done) => setTimeout(done, 1_200));
+    return json(response, 200, { size: measured[2] === "nextcloud-html" ? null : 231e6 });
   }
 
   const timed = /^GET \/api\/machines\/([^/]+)\/timers$/.exec(route);

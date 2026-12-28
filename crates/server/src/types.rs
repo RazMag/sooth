@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use host::alerts::{self, TargetKind};
+use host::backups::{BackupError, Step};
 use host::files::Revision;
 use host::journal;
 use host::model::{self, LinkState, LiveUnit, Snapshot};
@@ -300,7 +301,10 @@ pub(crate) struct Folder {
 #[cfg_attr(test, derive(TS))]
 pub(crate) struct Supplies {
     pub secrets: Vec<Secret>,
-    /// Why nobody knows which secrets there are, or only which there were.
+    /// Those with a name. Podman makes others for one container only, and removes them
+    /// with it.
+    pub volumes: Vec<Volume>,
+    /// Why nobody knows which of these there are, or only which there were.
     pub problem: Option<String>,
     /// The registries podman can log in to.
     pub logins: Vec<SavedLogin>,
@@ -315,6 +319,13 @@ pub(crate) struct Secret {
     pub name: String,
     /// When it got its value, in the form of RFC 3339.
     pub changed: String,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Volume {
+    pub name: String,
+    pub driver: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -383,6 +394,8 @@ pub(crate) struct Unit {
     /// Those of them that are empty if the machine doesn't have them.
     #[serde(rename = "neededVariables")]
     pub needed_variables: Vec<String>,
+    /// The volumes it uses, as podman calls them. For a `.volume` the one it makes.
+    pub volumes: Vec<String>,
     /// Null if systemd can't say, as for a template.
     pub state: Option<UnitState>,
 }
@@ -613,6 +626,172 @@ pub(crate) enum HealthCheck {
     Waits,
 }
 
+/// A machine's backups of volumes.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Backups {
+    /// Its full path.
+    pub folder: String,
+    /// Whether someone has chosen it.
+    pub chosen: bool,
+    /// Why nobody knows which there are.
+    pub problem: Option<String>,
+    /// In bytes, on the disk that has the folder.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub free: Option<u64>,
+    /// Whether one is being made or restored right now.
+    pub running: bool,
+    /// The newest first.
+    pub files: Vec<Backup>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Backup {
+    pub file: String,
+    pub volume: String,
+    /// In milliseconds since 1970.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub at: u64,
+    /// In bytes.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub size: u64,
+}
+
+impl From<host::backups::Backup> for Backup {
+    fn from(backup: host::backups::Backup) -> Self {
+        Self {
+            file: backup.file,
+            volume: backup.volume,
+            at: backup.at * 1000,
+            size: backup.size,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct BackUp {
+    pub volumes: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Restore {
+    /// Its name says which volume it's for.
+    pub file: String,
+    /// Whether to back up what is in the volume now.
+    pub first: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct BackupFile {
+    pub file: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct BackupFolder {
+    /// Null for the usual one.
+    pub folder: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct VolumeSize {
+    /// In bytes. Null for one that is only there while something uses it, such as a
+    /// network drive.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub size: Option<u64>,
+}
+
+/// How far it is. The last one is [`BackupStep::Done`], also if it didn't work.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct BackupEvent {
+    pub step: BackupStep,
+    /// The one that is copied or restored.
+    pub volume: Option<String>,
+    /// Those that were made, in the end.
+    pub files: Vec<String>,
+    pub problem: Option<ErrorBody>,
+    /// How things are if there is a problem.
+    pub after: Option<AfterProblem>,
+}
+
+impl BackupEvent {
+    pub(crate) fn at(step: BackupStep) -> Self {
+        Self {
+            step,
+            volume: None,
+            files: Vec::new(),
+            problem: None,
+            after: None,
+        }
+    }
+}
+
+/// `None` while it waits.
+impl From<Option<Step>> for BackupEvent {
+    fn from(step: Option<Step>) -> Self {
+        let (step, volume) = match step {
+            None => (BackupStep::Waiting, None),
+            Some(Step::Checking) => (BackupStep::Checking, None),
+            Some(Step::Stopping) => (BackupStep::Stopping, None),
+            Some(Step::Copying(volume)) => (BackupStep::Copying, Some(volume)),
+            Some(Step::Restoring(volume)) => (BackupStep::Restoring, Some(volume)),
+            Some(Step::Starting) => (BackupStep::Starting, None),
+        };
+        Self {
+            volume,
+            ..Self::at(step)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum BackupStep {
+    /// For another one on this machine.
+    Waiting,
+    /// Until this is over nothing has happened.
+    Checking,
+    /// Those that use the volumes.
+    Stopping,
+    Copying,
+    Restoring,
+    /// Those that were stopped.
+    Starting,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum AfterProblem {
+    /// The volumes are, and who was stopped was started again.
+    AsBefore,
+    /// The volume was emptied, and nobody knows what is in it. Who uses it stays stopped.
+    NotWhole,
+    /// It's done, but not all are up again.
+    NotStarted,
+    /// It goes on, but nobody hears about it.
+    Unknown,
+}
+
+impl From<&BackupError> for AfterProblem {
+    fn from(error: &BackupError) -> Self {
+        match error {
+            BackupError::Other(_) | BackupError::Refused(_) => Self::AsBefore,
+            BackupError::NotWhole(_) => Self::NotWhole,
+            BackupError::NotStarted(_) => Self::NotStarted,
+            BackupError::Lost(_) => Self::Unknown,
+        }
+    }
+}
+
 /// Containers to switch to another version.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(TS))]
@@ -630,6 +809,8 @@ pub(crate) struct Switch {
     pub tag: String,
     /// From the [`UpdateSuggestion`] that was looked at.
     pub hash: String,
+    /// The volumes to back up before. If that doesn't work it isn't switched.
+    pub backup: Vec<String>,
 }
 
 /// How far one of them is.
@@ -649,6 +830,8 @@ pub(crate) struct SwitchEvent {
 pub(crate) enum SwitchStep {
     /// Until this is over nothing is changed.
     Downloading,
+    /// Who uses the volumes is stopped meanwhile. Here too nothing is changed yet.
+    BackingUp,
     Saving,
     /// Only those that were up, or had failed.
     Restarting,
@@ -1322,6 +1505,10 @@ impl From<&host::supplies::Supplies> for Supplies {
             name: secret.name.clone(),
             changed: secret.changed.clone(),
         });
+        let volumes = supplies.volumes.iter().map(|volume| Volume {
+            name: volume.name.clone(),
+            driver: volume.driver.clone(),
+        });
         let logins = supplies.logins.iter().map(|login| SavedLogin {
             registry: login.registry.clone(),
             user: login.user.clone(),
@@ -1336,6 +1523,7 @@ impl From<&host::supplies::Supplies> for Supplies {
         });
         Self {
             secrets: secrets.collect(),
+            volumes: volumes.collect(),
             problem: supplies.problem.clone(),
             logins: logins.collect(),
             variables: variables.collect(),
@@ -1371,6 +1559,7 @@ impl From<&LiveUnit> for Unit {
             secrets: strings(&refs::secrets(unit)),
             variables: strings(&refs::variables(unit)),
             needed_variables: strings(&refs::needed_variables(unit)),
+            volumes: live.volumes.clone(),
             state: live.state.as_ref().map(|state| UnitState {
                 loaded: state.loaded,
                 active: state.active.into(),
@@ -1589,6 +1778,7 @@ mod tests {
             Supplies,
             Secret,
             SavedLogin,
+            Volume,
             Variable,
             Unit,
             Port,
@@ -1649,6 +1839,16 @@ mod tests {
             ContainerImage,
             ImagePage,
             HealthCheck,
+            Backups,
+            Backup,
+            BackUp,
+            Restore,
+            BackupFile,
+            BackupFolder,
+            VolumeSize,
+            BackupEvent,
+            BackupStep,
+            AfterProblem,
             SwitchRequest,
             Switch,
             SwitchEvent,

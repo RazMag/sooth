@@ -5,7 +5,7 @@ import { decisions, described, following, shortImage, summary, unwell, version, 
 const unit = (runs: string | null, more: Partial<Unit> = {}): Unit => ({
   file: "a.container", folder: "", kind: "container", service: "a.service", image: runs, runs, imageFrom: "a.container",
   autoUpdate: null, pod: null, ports: [], onHostNetwork: false, dropIns: [], secrets: [], variables: [],
-  neededVariables: [], state: null, ...more,
+  neededVariables: [], volumes: [], state: null, ...more,
 });
 
 const updates = (more: Partial<ImageUpdates> = {}): ImageUpdates => ({

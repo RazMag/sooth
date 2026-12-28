@@ -15,6 +15,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::alerts;
 use crate::auth::{Attempts, Sessions, is_password};
+use crate::backups;
 use crate::beside;
 use crate::error::ApiError;
 use crate::events::events;
@@ -132,6 +133,24 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/api/machines/{machine}/alerts/test", post(alerts::test))
         .route("/api/machines/{machine}/timers", get(timers::read))
+        .route(
+            "/api/machines/{machine}/backups",
+            get(backups::read)
+                .post(backups::make)
+                .delete(backups::remove),
+        )
+        .route(
+            "/api/machines/{machine}/backups/restore",
+            post(backups::restore),
+        )
+        .route(
+            "/api/machines/{machine}/backups/folder",
+            put(backups::set_folder),
+        )
+        .route(
+            "/api/machines/{machine}/volumes/{volume}/size",
+            get(backups::size),
+        )
         .route("/api/updates/switch", post(switch::switch))
         .route("/api/machines/{machine}/updates", get(updates::read))
         .route(

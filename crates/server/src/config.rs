@@ -70,6 +70,8 @@ pub struct MachineConfig {
     /// Where to connect, in the form `ssh` takes. Anything more, such as a
     /// port or a key, belongs in `~/.ssh/config`.
     pub ssh: String,
+    /// The folder on it for backups of volumes, if it isn't the usual one.
+    pub backups: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -78,6 +80,8 @@ pub struct Config {
     pub bind_addr: SocketAddr,
     /// This machine's quadlet folder, if it isn't the usual one.
     pub quadlet_dir: Option<PathBuf>,
+    /// This machine's folder for backups of volumes, if it isn't the usual one.
+    pub backup_dir: Option<String>,
     /// An argon2 hash, from `--hash-password`.
     pub auth_password_hash: String,
     /// Whether browsers send the session cookie over HTTPS only. For use
@@ -96,6 +100,7 @@ impl Default for Config {
         Self {
             bind_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 8420)),
             quadlet_dir: None,
+            backup_dir: None,
             auth_password_hash: String::new(),
             cookie_secure: false,
             log_filter: None,
@@ -119,8 +124,22 @@ impl Config {
 
     /// The machines sooth would have if this were in the file.
     pub(crate) fn machines_in(text: &str) -> anyhow::Result<Vec<MachineConfig>> {
-        let config = Self::read(Figment::from(Toml::string(text)).merge(variables()))?;
-        Ok(config.machines)
+        Ok(Self::of(text)?.machines)
+    }
+
+    /// What it would be if this were in the file.
+    fn of(text: &str) -> anyhow::Result<Self> {
+        Self::read(Figment::from(Toml::string(text)).merge(variables()))
+    }
+
+    /// Where the backups of a machine would be if this were in the file.
+    pub(crate) fn backups_in(text: &str, id: &MachineId) -> anyhow::Result<Option<String>> {
+        let config = Self::of(text)?;
+        if *id == MachineId::local() {
+            return Ok(config.backup_dir);
+        }
+        let machine = config.machines.into_iter().find(|m| m.name == *id);
+        Ok(machine.and_then(|m| m.backups))
     }
 
     fn read(figment: Figment) -> anyhow::Result<Self> {
@@ -136,24 +155,59 @@ impl Config {
         Ok(config)
     }
 
-    /// This machine first, then the others, each with how to connect to it.
-    pub(crate) fn machines(&self) -> anyhow::Result<Vec<(MachineId, Option<SshHost>, Files)>> {
+    /// This machine first, then the others.
+    pub(crate) fn machines(&self) -> anyhow::Result<Vec<Found>> {
         let folder = match &self.quadlet_dir {
             Some(dir) => dir.to_str().context("quadlet_dir isn't text")?,
             None => "",
         };
         let local = Files::at(Transport::Local, folder);
-        let mut all = vec![(MachineId::local(), None, local)];
+        let checked = |name: &MachineId, folder: &Option<String>| {
+            if let Some(folder) = folder {
+                ensure!(
+                    is_folder(folder),
+                    "{name}: {folder:?} isn't the full path of a folder"
+                );
+            }
+            anyhow::Ok(folder.clone().unwrap_or_default())
+        };
+        let id = MachineId::local();
+        let mut all = vec![Found {
+            backups: checked(&id, &self.backup_dir)?,
+            id,
+            ssh: None,
+            files: local,
+        }];
         let mut names = BTreeSet::from([MachineId::local()]);
-        for MachineConfig { name, ssh } in &self.machines {
+        for MachineConfig { name, ssh, backups } in &self.machines {
             ensure!(names.insert(name.clone()), "two machines are called {name}");
             let host = SshHost::parse(ssh)
                 .with_context(|| format!("{name}: {ssh:?} isn't a host ssh can connect to"))?;
             let files = Files::new(Transport::ssh(host.clone())?);
-            all.push((name.clone(), Some(host), files));
+            all.push(Found {
+                id: name.clone(),
+                ssh: Some(host),
+                files,
+                backups: checked(name, backups)?,
+            });
         }
         Ok(all)
     }
+}
+
+/// A machine, and how to connect to it.
+pub(crate) struct Found {
+    pub id: MachineId,
+    /// `None` for the one sooth runs on.
+    pub ssh: Option<SshHost>,
+    pub files: Files,
+    /// Empty for the usual folder.
+    pub backups: String,
+}
+
+/// Whether it can be the folder for backups: a full path on one line.
+pub(crate) fn is_folder(path: &str) -> bool {
+    path.starts_with('/') && !path.contains(char::is_control)
 }
 
 fn variables() -> Env {
