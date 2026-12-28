@@ -78,6 +78,20 @@ impl Origin {
         git(folder, &["rev-parse", "HEAD"])
     }
 
+    /// So that `main` can be pushed to.
+    pub(crate) fn checkout(&self, branch: &str) {
+        git(&self.folder(), &["checkout", "--quiet", "-b", branch]);
+    }
+
+    pub(crate) fn link(&self, to: &str, at: &str) {
+        git(&self.folder(), &["checkout", "--quiet", "main"]);
+        std::os::unix::fs::symlink(to, self.folder().join(at)).unwrap();
+    }
+
+    pub(crate) fn show(&self, what: &str) -> String {
+        git(&self.folder(), &["show", what])
+    }
+
     /// The same instead of the last commit.
     pub(crate) fn rewrite(&self, files: &[(&str, &str)]) {
         self.commit(files);

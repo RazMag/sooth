@@ -23,10 +23,8 @@
     unit: Unit;
     /** Whether the machine can be asked. */
     online: boolean;
-    /** Whether the file can be changed here. */
-    ours: boolean;
   }
-  let { address, machine, unit, online, ours }: Props = $props();
+  let { address, machine, unit, online }: Props = $props();
 
   let details = $state.raw<UnitDetails>();
   let failed = $state.raw<Error>();
@@ -71,7 +69,7 @@
   {#if failed}
     <LoadProblem title="Can't show the file" problem={failed} again={() => attempt++} />
   {/if}
-  <SavedNotice {saved} {unit} />
+  <SavedNotice {saved} {unit} machine={address.machine} />
   {#if edit.is(address)}
     <FileEditor machine={address.machine} {path} then={restartable && !edit.harmless ? "restart" : undefined} {save} />
   {:else if details}
@@ -83,7 +81,7 @@
     {/if}
     <CodeBox name={path} lines={link(highlight(details.text), filters.quadlets(address))} {wrong}>
       {#snippet action()}
-        <Button onclick={begin} disabled={!online || !ours}>Edit</Button>
+        <Button onclick={begin} disabled={!online}>Edit</Button>
       {/snippet}
     </CodeBox>
     <SupplyLinks {machine} {unit} {online} />

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use host::files::FilePath;
 
@@ -17,23 +17,25 @@ pub(crate) struct Quadlets {
 /// Nothing larger is a quadlet, as for the rest of sooth.
 const LARGEST: u64 = 1024 * 1024;
 
-/// A link can lead to a folder it is in itself.
-const DEEPEST: usize = 20;
-
 impl Quadlets {
-    /// Links are followed, because podman does. Those that lead nowhere are left out.
+    /// Links are followed, because podman does. Those that lead nowhere are left out,
+    /// and so are those that lead back to a folder they are in, as `find -L` does.
     pub(crate) fn read(folder: &Path, shown_as: &str) -> io::Result<Self> {
         let mut found = Self::default();
-        found.add(folder, shown_as, 0)?;
+        found.add(folder, shown_as, &mut Vec::new())?;
         Ok(found)
     }
 
-    fn add(&mut self, folder: &Path, shown_as: &str, depth: usize) -> io::Result<()> {
-        if depth > DEEPEST {
+    /// `inside` are the folders on the way here.
+    fn add(&mut self, folder: &Path, shown_as: &str, inside: &mut Vec<PathBuf>) -> io::Result<()> {
+        let real = folder.canonicalize()?;
+        if inside.contains(&real) {
             return Ok(());
         }
-        for entry in fs::read_dir(folder)? {
-            let entry = entry?;
+        inside.push(real);
+        let mut entries = fs::read_dir(folder)?.collect::<io::Result<Vec<_>>>()?;
+        entries.sort_by_key(fs::DirEntry::file_name);
+        for entry in entries {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
@@ -48,7 +50,7 @@ impl Quadlets {
                 continue;
             };
             if about.is_dir() {
-                self.add(&entry.path(), &shown_as, depth + 1)?;
+                self.add(&entry.path(), &shown_as, inside)?;
             } else if let Some(path) = FilePath::parse(&shown_as)
                 && about.is_file()
                 && about.len() < LARGEST
@@ -62,6 +64,7 @@ impl Quadlets {
                 }
             }
         }
+        inside.pop();
         Ok(())
     }
 }
@@ -93,8 +96,7 @@ mod tests {
         symlink("..", at("shared/loop")).unwrap();
         symlink("nowhere", at("q/gone.container")).unwrap();
         let found = Quadlets::read(&at("q"), "media").unwrap();
-        let mut paths: Vec<_> = found.texts.keys().map(FilePath::as_str).collect();
-        paths.retain(|path| !path.contains("loop"));
+        let paths: Vec<_> = found.texts.keys().map(FilePath::as_str).collect();
         assert_eq!(
             paths,
             [
@@ -103,6 +105,7 @@ mod tests {
                 "media/web.container.d/10-a.conf",
             ]
         );
-        assert_eq!(found.not_text[0].as_str(), "media/odd.pod");
+        let not_text: Vec<_> = found.not_text.iter().map(FilePath::as_str).collect();
+        assert_eq!(not_text, ["media/odd.pod"]);
     }
 }

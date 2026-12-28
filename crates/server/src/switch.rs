@@ -20,6 +20,7 @@ use crate::auth::Session;
 use crate::backups::{back_up, volumes};
 use crate::error::ApiError;
 use crate::events::respond;
+use crate::repos::{Change, Source};
 use crate::types::{
     ErrorBody, ErrorCode, Switch, SwitchEvent, SwitchRequest, SwitchStep, WantedUpdates,
 };
@@ -148,12 +149,35 @@ async fn switch_one(
         })?;
         let based_on = revision(&suggested.hash)?;
         let path = FilePath::of(&target.unit);
-        let saved = machine.save(&path, &suggested.suggested, Some(&based_on));
-        saved.await.map_err(ApiError::from)
+        let Some(source) = Source::of(&snapshot, path.as_str()) else {
+            let saved = machine.save(&path, &suggested.suggested, Some(&based_on));
+            saved.await?;
+            return Ok(None);
+        };
+        let written = [Change::Write {
+            path: source.path(&path)?,
+            based_on: Some(based_on),
+            text: suggested.suggested.clone(),
+        }];
+        let message = format!("Switch {} to {tag}", target.unit.name.stem());
+        let commit = app.repos.commit(&source.setup, &written, &message);
+        Ok(Some((commit.await?, source)))
     };
-    write.await.map_err(|why| (SwitchStep::Saving, why))?;
+    let committed = write.await.map_err(|why| (SwitchStep::Saving, why))?;
 
     say(SwitchStep::Restarting);
+    if let Some((commit, source)) = committed {
+        // Its sync restarts what is up.
+        let brought = app.repos.brought_to(app, &switch.machine, &source, &commit);
+        let failure = brought.await.map_err(|why| (SwitchStep::Restarting, why))?;
+        return match failure {
+            None => Ok(()),
+            Some(why) => {
+                let why = ApiError::new(ErrorCode::UnitFailed, why.to_string());
+                Err((SwitchStep::Restarting, why))
+            }
+        };
+    }
     let restart = async {
         let systemd = machine.systemd()?;
         let users = match &target {

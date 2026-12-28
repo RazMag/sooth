@@ -38,7 +38,7 @@ impl ApiError {
             | ErrorCode::InUse => StatusCode::CONFLICT,
             ErrorCode::Unreadable => StatusCode::UNPROCESSABLE_ENTITY,
             // Not 502: some proxies put their own page in place of that.
-            ErrorCode::Machine | ErrorCode::NotReloaded | ErrorCode::Internal => {
+            ErrorCode::Machine | ErrorCode::Git | ErrorCode::NotReloaded | ErrorCode::Internal => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         };

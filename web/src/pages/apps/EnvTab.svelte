@@ -36,6 +36,10 @@
   let removing = $state.raw<EnvFile>();
 
   const name = $derived(nameOf(unit.file));
+  /** That would be two files, and only one of them belongs into the repository. */
+  const why = $derived(
+    synced === undefined ? undefined : `The folder ${synced} comes from git, so change the EnvironmentFile= line in the quadlet.`,
+  );
   const restartable = $derived(allowed(unit.state).includes("restart"));
   const making = $derived(edit.isOf(address) && edit.isNew ? edit.beside : undefined);
 
@@ -90,11 +94,11 @@
   {#if failed}
     <LoadProblem title="Can't show the env file" problem={failed} again={() => attempt++} />
   {/if}
-  <SavedNotice {saved} {unit} />
+  <SavedNotice {saved} {unit} machine={address.machine} />
   {#if synced !== undefined && found && found.files.length > 0}
     <p class="max-w-150 text-label text-muted">
-      An env file that is only on {address.machine} can be changed here. If it's in the repository, change it there:
-      otherwise the folder isn't synced until your change is undone.
+      The folder {synced} comes from git. An env file that is in the repository is committed when you change it. One that
+      isn't stays on {address.machine}.
     </p>
   {/if}
   {#if found?.new === null}
@@ -173,7 +177,7 @@
       {:else if found.new}
         {const path = $derived(found.new)}
         <div>
-          <Button onclick={() => create(path, found!.quadlet)} disabled={!online || synced !== undefined}>Create an env file</Button>
+          <Button onclick={() => create(path, found!.quadlet)} disabled={!online || synced !== undefined} title={why}>Create an env file</Button>
         </div>
       {/if}
     {/each}
@@ -183,7 +187,7 @@
 {#snippet take(one: EnvFile)}
   <!-- A line in a drop-in is changed there. -->
   {#if one.inQuadlet}
-    <Button onclick={() => (removing = one)} disabled={!online || synced !== undefined || !found?.new || edit.isOf(address)}>Remove</Button>
+    <Button onclick={() => (removing = one)} disabled={!online || synced !== undefined || !found?.new || edit.isOf(address)} title={why}>Remove</Button>
   {/if}
 {/snippet}
 

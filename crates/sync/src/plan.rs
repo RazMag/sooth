@@ -27,6 +27,8 @@ pub(crate) struct Plan {
     /// All services that are new or different, whatever their kind.
     pub(crate) load: Vec<Name>,
     pub(crate) reload: bool,
+    /// Whether what was edited on the machine goes to git's stash.
+    pub(crate) stash: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

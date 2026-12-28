@@ -1,3 +1,4 @@
+import { commits } from "./commits.svelte.ts";
 import { isLoggedIn, logOut, Problem } from "../api/client.ts";
 import { actions } from "./actions.svelte.ts";
 import { jobs } from "./backups.svelte.ts";
@@ -37,6 +38,7 @@ class Session {
     switching.forget();
     jobs.forget();
     syncRuns.forget();
+    commits.forget();
     this.state = "out";
   }
 }

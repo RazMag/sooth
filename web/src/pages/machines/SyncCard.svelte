@@ -2,6 +2,7 @@
   import type { GitSync, Machine } from "../../api/types.ts";
   import { unitHref } from "../../router.svelte.ts";
   import { clock } from "../../state/clock.svelte.ts";
+  import { commits } from "../../state/commits.svelte.ts";
   import { syncRuns } from "../../state/syncs.svelte.ts";
   import { ago } from "../../status.ts";
   import { schedule, until } from "../../timers.ts";
@@ -11,6 +12,9 @@
   import Notice from "../../ui/Notice.svelte";
   import Status from "../../ui/Status.svelte";
   import ProblemNotice from "../apps/ProblemNotice.svelte";
+  import CommitNotice from "../apps/CommitNotice.svelte";
+  import PushAccess from "../apps/PushAccess.svelte";
+  import LocalEdits from "./LocalEdits.svelte";
   import { commitLine, isSilent, isSyncing, outlook, short, syncStatus, TITLES } from "./syncs.ts";
 
   interface Props {
@@ -18,10 +22,21 @@
     old: boolean;
     sync: GitSync;
     run: () => void;
+    reload: () => Promise<void>;
     change: () => void;
     remove: () => void;
   }
-  let { machine, old, sync, run, change, remove }: Props = $props();
+  let { machine, old, sync, run, reload, change, remove }: Props = $props();
+
+  /** Shows how sooth itself gets to the repository. */
+  let access = $state(false);
+
+  let commit = $state<string>();
+  async function committed(made: string) {
+    commit = made;
+    await commits.follow(machine.id, made);
+    await reload();
+  }
 
   const unit = $derived(machine.units.find(({ file }) => file === sync.file));
   const asked = $derived(syncRuns.of(machine.id, sync.file));
@@ -55,15 +70,24 @@
     <div role="status"><Status {...status} {old} /></div>
   </div>
   <div class="mt-3"><Facts {facts} /></div>
-  {#if !busy}
+  <div role="status" class="mt-4 empty:hidden">
+    <!-- A failure is shown below, like any other. -->
+    {#if commit && commits.of(machine.id, commit)?.state !== "failed"}<CommitNotice machine={machine.id} {commit} />{/if}
+  </div>
+  {#if !busy && !(commit && commits.of(machine.id, commit)?.state === "busy")}
     {#each sync.failures as failure (failure.step)}
       <div class="mt-4">
         <Notice tone="bad" title="{TITLES[failure.step]}{failure.commit ? `: ${short(failure.commit)}` : ''}">
           <ErrorText text={failure.reason} />
-          <p class="mt-1">{outlook(failure, sync)}</p>
+          <p class="mt-1">
+            {failure.edited.length > 0 ? "Commit what was changed on the machine, or discard it. Until then nothing new comes from git." : outlook(failure, sync)}
+          </p>
           <p class="mt-1 text-label text-muted">Since {ago(failure.since, clock.now)}</p>
         </Notice>
       </div>
+      {#if failure.edited.length > 0}
+        <div class="mt-4"><LocalEdits machine={machine.id} {sync} {old} {reload} {committed} /></div>
+      {/if}
     {/each}
     {#if asked instanceof Error}
       <div class="mt-4"><ProblemNotice title="Can't sync {sync.folder}" problem={asked} /></div>
@@ -75,9 +99,19 @@
       </p>
     {/if}
   {/if}
+  {#if access}
+    <section class="mt-4 border-t border-line pt-4">
+      <h4 class="mb-2 font-bold">How sooth pushes changes</h4>
+      <PushAccess machine={machine.id} sync={sync.file} />
+    </section>
+  {/if}
   <div class="mt-4 flex flex-wrap gap-2 border-t border-line pt-4">
-    <Button disabled={old} {busy} onclick={run}>{busy ? "Syncing…" : "Sync now"}</Button>
+    <Button disabled={old} {busy} onclick={() => {
+        commit = undefined;
+        run();
+      }}>{busy ? "Syncing…" : "Sync now"}</Button>
     <Button disabled={old} onclick={change}>Change</Button>
+    <Button aria-expanded={access} onclick={() => (access = !access)}>Sooth's login</Button>
     <Button disabled={old || busy} onclick={remove}>Remove</Button>
     {#if unit}
       <a href={unitHref({ machine: machine.id, file: sync.file })} class="flex min-h-11 items-center px-2 font-medium text-accent hover:underline mid:min-h-0">

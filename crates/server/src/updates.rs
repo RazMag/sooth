@@ -13,7 +13,7 @@ use axum::response::IntoResponse;
 use futures_util::StreamExt;
 use host::model::{LiveUnit, Snapshot, with_drop_ins};
 use host::updates::{self, RunningImage, is_running};
-use host::{ChangeError, Error, Machine, Transport};
+use host::{Error, Machine, Transport};
 use quadlet::image::ImageRef;
 use quadlet::version::{self, covered, is_series, series, upgrades};
 use quadlet::{AutoUpdate, Unit, UnitKind};
@@ -583,11 +583,6 @@ pub(crate) fn suggestion(
         }
         _ => live,
     };
-    let folder = target.unit.folder.as_str();
-    if let Some(folder) = snapshot.synced(folder) {
-        // Before an image is downloaded for nothing.
-        return Err(ChangeError::Synced(folder).into());
-    }
     let mut unit = Unit::clone(&target.unit);
     let section = unit.kind().section();
     if *auto == Some(true) {
@@ -753,8 +748,9 @@ mod tests {
             ),
             ("sooth", "apps-sync.container", sync),
         ];
-        let why = suggested(&files, None, Some(true), Some("quay.io/app:1")).unwrap_err();
-        assert!(why.contains("the folder apps comes from git"), "{why}");
+        // It becomes a commit there.
+        let done = suggested(&files, None, Some(true), Some("quay.io/app:1"));
+        assert!(done.unwrap().1.contains("AutoUpdate=registry"));
     }
 
     #[test]

@@ -35,6 +35,9 @@ pub struct Failure {
     pub reason: String,
     /// When it was first seen, in seconds since 1970.
     pub since: u64,
+    /// The files of the repository that were changed on the machine, if that is why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edited: Vec<String>,
 }
 
 impl Failure {
@@ -44,12 +47,23 @@ impl Failure {
             commit: commit.map(str::to_string),
             reason: reason.to_string(),
             since: now(),
+            edited: Vec::new(),
+        }
+    }
+
+    /// There are edits that the repository doesn't have.
+    pub(crate) fn edited(files: Vec<String>) -> Self {
+        let names = files.join(", ");
+        let reason = format!("these files were changed on this machine: {names}");
+        Self {
+            edited: files,
+            ..Self::new(Step::Prepare, None, reason)
         }
     }
 
     /// Whether the same commit isn't tried again: podman doesn't take it, or
     /// services were stopped for it already.
-    pub(crate) fn is_final(&self) -> bool {
+    pub fn is_final(&self) -> bool {
         !matches!(self.step, Step::Prepare | Step::Fetch | Step::Pull)
     }
 
@@ -156,6 +170,8 @@ impl State {
 
 pub(crate) const FAILURES: &str = "failures.json";
 pub(crate) const STATE: &str = "state.json";
+/// Sooth writes this one: the edited files that the next run may put back.
+pub(crate) const DISCARD: &str = "discard.json";
 
 /// The files next to the checkout.
 #[derive(Debug, Clone)]
@@ -184,6 +200,15 @@ impl Notes {
 
     pub(crate) fn set_state(&self, state: &State) -> io::Result<()> {
         self.write(STATE, Some(state))
+    }
+
+    /// Only once: whoever wants it again has to ask again.
+    pub(crate) fn take_discarded(&self) -> Vec<String> {
+        let files = self.read(DISCARD).unwrap_or_default();
+        match self.write(DISCARD, None::<&()>) {
+            Ok(()) => files,
+            Err(_) => Vec::new(),
+        }
     }
 
     /// What a run has begun to change and may not have finished.

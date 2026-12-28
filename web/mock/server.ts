@@ -7,11 +7,17 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type {
-  Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, AddSync, AfterProblem, Alerts, Answers, BackUp, BackupEvent, BackupFolder, Backups, BackupStep, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
-  Event, FileText, GitSync, HostKey, ImageUpdate, ImageUpdates, Link, LinkProblem, LogEvent, LogLine, LogOut, Machine, MachineDefault, Move, Named, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder, RemoveSync,
-  RegistryLogin, RenameFolder, Restore, Save, SaveFile, SetAlerts, SetSync, SetUpdateTimer, SetValue, SshAddress, Suggestion, Switch, SwitchEvent, SwitchRequest, SwitchStep, Supplies, SyncKey, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, UpdateSuggestion, Usage, WantedUpdates,
+  Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, AddSync, AfterProblem, Alerts, Answers, BackUp,
+  BackupEvent, BackupFolder, Backups, BackupStep, Brought, Check, CheckFile, CheckRequest, Committed, Conflict,
+  Create, EnvFile, EnvFiles, ErrorCode, Event, FileText, GitSync, HostKey, ImageUpdate, ImageUpdates, InGit, Link,
+  LinkProblem, LogEvent, LogLine, LogOut, LookInGit, Machine, MachineDefault, Move, Named, Problem, RegistryLogin,
+  Remove, RemoveEnv, RemoveFile, RemoveFolder, RemoveSync, RenameFolder, Restore, Save, SaveFile, SetAlerts,
+  SetGitAccess, SetSync, SettleEdits, SetUpdateTimer, SetValue, SshAddress, Suggestion, Supplies, Switch, SwitchEvent,
+  SwitchRequest, SwitchStep, SyncKey, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, UpdateSuggestion, Usage,
+  WantedUpdates,
 } from "../src/api/types.ts";
 import { about, alertFiles, commit, copyOf, facts, offline, type MockMachine, type MockSupplies, type MockSync, type MockUnit, syncUnit, timerOf, IMAGES, NO_IMAGE, NO_TAGS, portsOf, type Scenario, SCENARIOS, TAGS, unit as newUnit, volumesOf } from "./data.ts";
+import { hashOf, Repos } from "./git.ts";
 import { APPS } from "../src/status.ts";
 
 const HOUR = 3_600_000;
@@ -171,6 +177,27 @@ class Mock {
       };
     });
     return { type: "snapshot", machines };
+  }
+
+  readonly repos = new Repos();
+
+  /** What the machine has at that path in its quadlet folder. */
+  textAt(id: string, path: string): string | null {
+    const machine = this.machine(id)!;
+    const unit = machine.units.find(({ folder, file }) => (folder ? `${folder}/${file}` : file) === path);
+    return unit?.text ?? machine.files?.[path] ?? null;
+  }
+
+  /** Commits, and has the sync of that folder bring it. `apply` is what it does there. */
+  commit(id: string, sync: MockSync, files: { path: string; text: string | null }[], message: string, apply: () => Promise<void>): string {
+    const all = files.map((file) => ({ ...file, now: this.textAt(id, file.path) }));
+    return this.repos.commit(id, all, message, async (made) => {
+      sync.failures = [];
+      await this.sync(id, sync, async () => {
+        sync.commit = { id: made, subject: message, time: Date.now(), since: Date.now() };
+        await apply();
+      });
+    });
   }
 
   find(machine: string, file: string) {
@@ -358,7 +385,7 @@ class Mock {
   }
 
   /** Addresses with `gone` or `wrong` in them can't be reached. */
-  async sync(id: string, sync: MockSync) {
+  async sync(id: string, sync: MockSync, more = async () => {}) {
     const machine = this.#machines.find(({ mock }) => mock.id === id)!;
     const journal = machine.journals.get(sync.file)!;
     const become = async (active: UnitState["active"], sub: string, ms = 0) => {
@@ -370,10 +397,10 @@ class Mock {
     await become("activating", "start", 3_000);
     this.#synced.set(sync, Date.now());
     const [host] = /(?:gone|wrong)[\w.-]*/.exec(sync.remote) ?? [];
-    const refused = sync.failures.find(({ step }) => step === "check");
+    const refused = sync.failures.find(({ step, edited }) => step === "check" || edited.length > 0);
     if (host) {
       const since = sync.failures.find(({ step }) => step === "fetch")?.since ?? Date.now();
-      sync.failures = [{ step: "fetch", commit: null, again: true, since, reason: `ssh: connect to host ${host} port 22: No route to host\nfatal: Could not read from remote repository.` }];
+      sync.failures = [{ step: "fetch", commit: null, again: true, since, edited: [], reason: `ssh: connect to host ${host} port 22: No route to host\nfatal: Could not read from remote repository.` }];
     } else if (!refused) {
       sync.failures = [];
       if (!sync.commit) {
@@ -388,6 +415,7 @@ class Mock {
         }
       }
     }
+    await more();
     for (const { reason } of sync.failures) journal.say(reason);
     journal.say(sync.failures.length > 0 ? "sync failed" : `up to date with ${sync.commit!.id.slice(0, 7)}`);
     journal.end();
@@ -590,7 +618,6 @@ function suppliesOf(mock: MockMachine): Supplies | null {
   return facts && { secrets: secrets.map(({ name, changed }) => ({ name, changed })), volumes, problem, logins, variables };
 }
 
-const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
 const detailsOf = ({ text, problems }: MockUnit): FileText => ({ text, problems, hash: hashOf(text) });
 
 function folderOf(mock: MockMachine): Machine["folder"] {
@@ -801,10 +828,142 @@ function refuse(response: ServerResponse, status: number, code: ErrorCode, messa
   json(response, status, { code, message, details: null });
 }
 
-async function read(request: IncomingMessage): Promise<string> {
-  let text = "";
-  for await (const chunk of request) text += chunk;
-  return text;
+const bodies = new WeakMap<IncomingMessage, Promise<string>>();
+
+/** Can be asked twice. */
+function read(request: IncomingMessage): Promise<string> {
+  const all = async () => {
+    let text = "";
+    for await (const chunk of request) text += chunk;
+    return text;
+  };
+  const body = bodies.get(request) ?? all();
+  bodies.set(request, body);
+  return body;
+}
+
+/** Everything about folders from git, but the syncs. False if it's about something else. */
+async function answerGit(mock: Mock, request: IncomingMessage, response: ServerResponse, route: string): Promise<boolean> {
+  const [, method, encoded, rest] = /^(\w+) \/api\/machines\/([^/]+)\/(.*)$/.exec(route) ?? [];
+  const id = decodeURIComponent(encoded ?? "");
+  const machine = mock.machine(id);
+  if (!machine || rest === undefined) return false;
+  const { repos } = mock;
+  const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  const syncFor = (path: string) => machine.syncs?.find(({ folder }) => path.startsWith(`${folder}/`));
+  const body = method === "GET" ? {} : (JSON.parse((await read(request)) || "{}") as Record<string, unknown>);
+
+  const commit = /^commits\/([0-9a-f]{40})$/.exec(rest)?.[1];
+  if (commit) {
+    const outcome = repos.outcome(id, commit);
+    if (!outcome) refuse(response, 404, "notFound", `sooth isn't bringing ${commit} to ${id}`);
+    else json(response, 200, { failure: await outcome } satisfies Brought);
+    return true;
+  }
+  if (rest === "commits/look") {
+    const { path } = body as unknown as LookInGit;
+    const sync = syncFor(path)!;
+    await wait(700);
+    const problem = repos.problem(sync);
+    const text = problem?.reached === false ? null : repos.tip(id, path, mock.textAt(id, path));
+    const file = text === null ? null : textOf(path, text);
+    json(response, 200, { reached: problem?.reached ?? true, file, problem: problem?.message ?? null } satisfies InGit);
+    return true;
+  }
+  const pastOf = /^units\/([^/]+)\/history$/.exec(rest)?.[1];
+  if (pastOf) {
+    const { unit } = mock.find(id, decodeURIComponent(pastOf))!;
+    const path = `${unit.folder}/${unit.file}`;
+    await wait(500);
+    const problem = repos.problem(syncFor(path)!);
+    if (problem?.reached === false) refuse(response, 502, "git", problem.message);
+    else json(response, 200, repos.history(id, path, unit.text));
+    return true;
+  }
+  const [, file, what] = /^syncs\/([^/]+)\/(edits|access)$/.exec(rest) ?? [];
+  if (what) {
+    const sync = machine.syncs!.find((sync) => sync.file === decodeURIComponent(file!))!;
+    await wait(600);
+    if (what === "access") {
+      if (method === "GET") json(response, 200, repos.access(sync));
+      else {
+        repos.setAccess(sync, body as unknown as SetGitAccess);
+        response.writeHead(204).end();
+      }
+      return true;
+    }
+    const edits = repos.edits(id, sync, (path) => mock.textAt(id, path));
+    if (method === "GET") {
+      json(response, 200, edits);
+      return true;
+    }
+    const { message } = body as unknown as SettleEdits;
+    if (message) {
+      const files = edits.map(({ path, after }) => ({ path: `${sync.folder}/${path}`, text: after }));
+      json(response, 200, { commit: mock.commit(id, sync, files, message, async () => {}) } satisfies Committed);
+      return true;
+    }
+    sync.failures = [];
+    await mock.sync(id, sync, async () => {
+      for (const { path, before } of edits) {
+        const { unit } = mock.find(id, path.split("/").at(-1)!)!;
+        mock.edit(id, unit, before!);
+      }
+    });
+    response.writeHead(204).end();
+    return true;
+  }
+
+  if (typeof body.message !== "string") return false;
+  const { message } = body;
+  const [, encodedFile, move] = /^units\/([^/]+?)(\/move)?$/.exec(rest) ?? [];
+  const unit = encodedFile ? mock.find(id, decodeURIComponent(encodedFile))?.unit : undefined;
+  const path = unit
+    ? `${unit.folder}/${unit.file}`
+    : rest === "files" ? (body.path as string) : `${body.folder as string}/${body.file as string}`;
+  const sync = syncFor(path)!;
+  await wait(900);
+  const problem = repos.problem(sync);
+  if (problem) {
+    refuse(response, 502, "git", problem.message);
+    return true;
+  }
+  const now = mock.textAt(id, path);
+  if (method === "PUT" && unit) repos.meddle(id, path, now);
+  const tip = repos.tip(id, path, now);
+  const { hash = null, text = null } = body as { hash?: string | null; text?: string | null };
+  if (hash === null ? tip !== null : tip === null || hashOf(tip) !== hash) {
+    if (hash === null) refuse(response, 409, "exists", `${path} exists already`);
+    else {
+      const current = tip === null ? null : textOf(path, tip);
+      json(response, 409, { code: "conflict", message: `${path} was changed in the repository meanwhile`, details: { current } });
+    }
+    return true;
+  }
+  if (method === "DELETE" && unit) {
+    const users = machine.units.filter((other) => uses(other, unit));
+    if (users.length > 0) {
+      refuse(response, 409, "inUse", `${unit.file} is used by ${users.map((u) => u.file).join(", ")}`);
+      return true;
+    }
+  }
+  const files = move
+    ? [{ path, text: null }, { path: `${body.folder as string}/${unit!.file}`, text: tip }]
+    : [{ path, text: method === "DELETE" ? null : text }];
+  const made = mock.commit(id, sync, files, message, async () => {
+    if (rest === "files") mock.write(id, path, method === "DELETE" ? null : text);
+    else if (!unit) {
+      await mock.create(id, body as unknown as Create);
+      await mock.act(id, body.file as string, "start");
+    } else if (move) mock.move(id, unit, body.folder as string);
+    else if (method === "DELETE") await mock.remove(id, unit, body.own === true);
+    else {
+      mock.edit(id, unit, text!);
+      if (unit.state?.sub === "running") await mock.act(id, unit.file, "restart");
+    }
+  });
+  json(response, 200, { commit: made } satisfies Committed);
+  return true;
 }
 
 async function answer(mock: Mock, request: IncomingMessage, response: ServerResponse) {
@@ -824,6 +983,8 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
     return response.writeHead(204).end();
   }
   if (route === "GET /api/events") return mock.events.add(response, [mock.snapshot()]);
+
+  if (await answerGit(mock, request, response, route)) return;
 
   const again = /^POST \/api\/machines\/([^/]+)\/retry$/.exec(route)?.[1];
   if (again && (await mock.retry(decodeURIComponent(again)))) return response.writeHead(204).end();

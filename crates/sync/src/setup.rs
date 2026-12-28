@@ -14,7 +14,7 @@ use host::timers::Timer;
 use host::{ChangeError, Cmd, Error, Machine};
 use quadlet::{EditError, FileName, FolderPath, QuadletFile, UnitKind};
 
-use crate::record::{FAILURES, Record, STATE, State, Step};
+use crate::record::{DISCARD, FAILURES, Record, STATE, State, Step};
 
 /// `2` comes with the release.
 pub const IMAGE: &str = "ghcr.io/razmag/sooth-sync:edge";
@@ -60,6 +60,15 @@ impl From<EditError> for SetupError {
 }
 
 type Result<T, E = SetupError> = std::result::Result<T, E>;
+
+/// A file in the checkout, as somebody has left it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Edited {
+    Text(String),
+    Gone,
+    /// It isn't text, or it's too large.
+    Other,
+}
 
 /// What can be changed about a sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,8 +204,8 @@ ExecStartPre=mkdir -p %h/.local/state/sooth-sync
     }
 }
 
-/// `None` if git in the container couldn't reach that.
-fn is_ssh(remote: &str) -> Option<bool> {
+/// Whether that address is for ssh. `None` if git in the container couldn't reach it.
+pub fn is_ssh(remote: &str) -> Option<bool> {
     let is_host = |host: &str| !host.is_empty() && !host.starts_with(['-', '/']);
     for (start, by_ssh) in [("https://", false), ("http://", false), ("ssh://", true)] {
         if let Some(rest) = remote.strip_prefix(start) {
@@ -311,24 +320,30 @@ done
     let notes = notes.text();
     let mut notes = notes.split('\0');
     let mut next = || notes.next().unwrap_or_default();
-    let found = syncs.iter().zip(timers).map(|((live, folder), timer)| {
-        let value = |name| variable(&live.whole, name).unwrap_or_default();
-        let secrets = live.whole.get_all("Secret");
-        Found {
+    let found = syncs
+        .iter()
+        .zip(timers)
+        .map(|((live, folder), timer)| Found {
             file: live.unit.name.clone(),
             folder: folder.clone(),
-            setup: Setup {
-                remote: value("SYNC_REMOTE"),
-                branch: value("SYNC_BRANCH"),
-                path: value("SYNC_PATH"),
-                secret: secrets.into_iter().find_map(secret_in).map(str::to_string),
-            },
+            setup: setup_of(live),
             timer,
             record: serde_json::from_str(next()).unwrap_or_default(),
             state: serde_json::from_str(next()).unwrap_or_default(),
-        }
-    });
+        });
     Ok(found.collect())
+}
+
+/// What a sync's quadlet says, without asking the machine.
+pub fn setup_of(live: &LiveUnit) -> Setup {
+    let value = |name| variable(&live.whole, name).unwrap_or_default();
+    let secrets = live.whole.get_all("Secret");
+    Setup {
+        remote: value("SYNC_REMOTE"),
+        branch: value("SYNC_BRANCH"),
+        path: value("SYNC_PATH").trim_matches('/').to_string(),
+        secret: secrets.into_iter().find_map(secret_in).map(str::to_string),
+    }
 }
 
 fn state_variable(live: &LiveUnit) -> String {
@@ -467,9 +482,10 @@ systemctl --user disable --quiet --now -- "$1" && rm -f -- "$f" && systemctl --u
         let old = old.as_deref().map(Revision::of);
         files.write(&path, &new, old.as_ref()).await?;
     }
-    // One that is on already goes by its new times only after this.
+    // One that is on already goes by its new times only after this. The reload comes in
+    // between, or systemd wouldn't know that the timer starts at boot.
     let on = r#"
-systemctl --user daemon-reload && systemctl --user enable --quiet -- "$1" && systemctl --user restart -- "$1"
+systemctl --user enable --quiet -- "$1" && systemctl --user daemon-reload && systemctl --user restart -- "$1"
 "#;
     let on = Cmd::script("turning on the timer", on).arg(timer);
     transport.run(on).await?;
@@ -541,6 +557,97 @@ pub async fn run(machine: &Machine, file: &FileName) -> Result<(), SetupError> {
     Err(SetupError::NotRun(problem))
 }
 
+async fn one(machine: &Machine, file: &FileName) -> Result<Found, SetupError> {
+    let mut all = read(machine).await?.into_iter();
+    let found = all.find(|found| found.file == *file);
+    found.ok_or_else(|| SetupError::Invalid(format!("{file} isn't a sync")))
+}
+
+/// Syncs with everything that was pushed before this. Gives what is known afterwards.
+pub async fn run_anew(machine: &Machine, file: &FileName) -> Result<Found, SetupError> {
+    let (live, _) = find(machine, file)?;
+    let systemd = machine.systemd()?;
+    if systemd.state(&live.service).await?.active == Active::Activating {
+        // It may have asked the server before. How it ends doesn't matter.
+        systemd.act(&live.service, Action::Start).await?;
+    }
+    run(machine, file).await?;
+    one(machine, file).await
+}
+
+/// The largest file that is shown, as for quadlets.
+const LARGEST: usize = 1024 * 1024;
+
+/// These files of the repository as they are in the checkout.
+pub async fn edited(
+    machine: &Machine,
+    file: &FileName,
+    paths: &[String],
+) -> Result<Vec<Edited>, SetupError> {
+    let (live, folder) = find(machine, file)?;
+    let look = format!(
+        r#"{PRELUDE}
+state "$1" "$2"
+shift 2
+for f; do
+  f=$s/repo/$f
+  if [ -L "$f" ]; then echo other
+  elif [ -f "$f" ]; then
+    size=$(wc -c < "$f") || exit 1
+    if [ "$size" -gt {LARGEST} ]; then echo other; else echo $size; head -c $size -- "$f"; fi
+  elif [ -e "$f" ]; then echo other
+  else echo gone; fi
+done
+"#
+    );
+    let look = Cmd::script("reading what was changed", &look);
+    let look = look.arg(state_variable(&live)).arg(folder.as_str());
+    let look = paths.iter().fold(look, |cmd, path| cmd.arg(path));
+    let said = machine.transport()?.run(look).await?.stdout;
+    let files = files_in(&said).filter(|files| files.len() == paths.len());
+    files.ok_or_else(|| SetupError::NotRun("the files changed while they were read".to_string()))
+}
+
+/// Each begins with a line that says what comes: its size, or why there is none.
+fn files_in(mut said: &[u8]) -> Option<Vec<Edited>> {
+    let mut files = Vec::new();
+    while !said.is_empty() {
+        let end = said.iter().position(|b| *b == b'\n')?;
+        let what = std::str::from_utf8(&said[..end]).ok()?.trim();
+        said = &said[end + 1..];
+        files.push(match what {
+            "gone" => Edited::Gone,
+            "other" => Edited::Other,
+            size => {
+                let (text, rest) = said.split_at_checked(size.parse().ok()?)?;
+                said = rest;
+                let text = String::from_utf8(text.to_vec());
+                text.map_or(Edited::Other, Edited::Text)
+            }
+        });
+    }
+    Some(files)
+}
+
+/// Has the next run put these files back as they were committed. What was changed goes
+/// to git's stash on the machine.
+pub async fn discard(
+    machine: &Machine,
+    file: &FileName,
+    paths: &[String],
+) -> Result<(), SetupError> {
+    let (live, folder) = find(machine, file)?;
+    let write = format!(
+        "{PRELUDE}\nstate \"$1\" \"$2\"\nprintf %s \"$3\" > \"$s/{DISCARD}.new\" && \
+         mv -- \"$s/{DISCARD}.new\" \"$s/{DISCARD}\""
+    );
+    let write = Cmd::script("asking to discard the changes", &write);
+    let write = write.arg(state_variable(&live)).arg(folder.as_str());
+    let paths = serde_json::json!(paths).to_string();
+    machine.transport()?.run(write.arg(paths)).await?;
+    Ok(())
+}
+
 async fn forget(machine: &Machine, live: &LiveUnit, notes: &[&str]) -> Result<()> {
     let Some(folder) = folder_of(&live.whole) else {
         return Ok(());
@@ -573,7 +680,7 @@ pub async fn remove(
     set_schedule(machine, &timer_name(&live), &folder, &Schedule::Never).await?;
     let revision = Revision::of(&live.unit.file.to_string());
     machine.remove(&live, &revision, along).await?;
-    forget(machine, &live, &[FAILURES, STATE]).await?;
+    forget(machine, &live, &[FAILURES, STATE, DISCARD]).await?;
     if containers {
         let snapshot = machine.snapshot();
         let all = snapshot.units.values().map(|live| &**live);
@@ -595,6 +702,18 @@ mod tests {
 
     fn setup(remote: &str, path: &str, secret: Option<&str>) -> Setup {
         Setup::new(remote, "main", path, secret).unwrap()
+    }
+
+    #[test]
+    fn edited_files() {
+        let said = b"3\na\nb0\ngone\nother\n2\n\xff\xfe";
+        let text = |text: &str| Edited::Text(text.to_string());
+        let files = [text("a\nb"), text(""), Edited::Gone, Edited::Other];
+        let mut files = files.to_vec();
+        files.push(Edited::Other);
+        assert_eq!(files_in(said), Some(files));
+        assert_eq!(files_in(b"5\nabc"), None);
+        assert_eq!(files_in(b""), Some(Vec::new()));
     }
 
     /// As the program in the container would see it.

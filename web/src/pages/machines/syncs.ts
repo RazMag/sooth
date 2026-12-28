@@ -2,7 +2,7 @@
 
 import type { GitCommit, GitSync, Machine, SyncFailure, SyncSchedule, SyncStep, Unit } from "../../api/types.ts";
 import type { Status } from "../../status.ts";
-import { syncUnits } from "../../syncs.ts";
+import { short, syncUnits } from "../../syncs.ts";
 import { schedule } from "../../timers.ts";
 
 /** Whether that sync is at work now. */
@@ -29,7 +29,7 @@ export const TITLES: Record<SyncStep, string> = {
 export const isSilent = (sync: GitSync, unit: Unit | undefined): boolean =>
   sync.failures.length === 0 && unit?.state?.active === "failed";
 
-export const short = (commit: string): string => commit.slice(0, 7);
+export { short };
 
 /** What happens next, if nobody does anything. */
 export function outlook({ step, commit, again }: SyncFailure, { commit: now, timer }: GitSync): string {

@@ -43,6 +43,8 @@ pub(crate) enum ErrorCode {
     /// The file isn't the one that was edited any more. `details` is a
     /// [`Conflict`].
     Conflict,
+    /// Git couldn't do it, or the server with the repository refused. Nothing has changed.
+    Git,
     /// Podman couldn't read the text, so it wasn't written.
     Unreadable,
     /// The file is changed, but systemd couldn't read its units again.
@@ -1093,6 +1095,8 @@ pub(crate) struct SyncFailure {
     /// Whether the next run tries again. Otherwise only another commit helps, or
     /// someone who asks for it.
     pub again: bool,
+    /// The files that were changed on the machine, if that is why.
+    pub edited: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1108,6 +1112,119 @@ pub(crate) enum SyncStep {
     Update,
     Load,
     Start,
+}
+
+/// The answer to a change that was committed and pushed. Whether the machine has it is
+/// asked with `GET /api/machines/{machine}/commits/{commit}`.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Committed {
+    pub commit: String,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Brought {
+    /// Null if the machine has the commit, and all is well.
+    pub failure: Option<SyncFailure>,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct LookInGit {
+    /// In the quadlet folder.
+    pub path: String,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct InGit {
+    /// Whether the repository could be read. If not, nothing is known of the file.
+    pub reached: bool,
+    /// Null if it isn't in the repository.
+    pub file: Option<FileText>,
+    /// Why sooth can't push, or can't even read.
+    pub problem: Option<String>,
+}
+
+/// A commit that changed a file.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct GitChange {
+    pub id: String,
+    /// In milliseconds since 1970.
+    pub time: u64,
+    pub author: String,
+    pub subject: String,
+    /// The file before and after. Null if there was none.
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// Whether the machine has it. Null if nobody knows.
+    pub there: Option<bool>,
+}
+
+/// A file of the repository that was changed on the machine.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LocalEdit {
+    /// In the repository.
+    pub path: String,
+    /// Of what is on the machine. Null if there is nothing any more, or no text.
+    pub hash: Option<String>,
+    /// If it isn't, sooth can neither show nor commit it.
+    pub is_text: bool,
+    /// As it was committed, and as it is on the machine. Null if there is no file.
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// Whether the repository has another version by now.
+    pub newer: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct EditSeen {
+    pub path: String,
+    pub hash: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SettleEdits {
+    /// All of them, as they were looked at.
+    pub files: Vec<EditSeen>,
+    /// Commits them. Without one they are discarded.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub message: Option<String>,
+}
+
+/// How sooth gets to a repository.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitAccess {
+    pub remote: String,
+    pub by_ssh: bool,
+    /// Of the key that sooth has just for this one. Without a key and a token it goes by
+    /// what git does for the user that sooth runs as.
+    pub public_key: Option<String>,
+    pub token: bool,
+    /// Why it can't push there, if it can't.
+    pub problem: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(tag = "login", rename_all = "camelCase")]
+pub(crate) enum SetGitAccess {
+    /// What git does for the user that sooth runs as.
+    Users,
+    /// A key of its own, made now if there is none.
+    Key,
+    Token {
+        token: String,
+    },
 }
 
 /// `PUT /api/machines/{machine}/syncs/{file}`.
@@ -1180,18 +1297,24 @@ impl From<sync::Step> for SyncStep {
     }
 }
 
-impl From<sync::setup::Found> for GitSync {
-    fn from(found: sync::setup::Found) -> Self {
-        let failure = |failure: sync::Failure, again| SyncFailure {
+impl From<sync::Failure> for SyncFailure {
+    fn from(failure: sync::Failure) -> Self {
+        Self {
+            again: !failure.is_final(),
             step: failure.step.into(),
             commit: failure.commit,
             reason: failure.reason,
             since: failure.since * 1000,
-            again,
-        };
+            edited: failure.edited,
+        }
+    }
+}
+
+impl From<sync::setup::Found> for GitSync {
+    fn from(found: sync::setup::Found) -> Self {
         let sync::Record { commit, waiting } = found.record;
-        let waiting = waiting.map(|one| failure(one, true));
-        let refused = commit.map(|one| failure(one, false));
+        let waiting = waiting.map(SyncFailure::from);
+        let refused = commit.map(SyncFailure::from);
         let state = found.state;
         Self {
             file: found.file.to_string(),
@@ -1433,6 +1556,10 @@ pub(crate) struct Save {
     pub text: String,
     /// The [`hash`](FileText::hash) of the text it's based on.
     pub hash: String,
+    /// For a file that comes from git: then it's a commit, with this message.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub message: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1443,6 +1570,10 @@ pub(crate) struct Create {
     /// Empty for the quadlet folder itself. Made if there is none.
     pub folder: String,
     pub text: String,
+    /// For a file that comes from git: then it's a commit, with this message.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub message: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1451,6 +1582,10 @@ pub(crate) struct Move {
     /// Empty for the quadlet folder itself. Made if there is none.
     pub folder: String,
     pub hash: String,
+    /// For a file that comes from git: then it's a commit, with this message.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub message: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1459,6 +1594,10 @@ pub(crate) struct Remove {
     pub hash: String,
     /// Whether to remove what is only about it too: [`UnitDetails::own`].
     pub own: bool,
+    /// For a file that comes from git: then it's a commit, with this message.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub message: Option<String>,
 }
 
 /// A drop-in or an env file to try out. Its path is inside the quadlet folder.
@@ -1479,6 +1618,10 @@ pub(crate) struct SaveFile {
     /// The [`hash`](FileText::hash) of the text it's based on, or null for a
     /// new file.
     pub hash: Option<String>,
+    /// For a file that comes from git: then it's a commit, with this message.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub message: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1486,6 +1629,10 @@ pub(crate) struct SaveFile {
 pub(crate) struct RemoveFile {
     pub path: String,
     pub hash: String,
+    /// For a file that comes from git: then it's a commit, with this message.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub message: Option<String>,
 }
 
 /// Another name or place for a folder, or for trying that out.
@@ -1967,7 +2114,17 @@ mod tests {
             TimerRun,
             TimerWhen,
             TimerSince,
+            Brought,
+            Committed,
+            EditSeen,
+            GitAccess,
+            GitChange,
             GitSync,
+            InGit,
+            LocalEdit,
+            LookInGit,
+            SetGitAccess,
+            SettleEdits,
             GitCommit,
             SyncFailure,
             SyncStep,

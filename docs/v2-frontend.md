@@ -256,6 +256,9 @@ breaks no link.
 - The panel has facts at the top (machine, ports, memory, uptime, updates, at boot)
   and tabs: **Quadlet**, **Env file**, **Logs**, **Drop-ins**, **Generated**, and
   **History** in git folders.
+- **History** (built) lists the last commits that changed the quadlet. Opening one shows its
+  diff, and an earlier version can be opened in the editor as a change to review. Commits
+  that the machine doesn't have yet are marked.
 - Under the quadlet are links to its secrets and variables, and **Uses** has its volumes
   and network.
 - The ⋯ menu: check for a new image, start at boot, automatic updates, move to
@@ -267,16 +270,21 @@ breaks no link.
 
 The write path is section 4.4 of the architecture plan. On screen:
 
-1. The file opens read-only. **Edit** unlocks it, or **Edit and commit** in a git
-   folder.
+1. The file opens read-only. **Edit** unlocks it. In a git folder sooth then looks whether
+   it can push, and whether the repository has the same version as the machine. If it can't
+   push, it says why, and a key or token can be set up right there.
 2. The editor checks while you type. Its header, which stays in view, says how many
    lines changed and what podman rejects, and the line is marked.
 3. **Review changes** shows the diff in place of the editor, with an editable commit message in a git
    folder. The final button names the result: **Save**, **Save and restart** or
-   **Commit and restart**.
+   **Commit** and **Commit and restart** in a git folder. There the sync restarts what
+   has changed by itself, so the button only says so.
 4. Selecting another row, a tab or a section with unsaved changes is held back with
    "Finish or cancel your edit first."
-5. Saving locks the file again.
+5. Saving locks the file again. After a commit a notice says that the machine is getting
+   it, then that it has it, or what went wrong.
+6. If someone else has pushed another version meanwhile, both are shown, as for a file that
+   was changed on the machine.
 
 **Help while typing:** the editor offers the keys of the section one is in, and only
 those the machine's podman reads. Each comes with podman's own explanation and an
@@ -405,7 +413,9 @@ an `EnvironmentFile=`, isn't said to be missing.
   something went wrong it says what, in git's or podman's own words, whether anything has
   changed, and whether it's tried again by itself. The form for a new one makes the key and
   shows what to give to the git server. Overview lists the folders that aren't up to date. In
-  Apps, what is in such a folder can't be edited, moved or deleted, and says why.
+  Apps, changes to what is in such a folder are commits: editing, moving, deleting and
+  making a new one have a field for the message. What was changed on the machine itself
+  is shown on the card, with **Commit** and **Discard**. **Sooth's login** is for pushing.
 - **Settings:** one page. Settings that need a restart say so.
 
 ### 4.6 States every screen needs
@@ -532,7 +542,6 @@ nearly every block, so it shows early whether they are right.
 
 Settle these when they are built, or mock them up first if they turn out awkward:
 
-- "Force resync" for a folder that has edits git doesn't know
 - Choosing `local` instead of `registry` for automatic updates
 - Offering to pull an image that isn't there yet, to find its ports
 - Signing in, and setting the first password

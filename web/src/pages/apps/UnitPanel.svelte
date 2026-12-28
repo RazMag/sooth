@@ -25,6 +25,7 @@
   import EnvTab from "./EnvTab.svelte";
   import FileActions from "./FileActions.svelte";
   import { filters } from "./filters.svelte.ts";
+  import HistoryTab from "./HistoryTab.svelte";
   import LogsTab from "./LogsTab.svelte";
   import QuadletTab from "./QuadletTab.svelte";
   import UnitActions from "./UnitActions.svelte";
@@ -58,6 +59,7 @@
     ...(unit?.kind === "container" ? [{ id: "env", label: "Env file" }] : []),
     { id: "logs", label: "Logs" },
     { id: "drop-ins", label: unit?.dropIns.length ? `Drop-ins ${unit.dropIns.length}` : "Drop-ins" },
+    ...(synced !== undefined ? [{ id: "history", label: "History" }] : []),
   ]);
   const tab = $derived(tabs.find(({ id }) => id === router.query.get("tab"))?.id ?? null);
   const up = $derived(!old && !!unit && STARTS.includes(unit.kind) && unit.state?.sub === "running");
@@ -118,7 +120,7 @@
     </div>
     {#if synced !== undefined || unit.syncs !== null}
       <p class="mt-3">
-        {#if unit.syncs !== null}It brings the folder {unit.syncs} up to date.{:else}The folder {synced} comes from git, so its quadlets are changed there.{/if}
+        {#if unit.syncs !== null}It brings the folder {unit.syncs} up to date.{:else}The folder {synced} comes from git, so changes are commits.{/if}
         <a href={machineHref(address.machine, "syncs")} class="font-medium text-accent hover:underline">Git syncs</a>
       </p>
     {/if}
@@ -139,12 +141,14 @@
       <div class="-mx-1 min-h-0 flex-1 px-1 pt-4 mid:overflow-y-auto">
         {#if tab === "logs"}
           <LogsTab machine={address.machine} file={address.file} {online} />
+        {:else if tab === "history"}
+          <HistoryTab {address} {unit} online={!old} />
         {:else if tab === "env"}
           <EnvTab {address} {unit} online={!old} {synced} />
         {:else if tab === "drop-ins"}
           <DropInsTab {address} {unit} online={!old} {synced} />
         {:else}
-          <QuadletTab {address} {machine} {unit} online={!old} ours={synced === undefined} />
+          <QuadletTab {address} {machine} {unit} online={!old} />
         {/if}
       </div>
     {/key}

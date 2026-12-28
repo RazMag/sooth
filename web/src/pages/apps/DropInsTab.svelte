@@ -2,6 +2,7 @@
   import { checkFile, removeFile, unitDetails } from "../../api/client.ts";
   import type { DropIn, Unit, UnitDetails } from "../../api/types.ts";
   import { machineHref, type UnitAddress } from "../../router.svelte.ts";
+  import { commits } from "../../state/commits.svelte.ts";
   import { edit } from "../../state/edit.svelte.ts";
   import { allowed, nameOf } from "../../status.ts";
   import { SECTION } from "../../templates.ts";
@@ -12,6 +13,7 @@
   import FileEditor from "./FileEditor.svelte";
   import { filters } from "./filters.svelte.ts";
   import LoadProblem from "./LoadProblem.svelte";
+  import MessageField from "./MessageField.svelte";
   import ProblemNotice from "./ProblemNotice.svelte";
   import { finish, type Saved } from "./saving.ts";
   import SavedNotice from "./SavedNotice.svelte";
@@ -93,9 +95,14 @@
     busy = false;
   }
 
-  async function remove({ path, hash }: DropIn) {
-    await removeFile(address.machine, { path, hash });
-    saved = { restart: false };
+  const inGit = ({ path }: DropIn) => synced !== undefined && path.startsWith(`${synced}/`);
+  let message = $state("");
+
+  async function remove(one: DropIn) {
+    const { path, hash } = one;
+    const commit = await removeFile(address.machine, { path, hash, message: inGit(one) ? message : undefined });
+    if (commit) void commits.follow(address.machine, commit);
+    saved = { restart: false, commit };
   }
 
   /** Those for instances of a template aren't. */
@@ -120,7 +127,7 @@
   {#if failed}
     <LoadProblem title="Can't show the drop-ins" problem={failed} again={() => attempt++} />
   {/if}
-  <SavedNotice {saved} {unit} />
+  <SavedNotice {saved} {unit} machine={address.machine} />
   {#if making}
     {@render editor(making.path)}
   {/if}
@@ -142,9 +149,12 @@
           <DropInBox
             {one}
             quadlets={filters.quadlets(address)}
-            free={online && !edit.at && !(synced !== undefined && `${one.path}/`.startsWith(`${synced}/`))}
+            free={online && !edit.at}
             begin={() => begin(one)}
-            remove={() => (removing = one)}
+            remove={() => {
+              message = `Remove ${one.path.split("/").at(-1)} of ${unit.file}`;
+              removing = one;
+            }}
           />
         {/if}
       </section>
@@ -166,7 +176,7 @@
           <Button onclick={() => (naming = false)}>Cancel</Button>
         </div>
       </form>
-    {:else if !edit.isOf(address) && synced === undefined}
+    {:else if !edit.isOf(address)}
       <div>
         <Button
           disabled={!online}
@@ -186,9 +196,9 @@
   {const one = $derived(removing)}
   <ConfirmDialog title="the drop-in" act={() => remove(one)} close={() => (removing = undefined)}>
     <p>
-      The file <span class="font-mono text-label wrap-anywhere">{one.path}</span> is removed from {address.machine}. This
-      can't be undone.
+      The file <span class="font-mono text-label wrap-anywhere">{one.path}</span> is removed from {inGit(one) ? `the repository, and then from ${address.machine}.` : `${address.machine}. This can't be undone.`}
     </p>
     {#if one.shared}<p>It applies to {others(one.path)}, not only to {name}.</p>{/if}
+    {#if inGit(one)}<MessageField bind:value={message} />{/if}
   </ConfirmDialog>
 {/if}
