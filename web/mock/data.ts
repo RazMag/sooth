@@ -406,7 +406,7 @@ Restart=always
 const LONG = "registry.example.org/some-team/with-a-long-name/and-an-image-with-a-long-name-too:2026.12.24-alpine";
 
 /** One that is fine, one whose newest commit is refused, one that can't get to its
- *  repository, one that nothing starts by itself. */
+ *  repository, one that nothing starts by itself, one with a file that was edited on the machine. */
 const nasSyncs = (): MockSync[] => [
   {
     file: "infra-sync.container", folder: "infra", remote: "git@git.example.org:me/quadlets.git", branch: "main", path: "machines/nas/infra",
@@ -416,7 +416,7 @@ const nasSyncs = (): MockSync[] => [
     file: "monitoring-sync.container", folder: "monitoring", remote: "https://git.example.org/me/monitoring.git", branch: "main", path: "",
     secret: null, at: EVERY_5, commit: commit("91d07e3", "Keep metrics for a year", 210),
     failures: [{
-      step: "check", commit: "c3b8f15".repeat(8).slice(0, 40), since: Date.now() - 1.4 * HOUR, again: false,
+      step: "check", commit: "c3b8f15".repeat(8).slice(0, 40), since: Date.now() - 1.4 * HOUR, again: false, edited: [],
       reason: 'grafana.container: converting "grafana.container": unsupported key \'PublishPorts\' in group \'Container\' in /home/me/.config/containers/systemd/monitoring/grafana.container',
     }],
   },
@@ -424,13 +424,21 @@ const nasSyncs = (): MockSync[] => [
     file: "apps-notes-sync.container", folder: "apps/notes", remote: "git@gone.example.org:me/notes.git", branch: "main", path: "",
     secret: "infra-sync-key", at: "*-*-* *:00:00", commit: commit("07aa41c", "First version", 900),
     failures: [{
-      step: "fetch", commit: null, since: Date.now() - 27 * HOUR, again: true,
+      step: "fetch", commit: null, since: Date.now() - 27 * HOUR, again: true, edited: [],
       reason: "ssh: connect to host gone.example.org port 22: No route to host\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
     }],
   },
   {
     file: "drafts-sync.container", folder: "drafts", remote: "https://git.example.org/me/drafts.git", branch: "try", path: "",
     secret: null, commit: null, failures: [],
+  },
+  {
+    file: "sites-sync.container", folder: "sites", remote: "git@git.example.org:me/sites.git", branch: "main", path: "",
+    secret: "infra-sync-key", at: EVERY_5, commit: commit("b52e1d0", "Pin the version, start after a reboot", 700),
+    failures: [{
+      step: "prepare", commit: null, since: Date.now() - 3 * HOUR, again: true, edited: ["blog.container"],
+      reason: "files were changed on this machine: blog.container",
+    }],
   },
 ];
 
@@ -484,6 +492,8 @@ function nas(): MockMachine {
     alerts: { state: "on", to: { kind: "ntfy", host: "ntfy.sh", token: false }, curl: true },
     files: {
       ...alertFiles(),
+      "sites/blog.env": "BLOG_TITLE=Made up\n",
+      "sites/blog-local.env": "BLOG_PASSWORD=made-up\n",
       "media/jellyfin.env": "# Asked for once, by the setup.\nJELLYFIN_ADMIN=me\nJELLYFIN_PASSWORD=not a real one = really\n",
       "media/jellyfin.container.d/gpu.conf": "# The graphics card, for converting films.\n[Container]\nAddDevice=/dev/dri/renderD128\n",
       "container.d/50-limits.conf": "[Service]\nMemoryMax=4G\n",
@@ -501,6 +511,9 @@ function nas(): MockMachine {
       unit("monitoring/grafana.container", "docker.io/grafana/grafana:12"),
       unit("monitoring/prometheus.container", "docker.io/prom/prometheus:v3"),
       unit("apps/notes/notes.container", "docker.io/example/notes:1"),
+      unit("sites/blog.container", "docker.io/example/blog:3", {
+        text: having("docker.io/example/blog:3", "Memory=512m\nEnvironmentFile=./blog.env ./blog-local.env"),
+      }),
       unit("media/jellyfin.container", "docker.io/jellyfin/jellyfin:10", { text: JELLYFIN, log: "chatty" }),
       unit("media/sonarr.container", "lscr.io/linuxserver/sonarr:4", { state: state("activating", "start") }),
       unit("media/transcoder.container", "docker.io/example/transcoder:2.1", {

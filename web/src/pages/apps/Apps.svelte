@@ -10,11 +10,9 @@
   import { filters } from "./filters.svelte.ts";
   import GroupRow from "./GroupRow.svelte";
   import { list, type Listed, SHOW } from "./groups.ts";
-  import NewUnit from "./NewUnit.svelte";
   import { closed, selection } from "./rows.svelte.ts";
   import SelectionBar from "./SelectionBar.svelte";
   import Toolbar from "./Toolbar.svelte";
-  import UnitPanel from "./UnitPanel.svelte";
   import UnitRow from "./UnitRow.svelte";
 
   const { groups, total, trouble } = $derived(list(machines.all, filters));
@@ -66,6 +64,14 @@
     return { some, all, count: 3 + (some ? 2 : 0) + (all ? 3 : 0) };
   });
 
+  /** Not with the first load, which would be too big. Loaded right after it, so that nobody waits. */
+  let panels = $state.raw<typeof import("./panels.ts")>();
+  let broken = $state(false);
+  import("./panels.ts").then(
+    (loaded) => (panels = loaded),
+    () => (broken = true),
+  );
+
   let page: HTMLElement;
   let panel = $state<HTMLElement>();
   const rows = () => [...page.querySelectorAll<HTMLAnchorElement>("a[data-row]")];
@@ -76,6 +82,7 @@
   $effect(() => {
     if (beside) {
       last = open ? unitHref(open) : NEW;
+      if (!panels) return;
       const covers = page.offsetParent === null;
       if (covers || !open) panel?.querySelector<HTMLElement>("[data-title]")?.focus();
     } else if (last) {
@@ -137,6 +144,10 @@
 </script>
 
 <svelte:window onkeydown={key} />
+
+{#snippet unloaded()}
+  {#if broken}<p class="p-5">Can't load this. Sooth may have been updated: load the page anew.</p>{/if}
+{/snippet}
 
 {#snippet none()}
   {#if filters.show !== "containers"}
@@ -254,7 +265,7 @@
       aria-label={nameOf(open.file)}
       class={["flex min-w-0 flex-col mid:flex-1", !full && "wide:max-w-[46%] wide:border-l wide:border-line-strong"]}
     >
-      <UnitPanel address={open} {full} />
+      {#if panels}<panels.UnitPanel address={open} {full} />{:else}{@render unloaded()}{/if}
     </section>
   {:else if router.creating}
     <section
@@ -262,7 +273,7 @@
       aria-label="New quadlet"
       class="flex min-w-0 flex-col mid:flex-1 wide:max-w-[46%] wide:border-l wide:border-line-strong"
     >
-      <NewUnit />
+      {#if panels}<panels.NewUnit />{:else}{@render unloaded()}{/if}
     </section>
   {/if}
 </div>

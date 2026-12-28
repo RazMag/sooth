@@ -13,7 +13,7 @@ use host::systemd::{Action, Active};
 use host::{ChangeError, Cmd, Machine, SshHost, Transport};
 use quadlet::{FileName, FolderPath};
 use sync::Step;
-use sync::setup::{self, Found, IMAGE, Schedule, Setup, SetupError};
+use sync::setup::{self, Edited, Found, IMAGE, Schedule, Setup, SetupError};
 
 struct Place {
     transport: Transport,
@@ -212,6 +212,24 @@ async fn from_setting_up_to_removing() {
     assert_eq!(found.state.commit.unwrap().subject, "good");
     let label = format!("podman inspect --format '{{{{.Config.Labels.a}}}}' systemd-{name}");
     assert_eq!(place.sh(&label).await, "b");
+
+    // Someone edits a file there. Then it's for a person to decide what counts.
+    let there = format!("~/.config/containers/systemd/{name}/{container}");
+    place.sh(&format!("printf '# mine\\n' >> {there}")).await;
+    let found = setup::run_anew(machine, &file).await.unwrap();
+    let waiting = found.record.waiting.unwrap();
+    let edited = format!("apps/{container}");
+    assert_eq!(waiting.edited, [edited.as_str()]);
+    assert_eq!(waiting.step, Step::Prepare);
+    let files = [edited, "apps/no.container".to_string()];
+    let now = setup::edited(machine, &file, &files).await.unwrap();
+    let mine = place.quadlet("Label=a=b") + "# mine\n";
+    assert_eq!(now, [Edited::Text(mine), Edited::Gone]);
+    setup::discard(machine, &file, &files[..1]).await.unwrap();
+    let found = setup::run_anew(machine, &file).await.unwrap();
+    assert_eq!(found.record.waiting, None);
+    let text = place.sh(&format!("cat {there}")).await;
+    assert_eq!(text, place.quadlet("Label=a=b").trim());
 
     let along = [drop_in];
     setup::remove(machine, &file, &along, true).await.unwrap();

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use host::ChangeError;
 use host::env::{Content, beside};
 use host::files::{FilePath, Revision, WriteError};
@@ -13,7 +13,9 @@ use quadlet::{EditError, FileName, FolderPath, QuadletFile, UnitKind, dropins, e
 
 use crate::App;
 use crate::api::Json;
+use crate::commits::{commit, source};
 use crate::error::ApiError;
+use crate::repos::Change;
 use crate::types::{
     AddEnv, Check, CheckFile, DropIn, EnvFile, EnvFiles, ErrorCode, FileText, MachineDefault,
     Problem, RemoveEnv, RemoveFile, SaveFile, said,
@@ -359,8 +361,13 @@ pub(crate) async fn check(
 pub(crate) async fn save(
     State(app): State<Arc<App>>,
     Path(machine): Path<String>,
-    Json(SaveFile { path, text, hash }): Json<SaveFile>,
-) -> Result<StatusCode, ApiError> {
+    Json(SaveFile {
+        path,
+        text,
+        hash,
+        message,
+    }): Json<SaveFile>,
+) -> Result<Response, ApiError> {
     let path = path_beside(&path)?;
     if path.is_drop_in() {
         readable(&text).map(|_| ()).map_err(unreadable)?;
@@ -370,6 +377,15 @@ pub(crate) async fn save(
     let based_on = hash.map(|hash| revision(&hash)).transpose()?;
     if based_on.is_none() {
         can_be_new(&app.machines.find(&machine)?.snapshot(), &path)?;
+    }
+    if let Some(message) = message {
+        let source = source(&app, &machine, &path)?;
+        let written = Change::Write {
+            path: source.path(&path)?,
+            based_on,
+            text,
+        };
+        return commit(&app, machine, source, vec![written], message).await;
     }
     let what = path.to_string();
     let work = {
@@ -385,7 +401,8 @@ pub(crate) async fn save(
             }
         }
     };
-    change(&app, machine, "save", what, work).await
+    let done = change(&app, machine, "save", what, work).await?;
+    Ok(done.into_response())
 }
 
 /// Env files have other rules for what can't be read.
@@ -404,13 +421,25 @@ fn of_env(why: ChangeError) -> ApiError {
 pub(crate) async fn remove(
     State(app): State<Arc<App>>,
     Path(machine): Path<String>,
-    Json(RemoveFile { path, hash }): Json<RemoveFile>,
-) -> Result<StatusCode, ApiError> {
+    Json(RemoveFile {
+        path,
+        hash,
+        message,
+    }): Json<RemoveFile>,
+) -> Result<Response, ApiError> {
     let path = path_beside(&path)?;
     if !path.is_drop_in() {
         return Err(bad(format!("{path} isn't a drop-in")));
     }
     let based_on = revision(&hash)?;
+    if let Some(message) = message {
+        let source = source(&app, &machine, &path)?;
+        let removed = Change::Remove {
+            path: source.path(&path)?,
+            based_on: Some(based_on),
+        };
+        return commit(&app, machine, source, vec![removed], message).await;
+    }
     let what = path.to_string();
     let work = {
         let (app, machine) = (app.clone(), machine.clone());
@@ -419,7 +448,8 @@ pub(crate) async fn remove(
             Ok(machine.remove_beside(&path, &based_on).await?)
         }
     };
-    change(&app, machine, "remove", what, work).await
+    let done = change(&app, machine, "remove", what, work).await?;
+    Ok(done.into_response())
 }
 
 #[cfg(test)]

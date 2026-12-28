@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use host::files::{FilePath, Tree};
 use host::systemd::{Action, Active, UnitState};
@@ -40,6 +41,8 @@ pub struct Sync<M> {
     machine: M,
     repo: Repo,
     notes: Notes,
+    /// Whether the server has said what it has.
+    asked: AtomicBool,
 }
 
 /// Puts a step to an error.
@@ -68,21 +71,17 @@ impl<M: Machine> Sync<M> {
             notes: Notes::new(settings.own_state()),
             settings,
             machine,
+            asked: AtomicBool::new(false),
         }
     }
 
     pub async fn run(&self) -> Outcome {
         let mut record = self.notes.record();
         let round = self.round(&record).await;
-        // What is in the way can be found before the server was asked, and after.
-        let asked = match &round {
-            Ok(_) => true,
-            Err(failure) => failure.step != Step::Fetch && failure.commit.is_some(),
-        };
         // Only people miss it if this doesn't work.
         if let Ok(head) = self.repo.head().await {
             let mut state = self.notes.state();
-            state.update(head, asked);
+            state.update(head, self.asked.load(Ordering::Relaxed));
             let _ = self.notes.set_state(&state);
         }
         let (outcome, saved) = match round {
@@ -133,18 +132,28 @@ impl<M: Machine> Sync<M> {
         let is_shown = link.as_deref() == Some(&*self.leads_to());
         let head = repo.commit("HEAD").await;
         let head = head.map_err(at(Step::Prepare, None))?;
-        if head.is_some() {
-            let edited = repo.edited().await.map_err(at(Step::Prepare, None))?;
-            if !edited.is_empty() {
-                let reason = format!(
-                    "these files were changed on this machine: {}",
-                    edited.join(", ")
-                );
-                return Err(Failure::new(Step::Prepare, None, reason));
+        let edited = match &head {
+            Some(_) => repo.edited().await.map_err(at(Step::Prepare, None))?,
+            None => Vec::new(),
+        };
+        let discarded = self.notes.take_discarded();
+        let kept = edited.iter().filter(|file| !discarded.contains(file));
+        let kept: Vec<_> = kept.cloned().collect();
+
+        let fetched = repo.fetch().await;
+        self.asked.store(fetched.is_ok(), Ordering::Relaxed);
+        if !kept.is_empty() {
+            // Those that are in the repository by now are no edits any more.
+            let kept = match &fetched {
+                Ok(new) => repo.differing(new, &kept).await,
+                Err(_) => Ok(kept),
+            };
+            let kept = kept.map_err(at(Step::Prepare, None))?;
+            if !kept.is_empty() {
+                return Err(Failure::edited(kept));
             }
         }
-
-        let new = repo.fetch().await.map_err(at(Step::Fetch, None))?;
+        let new = fetched.map_err(at(Step::Fetch, None))?;
         if let Some(head) = &head {
             self.refuse_own_commits(head, &new).await?;
         }
@@ -152,26 +161,47 @@ impl<M: Machine> Sync<M> {
         let was_refused = record.commit.as_ref().is_some_and(|failure| {
             failure.commit.as_ref() == Some(&new) && failure.step != Step::Start
         });
-        if is_there && is_shown || was_refused {
+        if edited.is_empty() && (is_there && is_shown || was_refused) {
             return Ok(Round::Nothing(new));
         }
+        // The edits go away all the same if the new commit can't be used.
+        if let Some(head) = head.clone().filter(|_| was_refused) {
+            let said = self.go_to(&head, Some(&head), &edited, link).await?;
+            println!("{said}");
+            return Ok(Round::Nothing(new));
+        }
+        let said = self.go_to(&new, head.as_deref(), &edited, link).await?;
+        Ok(Round::Changed(said))
+    }
 
+    /// From what is there now to a commit, without the edits.
+    async fn go_to(
+        &self,
+        new: &str,
+        head: Option<&str>,
+        edited: &[String],
+        link: Option<String>,
+    ) -> Result<String, Failure> {
+        let repo = &self.repo;
+        let is_shown = link.as_deref() == Some(&*self.leads_to());
         // If something else is shown so far, every file is another one.
-        let files = match &head {
-            Some(head) if is_shown => repo.changed(head, &new).await,
-            _ => repo.files(&new).await,
+        let files = match head {
+            Some(head) if is_shown => repo.changed(head, new).await,
+            _ => repo.files(new).await,
         };
-        let files = files.map_err(at(Step::Prepare, None))?;
+        let mut files = files.map_err(at(Step::Prepare, None))?;
+        files.extend(edited.iter().cloned());
         let copy = self.settings.own_state().join("next");
-        let copied = repo.copy(&new, &copy).await;
-        copied.map_err(at(Step::Prepare, Some(&new)))?;
-        let plan = self.plan(&new, &files, is_shown).await;
+        let copied = repo.copy(new, &copy).await;
+        copied.map_err(at(Step::Prepare, Some(new)))?;
+        let plan = self.plan(new, &files, is_shown).await;
         let removed = repo.remove_copy(&copy).await;
         let mut plan = plan?;
-        removed.map_err(at(Step::Prepare, Some(&new)))?;
-        plan.before = head;
+        removed.map_err(at(Step::Prepare, Some(new)))?;
+        plan.before = head.map(str::to_string);
         plan.link_before = link;
-        self.carry_out(&plan, false).await.map(Round::Changed)
+        plan.stash = !edited.is_empty();
+        self.carry_out(&plan, false).await
     }
 
     /// Where the link in the quadlet folder has to lead.
@@ -401,7 +431,7 @@ impl<M: Machine> Sync<M> {
             }
         }
 
-        let updated = match self.repo.put(&plan.commit, again).await {
+        let updated = match self.repo.put(&plan.commit, again || plan.stash).await {
             Ok(()) => self
                 .set_link(Some(&self.leads_to()))
                 .map_err(|e| format!("can't make the link: {e}")),
@@ -558,6 +588,7 @@ impl<M: Machine> Sync<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record::DISCARD;
     use crate::testing::{Origin, Place};
 
     /// A pod with a member, a container with an env file, and a volume.
@@ -886,6 +917,67 @@ mod tests {
         );
         fs::remove_file(place.settings.shown_at().join("a.container")).unwrap();
         place.done().await;
+    }
+
+    #[tokio::test]
+    async fn edits_that_are_in_the_repository_by_now() {
+        let place = synced().await;
+        let env = place.settings.shown_at().join("web.env");
+        fs::write(&env, "A=2").unwrap();
+        assert_eq!(place.failed().await.edited, ["web.env"]);
+        place.origin.hide(true);
+        assert_eq!(place.still_failing().await.edited, ["web.env"]);
+        place.origin.hide(false);
+        place
+            .origin
+            .commit(&[("web.env", "A=2"), ("off.container", "")]);
+        place.done().await;
+        // It hasn't had that file since it started.
+        assert_eq!(place.log(), ["check", "reload", "restart web"]);
+        assert_eq!(fs::read_to_string(env).unwrap(), "A=2");
+        assert!(place.done().await.starts_with("up to date at "));
+    }
+
+    #[tokio::test]
+    async fn edits_go_if_someone_says_so() {
+        let place = synced().await;
+        let there = |name: &str| place.settings.shown_at().join(name);
+        let edit = || {
+            fs::write(there("web.container"), "[Container]\nImage=localhost/x\n").unwrap();
+            fs::remove_file(there("off.container")).unwrap();
+        };
+        let discard = |files: &[&str]| {
+            let files = serde_json::to_string(files).unwrap();
+            fs::write(place.settings.own_state().join(DISCARD), files).unwrap();
+        };
+        edit();
+        discard(&["web.container"]);
+        assert_eq!(place.failed().await.edited, ["off.container"]);
+        assert!(!there("off.container").exists());
+        // It was asked for only once.
+        discard(&["off.container"]);
+        assert_eq!(place.failed().await.edited, ["web.container"]);
+        assert_eq!(place.log(), [""; 0]);
+        discard(&["off.container", "web.container"]);
+        place.done().await;
+        assert_eq!(place.log(), ["check", "reload", "restart web"]);
+        let text = fs::read_to_string(there("web.container")).unwrap();
+        assert_eq!(text, FILES[2].1);
+        assert!(there("off.container").exists());
+
+        // Also while the newest commit can't be used, which isn't tried again.
+        place
+            .origin
+            .commit(&[("web.container", "[Container]\nBroken=1\n")]);
+        let refused = place.failed().await;
+        edit();
+        place.failed().await;
+        place.log();
+        discard(&["off.container", "web.container"]);
+        assert_eq!(place.still_failing().await, refused);
+        assert_eq!(place.log(), ["check", "reload", "restart web"]);
+        let text = fs::read_to_string(there("web.container")).unwrap();
+        assert_eq!(text, FILES[2].1);
     }
 
     #[tokio::test]

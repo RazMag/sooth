@@ -57,7 +57,8 @@ Any change that breaks one of these is wrong, however convenient.
 | Host variables | `environment.d` | Unchanged |
 | Secrets, registry logins | podman | Unchanged |
 | Metadata podman has no key for | none | `[X-Sooth]` section, only if it is purely for display |
-| Machine list, login, listen address, GitHub push token | `config.toml` | `config.toml`, where sooth changes only `[[machines]]` and `backup_dir`; SSH details stay in `~/.ssh/config` |
+| Machine list, login, listen address | `config.toml` | `config.toml`, where sooth changes only `[[machines]]` and `backup_dir`; SSH details stay in `~/.ssh/config` |
+| Login for pushing to git | `github_token` in `config.toml` | Whatever git does for the user sooth runs as, or a key or token for one repository in `git/` beside `config.toml` |
 | Backup folder, if not `~/sooth-backups` | none | `config.toml`: `backups` of a machine, `backup_dir` for the one sooth runs on |
 | Volume backups | none | Plain `.tar` files in that folder |
 
@@ -187,7 +188,9 @@ Every change takes this path, whether from the editor, a button or an update:
    ends as "done" is not proof: a container that exits straight away reports it too, so
    read the unit's state afterwards.
 
-In a git folder, step 4 is a commit and push instead (section 5.2).
+In a git folder, step 4 is a commit and push instead (section 5.2). The same routes do
+that: with a `message` the change becomes a commit, and the answer is `{ commit }`. Without
+one, a change in such a folder is refused.
 
 ### 4.5 API
 
@@ -235,6 +238,11 @@ fails if the generated file is out of date.
 | `POST /api/updates/switch` | Another tag for containers on several machines: downloads the image, writes the file, restarts. An event stream says how far each one is |
 | `GET`, `POST /api/machines/{m}/syncs` | The folders that come from git, with the commit each is at and what went wrong; add one |
 | `PUT`, `DELETE .../syncs/{file}`, `POST .../syncs/{file}/run` | Change a sync or its schedule; remove it, with its containers if wanted; sync now |
+| `GET`, `POST .../syncs/{file}/edits` | What was changed on the machine, with both versions; commit or discard it. `conflict` if it isn't what was looked at any more |
+| `GET`, `PUT .../syncs/{file}/access` | Whether sooth can push there; make a key for it, take a token, or forget them. The token never comes back |
+| `POST /api/machines/{m}/commits/look` | A file as the repository has it now, and whether sooth could push |
+| `GET /api/machines/{m}/commits/{commit}` | How bringing that commit to the machine went. 202 if it takes longer than 45 s: ask again |
+| `GET .../units/{file}/history` | The commits that changed a quadlet, with the text before and after |
 | `POST .../syncs/key` | The public half of a key that is a podman secret. Makes a new one if asked to. The other half never leaves the machine |
 
 Errors share one shape: `{ code, message, details }`. State-changing requests
@@ -326,9 +334,7 @@ These two files are the only list of syncs. Any container with `SYNC_REMOTE` and
 podman secret; sooth shows the public half, to be added at the git server. Changing a sync
 changes only these lines of its quadlet. Removing one leaves the checkout and the secret,
 because containers may keep data in there; the folder and its containers go only if
-asked to. Until sooth can commit, it refuses changes to quadlets and drop-ins in a folder
-from git, or the next sync would find local edits. Env files can still be changed, because
-many are only on the machine.
+asked to.
 
 Podman makes secrets readable for everyone in the container, and `ssh` refuses a key like
 that. So the sync gives it a copy of its own, in memory, for as long as it fetches.
@@ -342,7 +348,9 @@ section; only the timer is enabled. The interval can be changed per folder.
 
 **What a sync does.** `sooth-sync` talks to systemd through the mounted bus:
 
-1. Refuse to go on if there are local edits.
+1. Refuse to go on if there are local edits, and record which files. Files that someone
+   chose to discard, listed in `discard.json`, are put back first, if they are still what
+   that person has seen.
 2. Fetch, and list what changed, without touching the files.
 3. **Check** the new version in a staged copy with the machine's own generator.
 4. **Pull** images that changed or are new, while the old containers still run.
@@ -413,20 +421,32 @@ user, so the guide says to protect the branch it follows.
 
 **Editing.**
 
-1. sooth keeps its own clone in `~/.cache/sooth`, which can be deleted freely.
+1. sooth keeps its own clone of each repository in `~/.cache/sooth/git`, which can be
+   deleted freely. It's bare: a commit is made from the changed files alone.
 2. Save commits there with an editable message and pushes. Only sooth needs push
-   access.
-3. If the push is refused, rebase once. If that conflicts, show both sides. Never
-   force-push.
-4. sooth starts the sync service on every machine using that folder and shows
-   each result. No machine changes until the push has succeeded.
+   access. It's asked for when the file is unlocked, not after the work is done.
+3. If someone else has pushed, the change is made again on top of theirs, up to three
+   times. If they have changed the same file, that's a conflict and both versions are
+   shown. Lines are never merged, and nothing is ever forced.
+4. sooth has the machine whose file was edited sync, and shows how that went. No machine
+   changes until the push has succeeded. Others that use the folder follow by their timer,
+   until sooth knows which they are.
 5. systemd ignores a start request while that sync is already running, and the
    running one may have fetched before the push. So sooth waits for it to finish,
    compares the machine's commit with the pushed one, and starts it again if they
    differ.
 
-**Edits made on the machine** show as "changed on nas", with **Commit** or
-**Discard**.
+An env file is committed if it's in the repository. If not, it's only on the machine and
+written there as in any other folder, because it may hold passwords. A quadlet can be moved
+within its synced folder, not into or out of it.
+
+**Logging in.** Git does for sooth what it does for the user it runs as. For a repository
+where that isn't enough, sooth makes a key or takes a token, just for this repository, in
+`git/` beside `config.toml` (mode 600). The key's public half goes to the git server, with
+write access. This isn't the machine's own key, which only has to read.
+
+**Edits made on the machine** show at the sync, with both versions, and **Commit** or
+**Discard**. Only what somebody has looked at is committed or discarded.
 
 ### 5.3 Updates
 
@@ -727,8 +747,9 @@ across two machines.
       removed containers, env files and mounted folders, a commit podman rejects, no network,
       an image that doesn't exist, one that doesn't start, and a sync stopped half way.
 - [x] Setting it up in sooth: quadlet, timer, key, state and "Sync now" for each machine.
-- [ ] Edit, commit, push, apply; conflicts; changes made on a machine; history.
-- [ ] One repository serving several machines.
+- [x] Edit, commit, push, apply; conflicts; changes made on a machine; history.
+      Tried with real podman and a repository over SSH, logging in with a key made by sooth.
+- [ ] One repository serving several machines: after a push, sync all that use the folder.
 
 **Done when** an edit in sooth reaches two machines through git, a push from
 elsewhere arrives with sooth stopped, and a broken quadlet pushed from elsewhere
@@ -746,6 +767,7 @@ next commit.
     `ExposeHostPort=` in the quadlet, or in the repository for git folders.
   - Git syncs: from `[[git_syncs]]` to a sync set up in v2, including deploy keys
     and what to do with the old checkout and any uncommitted edits in it.
+  - `github_token`: no longer read. Set up sooth's login for each repository instead.
   - Pinned tags: moving to series tags and turning on the update timer.
   - Pages that moved or went away, and where each task is done now.
   - `config.toml`: which settings carry over and which are ignored.

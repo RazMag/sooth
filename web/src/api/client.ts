@@ -1,9 +1,78 @@
 // Requests to the server. No Svelte here.
 
 import type {
-  Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, AddMachine, AddSync, Alerts, AlertTarget, Answers, ApiError, BackupEvent, BackupFile, BackupFolder, Backups, BackUp, Check, CheckFile, CheckRequest, Create, EnvFiles,
-  ErrorCode, GitSync, HostKey, ImageUpdates, LogOut, MachineDefault, Move, Named, Place, PublicKey, RegistryLogin, Remove, RemoveEnv, RemoveFile, RemoveFolder, RemoveSync, RenameFolder, Restore, Save,
-  SaveFile, SecretValue, SeriesCheck, SetAlerts, SetSync, SetUpdateTimer, SetValue, SshAddress, Suggestion, Switch, SwitchEvent, SwitchRequest, SyncKey, Tested, Timer, TrustKey, UnitDetails, UnitName, UpdateSuggestion, Usage, VolumeSize, WantedUpdates,
+  Action,
+  ActionRequest,
+  ActionResult,
+  ActionsRequest,
+  AddEnv,
+  AddMachine,
+  AddSync,
+  Alerts,
+  AlertTarget,
+  Answers,
+  ApiError,
+  BackUp,
+  BackupEvent,
+  BackupFile,
+  BackupFolder,
+  Backups,
+  Brought,
+  Check,
+  CheckFile,
+  CheckRequest,
+  Committed,
+  Create,
+  EnvFiles,
+  ErrorCode,
+  GitAccess,
+  GitChange,
+  GitSync,
+  HostKey,
+  ImageUpdates,
+  InGit,
+  LocalEdit,
+  LogOut,
+  LookInGit,
+  MachineDefault,
+  Move,
+  Named,
+  Place,
+  PublicKey,
+  RegistryLogin,
+  Remove,
+  RemoveEnv,
+  RemoveFile,
+  RemoveFolder,
+  RemoveSync,
+  RenameFolder,
+  Restore,
+  Save,
+  SaveFile,
+  SecretValue,
+  SeriesCheck,
+  SetAlerts,
+  SetGitAccess,
+  SetSync,
+  SettleEdits,
+  SetUpdateTimer,
+  SetValue,
+  SshAddress,
+  Suggestion,
+  Switch,
+  SwitchEvent,
+  SwitchRequest,
+  SyncFailure,
+  SyncKey,
+  Tested,
+  Timer,
+  TrustKey,
+  UnitDetails,
+  UnitName,
+  UpdateSuggestion,
+  Usage,
+  VolumeSize,
+  WantedUpdates,
 } from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
@@ -62,10 +131,17 @@ export async function checkUnit(machine: string, file: string, text: string, pla
   return (await call("POST", `${unitPath(machine, file)}/check`, body)).json();
 }
 
+/** For changes to files that can come from git. Only then there is a message, and what
+ *  comes back is the commit. It's pushed, but the machine doesn't have it yet. */
+async function change(method: string, path: string, body: unknown): Promise<string | undefined> {
+  const answer = await call(method, path, body);
+  return answer.status === 200 ? ((await answer.json()) as Committed).commit : undefined;
+}
+
 /** `hash` is that of the text it's based on. Fails with `conflict` if the file
  *  has another one by now. */
-export const saveUnit = (machine: string, file: string, text: string, hash: string) =>
-  call("PUT", unitPath(machine, file), { text, hash } satisfies Save);
+export const saveUnit = (machine: string, file: string, text: string, hash: string, message?: string) =>
+  change("PUT", unitPath(machine, file), { text, hash, message } satisfies Save);
 
 /** A container's quadlet, and what it would be if it said that it answers on this port, or
  *  didn't. Writes nothing. */
@@ -75,15 +151,15 @@ export async function suggestAnswer(machine: string, file: string, port: string,
 
 /** Fails with `exists` if the name is taken. */
 export const createUnit = (machine: string, unit: Create) =>
-  call("POST", `${machinePath(machine)}/units`, unit);
+  change("POST", `${machinePath(machine)}/units`, unit);
 
-export const moveUnit = (machine: string, file: string, folder: string, hash: string) =>
-  call("POST", `${unitPath(machine, file)}/move`, { folder, hash } satisfies Move);
+export const moveUnit = (machine: string, file: string, folder: string, hash: string, message?: string) =>
+  change("POST", `${unitPath(machine, file)}/move`, { folder, hash, message } satisfies Move);
 
 /** Stops it first. Fails with `inUse` if other quadlets need it. `own` is for
  *  what is only about it, as `UnitDetails` lists it. */
-export const removeUnit = (machine: string, file: string, hash: string, own: boolean) =>
-  call("DELETE", unitPath(machine, file), { hash, own } satisfies Remove);
+export const removeUnit = (machine: string, file: string, hash: string, own: boolean, message?: string) =>
+  change("DELETE", unitPath(machine, file), { hash, own, message } satisfies Remove);
 
 export async function envFiles(machine: string, file: string): Promise<EnvFiles> {
   return (await call("GET", `${unitPath(machine, file)}/env`)).json();
@@ -103,7 +179,7 @@ export async function checkFile(machine: string, file: CheckFile): Promise<Check
 }
 
 /** Writes a drop-in or an env file. */
-export const saveFile = (machine: string, file: SaveFile) => call("PUT", `${machinePath(machine)}/files`, file);
+export const saveFile = (machine: string, file: SaveFile) => change("PUT", `${machinePath(machine)}/files`, file);
 
 /** The drop-ins for many quadlets of a machine. */
 export async function machineDefaults(machine: string): Promise<MachineDefault[]> {
@@ -182,8 +258,8 @@ export const removeAlerts = (machine: string) => call("DELETE", `${machinePath(m
 export const testAlerts = (machine: string) => call("POST", `${machinePath(machine)}/alerts/test`);
 
 /** Removes a drop-in. */
-export const removeFile = (machine: string, { path, hash }: RemoveFile) =>
-  call("DELETE", `${machinePath(machine)}/files`, { path, hash } satisfies RemoveFile);
+export const removeFile = (machine: string, { path, hash, message }: RemoveFile) =>
+  change("DELETE", `${machinePath(machine)}/files`, { path, hash, message } satisfies RemoveFile);
 
 /** What another name for a folder would do to its services. */
 export async function checkFolder(machine: string, change: RenameFolder): Promise<Check> {
@@ -311,3 +387,39 @@ export const reconnect = (machine: string) =>
 
 export const logIn = (password: string) => call("POST", "/api/session", { password });
 export const logOut = () => call("DELETE", "/api/session");
+
+/** Waits until the machine has a commit, or says why it hasn't. Null if all is well. */
+export async function broughtCommit(machine: string, commit: string): Promise<SyncFailure | null> {
+  for (;;) {
+    const answer = await call("GET", `${machinePath(machine)}/commits/${commit}`);
+    if (answer.status === 200) return ((await answer.json()) as Brought).failure;
+  }
+}
+
+/** A file as the repository has it now, and whether sooth can push. */
+export async function lookInGit(machine: string, path: string): Promise<InGit> {
+  return (await call("POST", `${machinePath(machine)}/commits/look`, { path } satisfies LookInGit)).json();
+}
+
+/** The commits that changed a quadlet, newest first. */
+export async function unitHistory(machine: string, file: string): Promise<GitChange[]> {
+  return (await call("GET", `${unitPath(machine, file)}/history`)).json();
+}
+
+/** What was changed on the machine in a folder from git. */
+export async function localEdits(machine: string, sync: string): Promise<LocalEdit[]> {
+  return (await call("GET", `${syncPath(machine, sync)}/edits`)).json();
+}
+
+/** Commits them if there is a message, or discards them. Comes back once it's committed, or
+ *  once the machine has synced without them. */
+export const settleEdits = (machine: string, sync: string, edits: SettleEdits) =>
+  change("POST", `${syncPath(machine, sync)}/edits`, edits);
+
+/** Tries whether sooth can push. */
+export async function gitAccess(machine: string, sync: string): Promise<GitAccess> {
+  return (await call("GET", `${syncPath(machine, sync)}/access`)).json();
+}
+
+export const setGitAccess = (machine: string, sync: string, access: SetGitAccess) =>
+  call("PUT", `${syncPath(machine, sync)}/access`, access);

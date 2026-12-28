@@ -17,10 +17,12 @@ use crate::alerts;
 use crate::auth::{Attempts, Sessions, is_password};
 use crate::backups;
 use crate::beside;
+use crate::commits;
 use crate::error::ApiError;
 use crate::events::events;
 use crate::folders;
 use crate::machines;
+use crate::repos::Repos;
 use crate::ssh;
 use crate::supplies;
 use crate::switch;
@@ -42,6 +44,7 @@ const CSRF_HEADER: &str = "x-sooth-csrf";
 pub struct App {
     pub(crate) machines: Machines,
     pub(crate) sessions: Sessions,
+    pub(crate) repos: Repos,
     pub(crate) shutdown: CancellationToken,
     attempts: Attempts,
     password_hash: String,
@@ -53,6 +56,7 @@ impl App {
     pub fn new(config: &Config, machines: Machines, shutdown: CancellationToken) -> Self {
         Self {
             machines,
+            repos: Repos::new(&config.path),
             sessions: Sessions::new(Duration::from_secs(config.session_idle_timeout_secs)),
             shutdown,
             attempts: Attempts::default(),
@@ -144,6 +148,23 @@ pub fn router(app: Arc<App>) -> Router {
             put(syncs::set).delete(syncs::remove),
         )
         .route("/api/machines/{machine}/syncs/{file}/run", post(syncs::run))
+        .route(
+            "/api/machines/{machine}/syncs/{file}/edits",
+            get(commits::edits).post(commits::settle),
+        )
+        .route(
+            "/api/machines/{machine}/syncs/{file}/access",
+            get(commits::access).put(commits::set_access),
+        )
+        .route("/api/machines/{machine}/commits/look", post(commits::look))
+        .route(
+            "/api/machines/{machine}/commits/{commit}",
+            get(commits::brought),
+        )
+        .route(
+            "/api/machines/{machine}/units/{file}/history",
+            get(commits::history),
+        )
         .route(
             "/api/machines/{machine}/backups",
             get(backups::read)

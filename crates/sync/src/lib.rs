@@ -9,6 +9,7 @@
 
 mod git;
 mod machine;
+pub mod mirror;
 mod plan;
 mod record;
 mod settings;

@@ -23,8 +23,10 @@ use crate::App;
 use crate::api::Json;
 use crate::auth::Session;
 use crate::beside::{bad, drop_ins, not_edited, own, own_at};
+use crate::commits::{commit, source};
 use crate::error::ApiError;
 use crate::events::respond;
+use crate::repos::Change;
 use crate::types::{
     Action, ActionRequest, ActionResult, ActionsRequest, Answers, Check, CheckRequest, Create,
     ErrorBody, ErrorCode, FileText, LogEvent, Move, Place, Problem, Remove, Save, Suggestion,
@@ -95,10 +97,7 @@ pub(crate) async fn answers(
     address: Address,
     Json(wanted): Json<Answers>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (machine, live) = find(&app, &address)?;
-    if let Some(folder) = machine.snapshot().synced(live.unit.folder.as_str()) {
-        return Err(ChangeError::Synced(folder).into());
-    }
+    let (_, live) = find(&app, &address)?;
     let headers = [(header::CACHE_CONTROL, "no-store")];
     Ok((headers, axum::Json(suggest(&live, &wanted)?)))
 }
@@ -242,14 +241,27 @@ pub(crate) async fn check(
 pub(crate) async fn save(
     State(app): State<Arc<App>>,
     address: Address,
-    Json(Save { text, hash }): Json<Save>,
-) -> Result<StatusCode, ApiError> {
+    Json(Save {
+        text,
+        hash,
+        message,
+    }): Json<Save>,
+) -> Result<Response, ApiError> {
     let (_, live) = find(&app, &address)?;
     readable(&text).map_err(unreadable)?;
     let based_on = revision(&hash)?;
     let path = FilePath::of(&live.unit);
     let Path((machine, _)) = address;
-    change(
+    if let Some(message) = message {
+        let source = source(&app, &machine, &path)?;
+        let written = Change::Write {
+            path: source.path(&path)?,
+            based_on: Some(based_on),
+            text,
+        };
+        return commit(&app, machine, source, vec![written], message).await;
+    }
+    let done = change(
         &app.clone(),
         machine.clone(),
         "save",
@@ -259,15 +271,21 @@ pub(crate) async fn save(
             Ok(machine.save(&path, &text, Some(&based_on)).await?)
         },
     )
-    .await
+    .await?;
+    Ok(done.into_response())
 }
 
 /// Writes a new quadlet, under the same rules as [`save`]. Starts nothing.
 pub(crate) async fn create(
     State(app): State<Arc<App>>,
     Path(machine): Path<String>,
-    Json(Create { file, folder, text }): Json<Create>,
-) -> Result<StatusCode, ApiError> {
+    Json(Create {
+        file,
+        folder,
+        text,
+        message,
+    }): Json<Create>,
+) -> Result<Response, ApiError> {
     let snapshot = app.machines.find(&machine)?.snapshot();
     let mut unit = new_unit(&snapshot, &file, &folder)?;
     unit.file = readable(&text).map_err(unreadable)?;
@@ -279,7 +297,16 @@ pub(crate) async fn create(
         return Err(ApiError::new(ErrorCode::Exists, message));
     }
     let path = FilePath::of(&unit);
-    change(
+    if let Some(message) = message {
+        let source = source(&app, &machine, &path)?;
+        let written = Change::Write {
+            path: source.path(&path)?,
+            based_on: None,
+            text,
+        };
+        return commit(&app, machine, source, vec![written], message).await;
+    }
+    let done = change(
         &app.clone(),
         machine.clone(),
         "create",
@@ -295,7 +322,8 @@ pub(crate) async fn create(
             }
         },
     )
-    .await
+    .await?;
+    Ok(done.into_response())
 }
 
 /// Puts the file into another folder, with those that are only about it. What it
@@ -303,8 +331,12 @@ pub(crate) async fn create(
 pub(crate) async fn relocate(
     State(app): State<Arc<App>>,
     address: Address,
-    Json(Move { folder, hash }): Json<Move>,
-) -> Result<StatusCode, ApiError> {
+    Json(Move {
+        folder,
+        hash,
+        message,
+    }): Json<Move>,
+) -> Result<Response, ApiError> {
     let (machine, live) = find(&app, &address)?;
     let snapshot = machine.snapshot();
     let to = moved(&snapshot, &live.unit, &folder)?;
@@ -312,7 +344,21 @@ pub(crate) async fn relocate(
     let based_on = revision(&hash)?;
     let path = FilePath::of(&live.unit);
     let Path((machine, _)) = address;
-    change(
+    if let Some(message) = message {
+        let source = source(&app, &machine, &path)?;
+        let all = [((path, to), Some(based_on))].into_iter();
+        let all = all.chain(along.into_iter().map(|one| (one, None)));
+        let moves = all.map(|((from, to), based_on)| {
+            Ok(Change::Move {
+                from: source.path(&from)?,
+                to: source.path(&to)?,
+                based_on,
+            })
+        });
+        let moves = moves.collect::<Result<_, ApiError>>()?;
+        return commit(&app, machine, source, moves, message).await;
+    }
+    let done = change(
         &app.clone(),
         machine.clone(),
         "move",
@@ -322,15 +368,20 @@ pub(crate) async fn relocate(
             Ok(machine.move_to(&path, &to, &based_on, &along).await?)
         },
     )
-    .await
+    .await?;
+    Ok(done.into_response())
 }
 
 /// Stops the service and removes the file, unless another quadlet needs it.
 pub(crate) async fn remove(
     State(app): State<Arc<App>>,
     address: Address,
-    Json(Remove { hash, own: with }): Json<Remove>,
-) -> Result<StatusCode, ApiError> {
+    Json(Remove {
+        hash,
+        own: with,
+        message,
+    }): Json<Remove>,
+) -> Result<Response, ApiError> {
     let (machine, live) = find(&app, &address)?;
     let snapshot = machine.snapshot();
     let users = users(&snapshot, &live.whole);
@@ -345,7 +396,21 @@ pub(crate) async fn remove(
         false => Vec::new(),
     };
     let Path((machine, _)) = address;
-    change(
+    if let Some(message) = message {
+        let source = source(&app, &machine, &path)?;
+        let all = [(path, Some(based_on))].into_iter();
+        // What isn't in the repository stays on the machine.
+        let all = all.chain(along.into_iter().map(|one| (one, None)));
+        let all = all.map(|(path, based_on)| {
+            Ok(Change::Remove {
+                path: source.path(&path)?,
+                based_on,
+            })
+        });
+        let all = all.collect::<Result<_, ApiError>>()?;
+        return commit(&app, machine, source, all, message).await;
+    }
+    let done = change(
         &app.clone(),
         machine.clone(),
         "remove",
@@ -355,7 +420,8 @@ pub(crate) async fn remove(
             Ok(machine.remove(&live, &based_on, &along).await?)
         },
     )
-    .await
+    .await?;
+    Ok(done.into_response())
 }
 
 /// Does the work in a task of its own, so that it's also finished if the browser

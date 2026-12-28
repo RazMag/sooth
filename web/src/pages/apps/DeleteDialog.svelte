@@ -2,20 +2,26 @@
   import { removeUnit, unitDetails } from "../../api/client.ts";
   import type { Unit, UnitDetails } from "../../api/types.ts";
   import { router, type UnitAddress } from "../../router.svelte.ts";
+  import { commits } from "../../state/commits.svelte.ts";
   import { nameOf } from "../../status.ts";
   import { STARTS } from "../../templates.ts";
   import Button from "../../ui/Button.svelte";
   import Dialog from "../../ui/Dialog.svelte";
+  import BehindHint from "./BehindHint.svelte";
+  import CommitNotice from "./CommitNotice.svelte";
   import { filters } from "./filters.svelte.ts";
+  import MessageField from "./MessageField.svelte";
   import ProblemNotice from "./ProblemNotice.svelte";
   import UnitLinks from "./UnitLinks.svelte";
 
   interface Props {
     address: UnitAddress;
     unit: Unit;
+    /** The folder from git that it's in. */
+    synced?: string;
     close: () => void;
   }
-  let { address, unit, close }: Props = $props();
+  let { address, unit, synced, close }: Props = $props();
 
   let details = $state.raw<UnitDetails>();
   let problem = $state.raw<Error>();
@@ -33,6 +39,10 @@
   const dropIns = $derived(!all && own.some((path) => path.endsWith(".conf")));
   const used = $derived(details ? details.usedBy.length > 0 : false);
 
+  // svelte-ignore state_referenced_locally
+  let message = $state(`Delete ${unit.file}`);
+  let commit = $state.raw<string>();
+
   // Asked now: what uses it isn't in the event stream.
   async function look() {
     try {
@@ -48,9 +58,14 @@
     busy = true;
     problem = undefined;
     try {
-      await removeUnit(address.machine, unit.file, details.hash, all);
+      commit = await removeUnit(address.machine, unit.file, details.hash, all, synced === undefined ? undefined : message);
+      if (commit && !(await commits.follow(address.machine, commit))) {
+        busy = false;
+        return;
+      }
       close();
-      router.go(filters.list);
+      // It takes a while with git, and one can be elsewhere by then.
+      if (router.unit?.machine === address.machine && router.unit.file === unit.file) router.go(filters.list);
     } catch (e) {
       problem = e as Error;
       // It may have changed. Pressing again is then about what is there now.
@@ -61,14 +76,23 @@
 </script>
 
 <Dialog title={used ? `${name} is still in use` : `Delete ${name}?`} {close} {busy}>
-  {#if used && details}
+  {#if commit}
+    <div role="status"><CommitNotice machine={address.machine} {commit} /></div>
+  {:else if used && details}
     <p>These use it and wouldn't start again without it. Change or delete them first.</p>
     <UnitLinks machine={address.machine} files={details.usedBy} onclick={close} />
   {:else}
-    <p>
-      {runs ? `${name} is stopped first. ` : ""}The file <span class="font-mono text-label wrap-anywhere">{path}</span> is removed from {address.machine}. This
-      can't be undone.
-    </p>
+    {#if synced === undefined}
+      <p>
+        {runs ? `${name} is stopped first. ` : ""}The file <span class="font-mono text-label wrap-anywhere">{path}</span> is removed from {address.machine}. This
+        can't be undone.
+      </p>
+    {:else}
+      <p>
+        The file <span class="font-mono text-label wrap-anywhere">{path}</span> is removed from the repository. Then
+        {address.machine} stops {name} and removes it, and so does every other machine that uses this folder.
+      </p>
+    {/if}
     {#if unit.kind === "volume"}
       <p>The data stays: podman keeps the volume itself.</p>
     {:else if unit.kind === "container"}
@@ -82,18 +106,23 @@
       <ul class="ml-7 font-mono text-label wrap-anywhere">
         {#each own as path}<li>{path}</li>{/each}
       </ul>
+      {#if synced !== undefined}<p>What isn't in the repository stays on {address.machine}.</p>{/if}
       {#if dropIns}<p>Drop-ins that stay would apply to a new quadlet of the same name.</p>{/if}
     {/if}
-    {#if !unit.state}
+    {#if synced !== undefined}<MessageField bind:value={message} />{/if}
+    {#if !unit.state && synced === undefined}
       <p>Sooth can't stop anything that was started from it. Do that first.</p>
     {/if}
   {/if}
   {#if problem}<ProblemNotice title="Can't delete {name}" {problem} />{/if}
+  {#if synced !== undefined}<BehindHint machine={address.machine} {problem} />{/if}
 
   {#snippet buttons()}
-    <Button onclick={close} disabled={busy}>{used ? "Close" : "Cancel"}</Button>
-    {#if !used}
-      <Button look="danger" onclick={remove} {busy} disabled={!details}>{busy ? "Deleting…" : "Delete"}</Button>
+    <Button onclick={close} disabled={busy && !commit}>{used || commit ? "Close" : "Cancel"}</Button>
+    {#if !used && !(commit && !busy)}
+      <Button look="danger" onclick={remove} {busy} disabled={!details || (synced !== undefined && !message.trim())}>
+        {busy ? "Deleting…" : "Delete"}
+      </Button>
     {/if}
   {/snippet}
 </Dialog>

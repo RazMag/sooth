@@ -606,3 +606,29 @@ async fn trying_an_address() {
         assert_eq!(error(refused).await, is(400, "badRequest"), "{path}");
     }
 }
+
+#[tokio::test]
+async fn what_comes_from_git() {
+    let server = Server::start();
+    let cookie = server.cookie().await;
+    let machine = "/api/machines/local";
+    for path in [
+        "/syncs/media-sync.container/edits",
+        "/syncs/media-sync.container/access",
+        "/commits/0123456789abcdef",
+        "/units/web.container/history",
+    ] {
+        let path = format!("{machine}{path}");
+        assert_eq!(
+            error(server.get(&path, "").await).await,
+            is(401, "notLoggedIn")
+        );
+        let nothing = error(server.get(&path, &cookie).await).await;
+        assert_eq!(nothing, is(404, "notFound"), "{path}");
+    }
+    let look = format!("{machine}/commits/look");
+    for path in ["web.container", "../web.container"] {
+        let asked = server.send("POST", &look, &cookie, json!({ "path": path }));
+        assert_eq!(error(asked.await).await, is(400, "badRequest"), "{path}");
+    }
+}

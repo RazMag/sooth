@@ -78,7 +78,7 @@
           }}
         />
       {:else}
-        <SyncCard {machine} {old} {sync} run={() => run(sync.file)} change={() => (changing = sync.file)} remove={() => (removing = sync)} />
+        <SyncCard {machine} {old} {sync} run={() => run(sync.file)} {reload} change={() => (changing = sync.file)} remove={() => (removing = sync)} />
       {/if}
     {:else}
       {#if !adding}<p class="text-muted">There are none so far.</p>{/if}

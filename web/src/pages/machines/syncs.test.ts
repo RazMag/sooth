@@ -12,7 +12,7 @@ const sync = (more: Partial<GitSync> = {}): GitSync => ({
   file: "media-sync.container", folder: "media", remote: "https://git.example.org/a", branch: "main", path: "", secret: null,
   timer: at("*-*-* *:00/5:00"), commit: COMMIT, asked: 0, failures: [], ...more,
 });
-const failure = (more: Partial<SyncFailure>): SyncFailure => ({ step: "check", commit: "b".repeat(40), reason: "no", since: 0, again: false, ...more });
+const failure = (more: Partial<SyncFailure>): SyncFailure => ({ step: "check", commit: "b".repeat(40), reason: "no", since: 0, again: false, edited: [], ...more });
 const unit = (active: string, syncs: string | null = "media") =>
   ({ file: "media-sync.container", syncs, state: { active, sub: "", loaded: true } }) as Unit;
 

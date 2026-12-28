@@ -1,6 +1,8 @@
-import { addEnv, checkFile, checkUnit, createUnit, Problem, saveFile, saveUnit } from "../api/client.ts";
-import type { Check, Conflict, FileText, MachineDefault, Suggestion } from "../api/types.ts";
+import { addEnv, checkFile, checkUnit, createUnit, lookInGit, Problem, saveFile, saveUnit } from "../api/client.ts";
+import type { Check, Conflict, FileText, InGit, MachineDefault, Suggestion } from "../api/types.ts";
 import { machineHref, NEW, router, unitHref, unitOf, type UnitAddress } from "../router.svelte.ts";
+import { syncedFolder, syncOf } from "../syncs.ts";
+import { machines } from "./machines.svelte.ts";
 
 /** How long nothing has to be typed before the text is checked. */
 const PAUSE = 500;
@@ -27,6 +29,17 @@ interface Shared extends Pick<MachineDefault, "path" | "kind" | "beginning"> {
   quadlet?: undefined;
 }
 
+/** What git has of the file that is being edited, in a folder that comes from there. */
+export interface FromGit {
+  folder: string;
+  /** The quadlet of the sync. */
+  sync: string;
+  /** Undefined until the server with the repository has answered. */
+  found?: InGit;
+  /** Why it couldn't even be asked. */
+  problem?: Error;
+}
+
 /** The tab each kind of file is edited in. */
 const TAB = { env: "env", dropIn: "drop-ins", default: "defaults" };
 
@@ -41,6 +54,7 @@ class Edit {
   #checked = $state.raw<Checked>();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #checking = false;
+  #git = $state.raw<FromGit>();
   /** Texts the file had before. The page can hear of them late. */
   #past = new Set<string>();
 
@@ -54,11 +68,25 @@ class Edit {
   newer = $state.raw<FileText | null>();
   /** Someone tried to leave. */
   held = $state(false);
+  /** For the commit. */
+  message = $state("");
+  /** What was committed, once it's saved. */
+  commit = $state.raw<string>();
+  /** The text began with the repository's version, because the machine has another one. */
+  ahead = $state(false);
+  /** Goes up when the text was replaced by another one than what was typed. */
+  opened = $state(0);
 
   readonly changed = $derived(this.#at !== undefined && this.text !== this.base.text);
   readonly at = $derived(this.#at);
   /** Undefined if it's the quadlet itself. */
   readonly beside = $derived(this.#beside);
+  /** Undefined if its folder doesn't come from git. */
+  readonly git = $derived(this.#git);
+  /** Whether saving it makes a commit. An env file can be only on the machine. */
+  readonly inGit = $derived(this.#git !== undefined && (this.#beside?.what !== "env" || !!this.#git.found?.file));
+  /** Whether nobody knows yet what the repository has. */
+  readonly looking = $derived(this.#git !== undefined && !this.#git.found && !this.#git.problem);
   /** Where a new quadlet goes. Undefined for any other file. */
   readonly folder = $derived(this.#folder);
   readonly isNew = $derived(this.#new);
@@ -94,8 +122,9 @@ class Edit {
 
   /** Begins with a change that sooth suggests, and its review. `harmless` is
    *  one that what runs doesn't notice. */
-  suggest(unit: UnitAddress, { text, hash, suggested }: Suggestion, { harmless = true } = {}) {
+  suggest(unit: UnitAddress, { text, hash, suggested }: Suggestion, { harmless = true, message }: { harmless?: boolean; message?: string } = {}) {
     this.begin(unit, { text, hash });
+    if (message) this.message = message;
     this.text = suggested;
     if (harmless) this.#harmless = suggested;
     this.review();
@@ -135,18 +164,64 @@ class Edit {
     this.#new = isNew;
     this.base = { text, hash };
     this.text = text;
+    this.commit = undefined;
+    const path = beside?.path ?? (folder ? `${folder}/${unit.file}` : this.#pathOf(unit));
+    this.message = `${isNew ? "Add" : "Change"} ${path.split("/").at(-1)}`;
+    void this.look();
     void this.#check();
+  }
+
+  #pathOf({ machine, file }: UnitAddress): string {
+    const unit = machines.all.find(({ id }) => id === machine)?.units.find((unit) => unit.file === file);
+    return unit?.folder ? `${unit.folder}/${file}` : file;
+  }
+
+  /** Asks the repository what it has, if the file is from one. */
+  async look() {
+    const at = this.#at!;
+    const path = this.#beside?.path ?? (this.#folder ? `${this.#folder}/${at.file}` : this.#pathOf(at));
+    const machine = machines.all.find(({ id }) => id === at.machine);
+    const folder = machine && syncedFolder(machine, path);
+    if (folder === undefined) return;
+    const git = { folder, sync: syncOf(machine!, folder)!.file };
+    this.#git = git;
+    let found: Partial<FromGit>;
+    try {
+      found = { found: await lookInGit(at.machine, path) };
+    } catch (e) {
+      found = { problem: e as Error };
+    }
+    // Something else is being edited by now.
+    if (this.#git !== git) return;
+    this.#git = { ...git, ...found };
+    if (found.found?.reached && !this.isNew) this.#compare(found.found.file);
+  }
+
+  /** What counts is what the repository has. The machine can be behind. */
+  #compare(there: FileText | null) {
+    if (there?.hash === this.base.hash) return;
+    if (!there) {
+      // An env file is often only on the machine.
+      if (this.#beside?.what !== "env") this.newer = null;
+    } else if (this.changed) this.#differs(there);
+    else {
+      this.base = { text: there.text, hash: there.hash };
+      this.text = there.text;
+      this.ahead = true;
+      this.opened++;
+      void this.#check();
+    }
   }
 
   close() {
     clearTimeout(this.#timer);
     this.#past.clear();
-    this.#at = this.#beside = this.#folder = this.#checked = this.#harmless = this.failure = this.newer = undefined;
+    this.#at = this.#beside = this.#folder = this.#checked = this.#harmless = this.#git = this.failure = this.newer = undefined;
     this.#new = false;
     this.base = { text: "", hash: "" };
     this.text = "";
     this.step = "write";
-    this.saving = this.held = false;
+    this.saving = this.held = this.ahead = false;
   }
 
   change(text: string) {
@@ -174,6 +249,8 @@ class Edit {
 
   /** What the page has just read, or null if the file is gone. */
   seen(now: FileText | null) {
+    // What it's compared with is in the repository then.
+    if (this.inGit) return;
     if (!this.#at || this.isNew || this.saving || (now && this.#past.has(now.hash))) return;
     if (now?.hash === this.base.hash) this.newer = undefined;
     else this.#differs(now);
@@ -207,7 +284,7 @@ class Edit {
     this.held = false;
     this.failure = undefined;
     try {
-      await this.#write(at);
+      this.commit = await this.#write(at);
       return true;
     } catch (e) {
       const problem = e as Error;
@@ -215,7 +292,7 @@ class Edit {
       if (code === "conflict") {
         const { current } = (problem as Problem).details as Conflict;
         // An earlier attempt whose answer got lost.
-        if (current?.text === this.text) return true;
+        if (current?.text === this.text && !this.inGit) return true;
         this.#differs(current);
         return false;
       }
@@ -226,14 +303,18 @@ class Edit {
     }
   }
 
-  #write({ machine, file }: UnitAddress) {
+  async #write({ machine, file }: UnitAddress): Promise<string | undefined> {
     const { text } = this;
+    const message = this.inGit ? this.message : undefined;
     const { hash } = this.base;
-    if (this.#folder !== undefined) return createUnit(machine, { file, folder: this.#folder, text });
-    if (!this.#beside) return saveUnit(machine, file, text, hash);
+    if (this.#folder !== undefined) return createUnit(machine, { file, folder: this.#folder, text, message });
+    if (!this.#beside) return saveUnit(machine, file, text, hash, message);
     const { path, quadlet } = this.#beside;
-    if (quadlet) return addEnv(machine, file, text, quadlet);
-    return saveFile(machine, { path, text, hash: this.isNew ? null : hash });
+    if (quadlet) {
+      await addEnv(machine, file, text, quadlet);
+      return;
+    }
+    return saveFile(machine, { path, text, hash: this.isNew ? null : hash, message });
   }
 
   #try({ machine, file }: UnitAddress, text: string): Promise<Check> {

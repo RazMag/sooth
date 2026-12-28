@@ -4,12 +4,14 @@
   import type { Kind } from "../../api/types.ts";
   import { router } from "../../router.svelte.ts";
   import { actions } from "../../state/actions.svelte.ts";
+  import { commits } from "../../state/commits.svelte.ts";
   import { edit } from "../../state/edit.svelte.ts";
   import { machines } from "../../state/machines.svelte.ts";
   import { fileName, HAS_IMAGE, KINDS, STARTS, template } from "../../templates.ts";
   import { syncedFolder } from "../../syncs.ts";
   import Button from "../../ui/Button.svelte";
   import Field from "../../ui/Field.svelte";
+  import CommitNotice from "./CommitNotice.svelte";
   import FileEditor from "./FileEditor.svelte";
   import { filters } from "./filters.svelte.ts";
   import FolderField from "./FolderField.svelte";
@@ -30,12 +32,21 @@
   const file = $derived(fileName(name, kind));
   const at = $derived(folder.trim().replace(/^\/+|\/+$/g, ""));
   const path = $derived(at ? `${at}/${file}` : file);
+  const synced = $derived(machine && syncedFolder(machine, at));
+  /** One that was committed, and that the machine is getting now. */
+  let coming = $state.raw<{ machine: string; file: string; commit: string }>();
+  const arrived = $derived(
+    coming && machines.all.find(({ id }) => id === coming!.machine)?.units.some(({ file }) => file === coming!.file),
+  );
+  $effect(() => {
+    if (coming && arrived && commits.of(coming.machine, coming.commit)?.state !== "busy") router.go(filters.unit(coming));
+  });
 
   async function go(event: SubmitEvent) {
     event.preventDefault();
     if (!machine || busy) return;
     busy = true;
-    problem = unread = undefined;
+    problem = unread = coming = undefined;
     const address = { machine: machine.id, file };
     const text = template(kind, file.slice(0, -kind.length - 1), image.trim());
     try {
@@ -55,8 +66,13 @@
   async function save(start: boolean) {
     const address = edit.at;
     if (!address || !(await edit.save())) return;
-    const failed = edit.failure;
+    const { failure: failed, commit } = edit;
     edit.close();
+    if (commit) {
+      coming = { ...address, commit };
+      void commits.follow(address.machine, commit);
+      return;
+    }
     if (failed) {
       unread = { ...address, problem: failed };
       return;
@@ -81,6 +97,9 @@
         {save}
       />
     {:else}
+      <div role="status" class="mb-4 empty:hidden">
+        {#if coming}<CommitNotice machine={coming.machine} commit={coming.commit} />{/if}
+      </div>
       {#if unread}
         <div class="mb-4 flex flex-col gap-2">
           <ProblemNotice title="Created, but systemd doesn't know it yet" problem={unread.problem} />
@@ -114,7 +133,8 @@
             {/snippet}
           </Field>
         {/if}
-        <FolderField folders={machine?.folder.folders.filter((folder) => syncedFolder(machine, folder) === undefined) ?? []} bind:value={folder} />
+        <FolderField folders={machine?.folder.folders ?? []} bind:value={folder} />
+        {#if synced !== undefined}<p>The folder {synced} comes from git, so this becomes a commit.</p>{/if}
         {#if problem}<ProblemNotice title="Can't create {file}" {problem} />{/if}
         <div class="flex gap-2">
           <Button type="submit" look="main" {busy} disabled={!machine}>{busy ? "Checking…" : "Continue"}</Button>

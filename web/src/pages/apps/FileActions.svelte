@@ -19,7 +19,7 @@
 
   let open = $state<"move" | "delete">();
   const editing = $derived(edit.isOf(address));
-  const why = $derived(away ?? (synced !== undefined ? `The folder ${synced} comes from git, so change it there.` : editing ? "Finish or cancel your edit first." : undefined));
+  const why = $derived(away ?? (editing ? "Finish or cancel your edit first." : undefined));
   const close = () => (open = undefined);
 </script>
 
@@ -30,5 +30,5 @@
 {#if open === "move"}
   <MoveDialog what={[{ machine, unit }]} {close} />
 {:else if open === "delete"}
-  <DeleteDialog {address} {unit} {close} />
+  <DeleteDialog {address} {unit} {synced} {close} />
 {/if}

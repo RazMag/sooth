@@ -11,6 +11,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use tempfile::NamedTempFile;
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::record::Commit;
@@ -24,7 +25,7 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 const FETCH: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum GitError {
+pub enum GitError {
     /// Its own words.
     #[error("{0}")]
     Failed(String),
@@ -36,10 +37,64 @@ pub(crate) enum GitError {
 
 type Result<T, E = GitError> = std::result::Result<T, E>;
 
-struct Ended {
-    code: Option<i32>,
-    stdout: Vec<u8>,
-    stderr: String,
+pub(crate) struct Ended {
+    pub(crate) code: Option<i32>,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: String,
+}
+
+/// Git, without a question to anyone and without whatever it's told to run.
+pub(crate) fn program() -> Command {
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C.UTF-8")
+        .args(["-c", "core.hooksPath=/dev/null"])
+        .arg("--literal-pathspecs")
+        // In the background it would end with this program, half done.
+        .args(["-c", "gc.autoDetach=false"])
+        .args(["-c", "maintenance.autoDetach=false"]);
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        cmd.env_remove(name);
+    }
+    cmd
+}
+
+pub(crate) async fn ended(mut cmd: Command, input: &[u8], after: Duration) -> Result<Ended> {
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let work = async {
+        let mut child = cmd.spawn()?;
+        let mut stdin = child.stdin.take();
+        let write = async {
+            if let Some(stdin) = &mut stdin {
+                // It may end without reading all of it. Then its answer says why.
+                let _ = stdin.write_all(input).await;
+            }
+            drop(stdin);
+        };
+        let ((), out) = tokio::join!(write, child.wait_with_output());
+        out
+    };
+    let out = tokio::time::timeout(after, work).await;
+    let out = out.map_err(|_| GitError::Timeout(after))??;
+    Ok(Ended {
+        code: out.status.code(),
+        stdout: out.stdout,
+        stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+    })
+}
+
+pub(crate) async fn run(cmd: Command, input: &[u8], after: Duration) -> Result<Vec<u8>> {
+    let ended = ended(cmd, input, after).await?;
+    match ended.code {
+        Some(0) => Ok(ended.stdout),
+        _ if ended.stderr.is_empty() => {
+            Err(GitError::Failed("git failed without a word".to_string()))
+        }
+        _ => Err(GitError::Failed(ended.stderr)),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -74,56 +129,18 @@ impl Repo {
     }
 
     fn command(&self) -> Command {
-        let mut cmd = Command::new("git");
+        let mut cmd = program();
         // Nothing but what is said here, whoever's machine it is.
         cmd.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("LC_ALL", "C.UTF-8")
-            .args(["-c", "core.hooksPath=/dev/null"])
-            // In the background it would end with the container, half done.
-            .args([
-                "-c",
-                "gc.autoDetach=false",
-                "-c",
-                "maintenance.autoDetach=false",
-            ])
-            .args(["-c", "user.name=sooth", "-c", "user.email=sooth@localhost"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
-            cmd.env_remove(name);
-        }
+            .args(["-c", "user.name=sooth", "-c", "user.email=sooth@localhost"]);
         cmd
-    }
-
-    async fn end(&self, mut cmd: Command, after: Duration) -> Result<Ended> {
-        let out = tokio::time::timeout(after, cmd.output()).await;
-        let out = out.map_err(|_| GitError::Timeout(after))??;
-        Ok(Ended {
-            code: out.status.code(),
-            stdout: out.stdout,
-            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        })
-    }
-
-    async fn run(&self, cmd: Command, after: Duration) -> Result<Vec<u8>> {
-        let ended = self.end(cmd, after).await?;
-        match ended.code {
-            Some(0) => Ok(ended.stdout),
-            _ if ended.stderr.is_empty() => {
-                Err(GitError::Failed("git failed without a word".to_string()))
-            }
-            _ => Err(GitError::Failed(ended.stderr)),
-        }
     }
 
     async fn git(&self, args: &[&str]) -> Result<Vec<u8>> {
         let mut cmd = self.command();
         cmd.arg("-C").arg(&self.folder).args(args);
-        self.run(cmd, TIMEOUT).await
+        run(cmd, b"", TIMEOUT).await
     }
 
     /// The paths in an answer to a command with `-z`.
@@ -185,7 +202,7 @@ impl Repo {
             .arg("-C")
             .arg(&self.folder)
             .args(["fetch", "--quiet", "--no-tags", "origin", &from]);
-        self.run(cmd, FETCH).await?;
+        run(cmd, b"", FETCH).await?;
         let commit = self.commit(REMOTE).await?;
         commit.ok_or_else(|| GitError::Failed("git fetched nothing".to_string()))
     }
@@ -212,7 +229,7 @@ impl Repo {
         let name = format!("{name}^{{commit}}");
         cmd.arg("-C").arg(&self.folder);
         cmd.args(["rev-parse", "--verify", "--quiet", &name]);
-        let ended = self.end(cmd, TIMEOUT).await?;
+        let ended = ended(cmd, b"", TIMEOUT).await?;
         match ended.code {
             Some(0) => Ok(Some(
                 String::from_utf8_lossy(&ended.stdout).trim().to_string(),
@@ -243,7 +260,7 @@ impl Repo {
         let mut cmd = self.command();
         cmd.arg("-C").arg(&self.folder);
         cmd.args(["merge-base", "--is-ancestor", older, newer]);
-        let ended = self.end(cmd, TIMEOUT).await?;
+        let ended = ended(cmd, b"", TIMEOUT).await?;
         match ended.code {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
@@ -256,6 +273,13 @@ impl Repo {
     pub(crate) async fn edited(&self) -> Result<Vec<String>> {
         self.paths(&["diff", "--name-only", "-z", "HEAD", "--"])
             .await
+    }
+
+    /// Those of these files that aren't as in the commit.
+    pub(crate) async fn differing(&self, commit: &str, files: &[String]) -> Result<Vec<String>> {
+        let mut args = vec!["diff", "--name-only", "--no-renames", "-z", commit, "--"];
+        args.extend(files.iter().map(String::as_str));
+        self.paths(&args).await
     }
 
     /// The files that git doesn't know, but the commit has.
@@ -301,15 +325,15 @@ impl Repo {
     }
 
     /// Changes the files to those of a commit. It refuses if that would overwrite
-    /// something, unless the last attempt was ended in the middle: then what is
-    /// there can be half of it, and edits go to git's stash.
-    pub(crate) async fn put(&self, commit: &str, again: bool) -> Result<()> {
-        if again && self.commit("HEAD").await?.is_some() && !self.edited().await?.is_empty() {
+    /// something, unless edits are to go to git's stash. That is also for when the last
+    /// attempt was ended in the middle: what is there can be half of it.
+    pub(crate) async fn put(&self, commit: &str, stash: bool) -> Result<()> {
+        if stash && self.commit("HEAD").await?.is_some() && !self.edited().await?.is_empty() {
             self.git(&["stash", "push", "--quiet", "-m", "found by sooth-sync"])
                 .await?;
         }
         let mut args = vec!["checkout", "--quiet", "--no-track"];
-        if again {
+        if stash {
             args.push("--force");
         }
         args.extend(["-B", &self.settings.branch, commit, "--"]);
@@ -325,7 +349,7 @@ pub(crate) fn is_or_is_in(path: &str, folder: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-fn quoted(word: &str) -> String {
+pub(crate) fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 

@@ -1,14 +1,18 @@
 <script lang="ts">
   import { checkUnit, moveUnit, unitDetails } from "../../api/client.ts";
   import type { Check } from "../../api/types.ts";
+  import { commits } from "../../state/commits.svelte.ts";
   import { nameOf, plural } from "../../status.ts";
   import { syncedFolder } from "../../syncs.ts";
   import Button from "../../ui/Button.svelte";
   import Dialog from "../../ui/Dialog.svelte";
   import Notice from "../../ui/Notice.svelte";
+  import BehindHint from "./BehindHint.svelte";
+  import CommitNotice from "./CommitNotice.svelte";
   import Complaints from "./Complaints.svelte";
   import FolderField from "./FolderField.svelte";
   import type { Listed } from "./groups.ts";
+  import MessageField from "./MessageField.svelte";
   import ProblemNotice from "./ProblemNotice.svelte";
 
   let { what, close }: { what: Listed[]; close: () => void } = $props();
@@ -29,8 +33,17 @@
 
   const many = $derived(what.length > 1);
   const title = $derived(many ? plural(what.length, "quadlet") : nameOf(first?.unit.file ?? ""));
-  const folders = $derived([...new Set(what.flatMap(({ machine }) => machine.folder.folders.filter((folder) => syncedFolder(machine, folder) === undefined)))].sort());
   const to = $derived(folder.trim().replace(/^\/+|\/+$/g, ""));
+  /** The folder from git that it's in. It can't leave that, and several can't be moved there at once. */
+  const synced = $derived(what.length === 1 && first ? syncedFolder(first.machine, first.unit.folder) : undefined);
+  const folders = $derived(
+    [...new Set(what.flatMap(({ machine }) => machine.folder.folders.filter((folder) => syncedFolder(machine, folder) === synced)))].sort(),
+  );
+  const outside = $derived(synced !== undefined && !`${to}/`.startsWith(`${synced}/`));
+  /** Null until someone types another one. */
+  let typed = $state<string | null>(null);
+  const message = $derived(typed ?? `Move ${first?.unit.file} to ${to}`);
+  let commit = $state.raw<string>();
   const affected = $derived(left.filter(({ unit }) => unit.folder !== to));
   const found = $derived(doubts?.folder === to ? doubts.found : undefined);
   const elsewhere = $derived(found?.filter(({ check }) => check.changed.length > 0) ?? []);
@@ -38,7 +51,7 @@
 
   async function move(event: SubmitEvent) {
     event.preventDefault();
-    if (busy || affected.length === 0) return;
+    if (busy || outside || affected.length === 0) return;
     const [target, units, sure] = [to, affected, found !== undefined];
     problems = [];
     done = 0;
@@ -68,12 +81,18 @@
     // One after the other: each has systemd read everything anew.
     for (const { one, hash } of ready) {
       try {
-        await moveUnit(one.machine.id, one.unit.file, target, hash);
+        commit = await moveUnit(one.machine.id, one.unit.file, target, hash, synced === undefined ? undefined : message);
+        // Until then it's still in the old one.
+        const there = !commit || (await commits.follow(one.machine.id, commit));
+        if (!there) {
+          done = undefined;
+          return;
+        }
         left = left.filter((other) => other !== one);
       } catch (e) {
         problems = [...problems, { name: nameOf(one.unit.file), problem: e as Error }];
       }
-      done++;
+      done = (done ?? 0) + 1;
     }
     done = undefined;
     if (problems.length === 0) close();
@@ -85,6 +104,7 @@
   <form id={form} onsubmit={move}>
     <FolderField {folders} bind:value={folder} />
   </form>
+  {#if outside}<p>{synced} comes from git, so it can only be moved within {synced}.</p>{/if}
   <p class="text-label text-muted">What is running goes on running. Drop-ins and env files that only {many ? "one of them has" : "it has"} move along.</p>
   {#if found}
     <div role="alert">
@@ -99,18 +119,25 @@
       </Notice>
     </div>
   {/if}
+  {#if synced !== undefined && !commit}<MessageField bind:value={() => message, (to) => (typed = to)} />{/if}
+  <div role="status" class="empty:hidden">
+    {#if commit && first}<CommitNotice machine={first.machine.id} {commit} />{/if}
+  </div>
   {#each problems as { name, problem } (name)}
     <ProblemNotice title="Can't move {name}" {problem} />
+    {#if synced !== undefined && first}<BehindHint machine={first.machine.id} {problem} />{/if}
   {/each}
 
   {#snippet buttons()}
-    <Button onclick={close} disabled={busy}>{left.length < what.length && !busy ? "Close" : "Cancel"}</Button>
-    <Button type="submit" {form} look="main" {busy} disabled={!busy && affected.length === 0}>
+    <Button onclick={close} disabled={busy && !commit}>{commit || (left.length < what.length && !busy) ? "Close" : "Cancel"}</Button>
+    {#if !commit || busy}
+    <Button type="submit" {form} look="main" {busy} disabled={!busy && (affected.length === 0 || outside || (synced !== undefined && !message.trim()))}>
       {#if done !== undefined}
         {many ? `Moving… ${done} of ${affected.length + done}` : "Moving…"}
       {:else}
-        {found ? "Move anyway" : "Move"}
+        {synced !== undefined ? "Commit" : "Move"}{found ? " anyway" : ""}
       {/if}
     </Button>
+    {/if}
   {/snippet}
 </Dialog>

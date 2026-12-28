@@ -15,6 +15,7 @@
   import Notice from "../../ui/Notice.svelte";
   import Path from "../../ui/Path.svelte";
   import Complaints from "./Complaints.svelte";
+  import MessageField from "./MessageField.svelte";
 
   interface Props {
     machine: string;
@@ -41,7 +42,9 @@
   let both = $state(false);
 
   const lines = $derived(diff(edit.before, edit.text));
-  const [verb, doing] = $derived(edit.isNew ? ["Create", "Creating…"] : ["Save", "Saving…"]);
+  const [verb, doing] = $derived(
+    edit.inGit ? ["Commit", "Committing…"] : edit.isNew ? ["Create", "Creating…"] : ["Save", "Saving…"],
+  );
   const result = $derived(edit.checked?.result);
   /** What a line podman can't read leads to. */
   const HARM = {
@@ -55,7 +58,19 @@
   const readable = $derived(result ? result.problems.length === 0 : true);
   /** The file wouldn't become a service, or something else would be gone. */
   const doubtful = $derived(!!result && result.errors.length + result.lost.length > 0);
-  const ready = $derived(edit.checked !== undefined && readable && edit.newer === undefined);
+  const ready = $derived(
+    edit.checked !== undefined && readable && edit.newer === undefined && !edit.looking && (!edit.inGit || edit.message.trim() !== ""),
+  );
+  const from = $derived(edit.git);
+  /** Why nothing can be committed now, as far as anyone knows. */
+  const refused = $derived(from?.problem?.message ?? from?.found?.problem);
+  let access = $state(false);
+  /** What the sync does by itself then. */
+  const follows = $derived.by(() => {
+    if (!edit.inGit || !then) return;
+    if (then === "start") return /^(WantedBy|RequiredBy)=/m.test(edit.text) ? then : undefined;
+    return what === "env" || result?.changed.length ? then : undefined;
+  });
 
   /** What the suggestions go by. A drop-in is written like its quadlet. */
   function aboutUnit(): About | undefined {
@@ -73,6 +88,8 @@
   }
 
   $effect(() => {
+    // Another text than what was typed: that is a new beginning.
+    void edit.opened;
     let gone = false;
     import("../../editor/setup.ts").then(
       ({ open }) => {
@@ -159,10 +176,16 @@
     <div role="alert">
       <Notice
         tone="warn"
-        title={edit.newer ? "This file has changed since you began" : "This file is gone"}
+        title={edit.inGit
+          ? edit.newer
+            ? "The repository has another version"
+            : "This file isn't in the repository"
+          : edit.newer
+            ? "This file has changed since you began"
+            : "This file is gone"}
       >
         {#if edit.newer}
-          <p>Someone or something else changed it on {machine}:</p>
+          <p>{edit.inGit ? "This is what differs there from the one you began with:" : `Someone or something else changed it on ${machine}:`}</p>
           <div class="my-2 overflow-clip rounded-box border border-line-strong bg-surface text-ink">
             <Diff lines={diff(edit.base.text, edit.newer.text)} />
           </div>
@@ -171,11 +194,46 @@
             <Button onclick={() => edit.rebase()}>Go on with my text</Button>
             <Button onclick={() => edit.close()}>Discard my text</Button>
           </div>
+        {:else if edit.inGit}
+          <p>
+            {machine} has it in a folder that comes from git, but the newest commit doesn't. So your text can't be saved.
+            Copy it if you still need it.
+          </p>
         {:else}
           <p>It was removed from {machine}, so your text can't be saved there. Copy it if you still need it.</p>
         {/if}
       </Notice>
     </div>
+  {/if}
+
+  {#if from && refused}
+    <Notice tone="warn" title={from.found?.reached ? "Sooth can't push to the repository" : "Sooth can't reach the repository"}>
+      {#if !access}<ErrorText text={refused} />{/if}
+      <p>
+        {#if edit.inGit}
+          {from.folder} comes from git, so nothing in it can be changed before sooth can push there.
+        {:else}
+          {from.folder} comes from git. If this file is in there too, {machine} doesn't sync the folder any more once you
+          save it, until you commit or discard that under Git syncs.
+        {/if}
+      </p>
+      <div class="mt-2">
+        {#if access}
+          <div class="rounded-box border border-line-strong bg-surface p-4 text-ink">
+            {#await import("./PushAccess.svelte") then { default: PushAccess }}
+              <PushAccess {machine} sync={from.sync} works={() => void edit.look()} />
+            {/await}
+          </div>
+        {:else}
+          <Button onclick={() => (access = true)}>Sooth's login</Button>
+        {/if}
+      </div>
+    </Notice>
+  {/if}
+  {#if edit.ahead}
+    <p role="status" class="rounded-box bg-accent-soft px-4 py-2">
+      The repository has another version than {machine}. This is the one from the repository.
+    </p>
   {/if}
 
   {#if edit.failure}
@@ -218,6 +276,12 @@
       <p>You can still {verb.toLowerCase()} it unchecked.</p>
     </Notice>
   {/if}
+  {#if reviewing && edit.inGit}
+    <MessageField
+      bind:value={edit.message}
+      hint="{machine} gets the commit right away, and others that use this folder with their next sync."
+    />
+  {/if}
 
   <!-- Clipped rather than hidden, so that its header can stick. -->
   <div class="overflow-clip rounded-box border border-accent bg-surface">
@@ -240,14 +304,14 @@
             <Button onclick={() => edit.back()} disabled={edit.saving}>Back</Button>
             <!-- A mistake in defaults can cost every container its service. -->
             <Button
-              look={(doubtful ? what === "default" : then) ? "normal" : "main"}
+              look={(doubtful ? what === "default" : then && !edit.inGit) ? "normal" : "main"}
               onclick={() => finish(false)}
               busy={edit.saving && !both}
               disabled={!ready || (edit.saving && both)}
             >
-              {edit.saving && !both ? doing : doubtful ? `${verb} anyway` : verb}
+              {edit.saving && !both ? doing : doubtful ? `${verb} anyway` : follows ? `${verb} and ${follows}` : verb}
             </Button>
-            {#if then && !doubtful}
+            {#if then && !doubtful && !edit.inGit}
               <Button
                 look="main"
                 onclick={() => finish(true)}
@@ -268,7 +332,7 @@
       <!-- Here, as the end of a long file is out of sight. -->
       <div role="status" class="mt-1">
         <p>
-          {summary(lines)}{#if !edit.checked && edit.reviewable}<span class="text-muted">. {what === "env" ? "Checking…" : "Checking with podman…"}</span>{/if}
+          {summary(lines)}{#if !edit.checked && edit.reviewable}<span class="text-muted">. {what === "env" ? "Checking…" : "Checking with podman…"}</span>{:else if edit.looking && reviewing}<span class="text-muted">. Asking the repository…</span>{/if}
         </p>
         {#if !reviewing && wrong.length > 0}
           <div class="mt-1 text-bad">

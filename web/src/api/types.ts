@@ -1,6 +1,6 @@
 // Generated from crates/server/src/types.rs by `just types`.
 
-export type ErrorCode = "notLoggedIn" | "wrongPassword" | "tooManyAttempts" | "badRequest" | "noCsrfHeader" | "notFound" | "offline" | "machine" | "unitFailed" | "conflict" | "unreadable" | "notReloaded" | "exists" | "inUse" | "internal";
+export type ErrorCode = "notLoggedIn" | "wrongPassword" | "tooManyAttempts" | "badRequest" | "noCsrfHeader" | "notFound" | "offline" | "machine" | "unitFailed" | "conflict" | "git" | "unreadable" | "notReloaded" | "exists" | "inUse" | "internal";
 
 /**
  * The body of every answer that isn't a success.
@@ -495,6 +495,51 @@ export type TimerWhen = { "what": "calendar", at: string, } | { "what": "after",
 
 export type TimerSince = "timerStarted" | "boot" | "login" | "began" | "ended";
 
+export type Brought = { 
+/**
+ * Null if the machine has the commit, and all is well.
+ */
+failure: SyncFailure | null, };
+
+/**
+ * The answer to a change that was committed and pushed. Whether the machine has it is
+ * asked with `GET /api/machines/{machine}/commits/{commit}`.
+ */
+export type Committed = { commit: string, };
+
+export type EditSeen = { path: string, hash: string | null, };
+
+/**
+ * How sooth gets to a repository.
+ */
+export type GitAccess = { remote: string, bySsh: boolean, 
+/**
+ * Of the key that sooth has just for this one. Without a key and a token it goes by
+ * what git does for the user that sooth runs as.
+ */
+publicKey: string | null, token: boolean, 
+/**
+ * Why it can't push there, if it can't.
+ */
+problem: string | null, };
+
+/**
+ * A commit that changed a file.
+ */
+export type GitChange = { id: string, 
+/**
+ * In milliseconds since 1970.
+ */
+time: number, author: string, subject: string, 
+/**
+ * The file before and after. Null if there was none.
+ */
+before: string | null, after: string | null, 
+/**
+ * Whether the machine has it. Null if nobody knows.
+ */
+there: boolean | null, };
+
 /**
  * A folder that a machine brings up to date from git.
  */
@@ -533,6 +578,63 @@ asked: number | null,
  */
 failures: Array<SyncFailure>, };
 
+export type InGit = { 
+/**
+ * Whether the repository could be read. If not, nothing is known of the file.
+ */
+reached: boolean, 
+/**
+ * Null if it isn't in the repository.
+ */
+file: FileText | null, 
+/**
+ * Why sooth can't push, or can't even read.
+ */
+problem: string | null, };
+
+/**
+ * A file of the repository that was changed on the machine.
+ */
+export type LocalEdit = { 
+/**
+ * In the repository.
+ */
+path: string, 
+/**
+ * Of what is on the machine. Null if there is nothing any more, or no text.
+ */
+hash: string | null, 
+/**
+ * If it isn't, sooth can neither show nor commit it.
+ */
+isText: boolean, 
+/**
+ * As it was committed, and as it is on the machine. Null if there is no file.
+ */
+before: string | null, after: string | null, 
+/**
+ * Whether the repository has another version by now.
+ */
+newer: boolean, };
+
+export type LookInGit = { 
+/**
+ * In the quadlet folder.
+ */
+path: string, };
+
+export type SetGitAccess = { "login": "users" } | { "login": "key" } | { "login": "token", token: string, };
+
+export type SettleEdits = { 
+/**
+ * All of them, as they were looked at.
+ */
+files: Array<EditSeen>, 
+/**
+ * Commits them. Without one they are discarded.
+ */
+message?: string, };
+
 export type GitCommit = { id: string, 
 /**
  * The first line of its message.
@@ -556,7 +658,11 @@ reason: string, since: number,
  * Whether the next run tries again. Otherwise only another commit helps, or
  * someone who asks for it.
  */
-again: boolean, };
+again: boolean, 
+/**
+ * The files that were changed on the machine, if that is why.
+ */
+edited: Array<string>, };
 
 export type SyncStep = "prepare" | "fetch" | "check" | "pull" | "stop" | "update" | "load" | "start";
 
@@ -763,7 +869,11 @@ export type Save = { text: string,
 /**
  * The [`hash`](FileText::hash) of the text it's based on.
  */
-hash: string, };
+hash: string, 
+/**
+ * For a file that comes from git: then it's a commit, with this message.
+ */
+message?: string, };
 
 export type Create = { 
 /**
@@ -773,19 +883,31 @@ file: string,
 /**
  * Empty for the quadlet folder itself. Made if there is none.
  */
-folder: string, text: string, };
+folder: string, text: string, 
+/**
+ * For a file that comes from git: then it's a commit, with this message.
+ */
+message?: string, };
 
 export type Move = { 
 /**
  * Empty for the quadlet folder itself. Made if there is none.
  */
-folder: string, hash: string, };
+folder: string, hash: string, 
+/**
+ * For a file that comes from git: then it's a commit, with this message.
+ */
+message?: string, };
 
 export type Remove = { hash: string, 
 /**
  * Whether to remove what is only about it too: [`UnitDetails::own`].
  */
-own: boolean, };
+own: boolean, 
+/**
+ * For a file that comes from git: then it's a commit, with this message.
+ */
+message?: string, };
 
 /**
  * A drop-in or an env file to try out. Its path is inside the quadlet folder.
@@ -801,9 +923,17 @@ export type SaveFile = { path: string, text: string,
  * The [`hash`](FileText::hash) of the text it's based on, or null for a
  * new file.
  */
-hash: string | null, };
+hash: string | null, 
+/**
+ * For a file that comes from git: then it's a commit, with this message.
+ */
+message?: string, };
 
-export type RemoveFile = { path: string, hash: string, };
+export type RemoveFile = { path: string, hash: string, 
+/**
+ * For a file that comes from git: then it's a commit, with this message.
+ */
+message?: string, };
 
 /**
  * Another name or place for a folder, or for trying that out.
