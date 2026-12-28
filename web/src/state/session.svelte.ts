@@ -1,6 +1,7 @@
 import { isLoggedIn, logOut, Problem } from "../api/client.ts";
 import { actions } from "./actions.svelte.ts";
 import { jobs } from "./backups.svelte.ts";
+import { syncRuns } from "./syncs.svelte.ts";
 import { switching } from "./switching.svelte.ts";
 import { edit } from "./edit.svelte.ts";
 import { machines } from "./machines.svelte.ts";
@@ -35,6 +36,7 @@ class Session {
     actions.forget();
     switching.forget();
     jobs.forget();
+    syncRuns.forget();
     this.state = "out";
   }
 }

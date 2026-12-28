@@ -12,12 +12,11 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+futures-util.workspace = true
 host.workspace = true
 quadlet.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["signal"] }
-
-[dev-dependencies]
-tempfile.workspace = true

@@ -2,6 +2,7 @@
   import { removeFolder } from "../../api/client.ts";
   import type { Machine } from "../../api/types.ts";
   import { edit } from "../../state/edit.svelte.ts";
+  import { syncedFolder } from "../../syncs.ts";
   import Menu from "../../ui/Menu.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import RenameFolderDialog from "./RenameFolderDialog.svelte";
@@ -18,8 +19,9 @@
     // Defaults belong to no quadlet, but can be in a folder too.
     return `${unit?.folder ?? edit.at.file}/`.startsWith(`${folder}/`);
   });
+  const synced = $derived(syncedFolder(machine, folder));
   const why = $derived(
-    old ? `${machine.id} can't be asked now` : editing ? "Finish or cancel your edit first" : undefined,
+    old ? `${machine.id} can't be asked now` : synced ? `${synced} comes from git` : editing ? "Finish or cancel your edit first" : undefined,
   );
   const empty = $derived(machine.folder.empty.includes(folder));
 </script>

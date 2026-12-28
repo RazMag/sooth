@@ -1,6 +1,6 @@
 //! What has to be remembered from one run to the next.
 //!
-//! Sooth reads the record of failures, so a new field has to be optional.
+//! Sooth reads the record of failures and the state, so a new field has to be optional.
 
 use std::fmt;
 use std::fs;
@@ -39,12 +39,11 @@ pub struct Failure {
 
 impl Failure {
     pub(crate) fn new(step: Step, commit: Option<&str>, reason: impl fmt::Display) -> Self {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
         Self {
             step,
             commit: commit.map(str::to_string),
             reason: reason.to_string(),
-            since: now.map_or(0, |now| now.as_secs()),
+            since: now(),
         }
     }
 
@@ -60,6 +59,12 @@ impl Failure {
         let same_reason = self.step != Step::Prepare || self.reason == other.reason;
         self.step == other.step && self.commit == other.commit && same_reason
     }
+}
+
+/// In seconds since 1970.
+pub(crate) fn now() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |now| now.as_secs())
 }
 
 impl fmt::Display for Failure {
@@ -116,6 +121,42 @@ impl Record {
     }
 }
 
+/// Where the folder is. Only for people: no run goes by it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    /// The commit whose files are in place.
+    pub commit: Option<Commit>,
+    /// Since when, in seconds since 1970, as is `asked`.
+    pub since: u64,
+    /// When the server has last said what it has.
+    pub asked: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Commit {
+    pub id: String,
+    /// The first line of its message.
+    pub subject: String,
+    /// When it was made.
+    pub time: u64,
+}
+
+impl State {
+    pub(crate) fn update(&mut self, commit: Option<Commit>, asked: bool) {
+        if self.commit.as_ref().map(|c| &c.id) != commit.as_ref().map(|c| &c.id) {
+            self.since = now();
+        }
+        self.commit = commit;
+        if asked {
+            self.asked = now();
+        }
+    }
+}
+
+pub(crate) const FAILURES: &str = "failures.json";
+pub(crate) const STATE: &str = "state.json";
+
 /// The files next to the checkout.
 #[derive(Debug, Clone)]
 pub(crate) struct Notes {
@@ -129,12 +170,20 @@ impl Notes {
 
     /// Without the file, or if nobody can read it, there is nothing to remember.
     pub(crate) fn record(&self) -> Record {
-        self.read("failures.json").unwrap_or_default()
+        self.read(FAILURES).unwrap_or_default()
     }
 
     pub(crate) fn set_record(&self, record: &Record) -> io::Result<()> {
         let some = (*record != Record::default()).then_some(record);
-        self.write("failures.json", some)
+        self.write(FAILURES, some)
+    }
+
+    pub(crate) fn state(&self) -> State {
+        self.read(STATE).unwrap_or_default()
+    }
+
+    pub(crate) fn set_state(&self, state: &State) -> io::Result<()> {
+        self.write(STATE, Some(state))
     }
 
     /// What a run has begun to change and may not have finished.

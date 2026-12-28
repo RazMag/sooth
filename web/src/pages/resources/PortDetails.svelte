@@ -2,7 +2,7 @@
   import type { Port, Unit } from "../../api/types.ts";
   import { names, type Opened, openOn, type Resource } from "../../resources.ts";
   import { unitHref } from "../../router.svelte.ts";
-  import { statusOf } from "../../status.ts";
+  import { unitStatus } from "../../status.ts";
   import Button from "../../ui/Button.svelte";
   import Facts from "../../ui/Facts.svelte";
   import Notice from "../../ui/Notice.svelte";
@@ -44,7 +44,7 @@
     class="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-4 -outline-offset-2 hover:underline mid:min-h-9.5"
   >
     <span class="min-w-0 truncate font-medium" title={unit.file}>{unit.file}</span>
-    <Status {...statusOf(unit.state, unit.kind)} {old} />
+    <Status {...unitStatus(unit)} {old} />
   </a>
 {/snippet}
 

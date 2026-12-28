@@ -10,6 +10,7 @@ use host::backups::{BackupError, Step};
 use host::files::Revision;
 use host::journal;
 use host::model::{self, LinkState, LiveUnit, Snapshot};
+use host::syncs::folder_of;
 use host::systemd::{self, Active};
 use host::timers::{self, Since, When};
 use host::updates::{self, Done};
@@ -396,6 +397,8 @@ pub(crate) struct Unit {
     pub needed_variables: Vec<String>,
     /// The volumes it uses, as podman calls them. For a `.volume` the one it makes.
     pub volumes: Vec<String>,
+    /// The folder it brings up to date from git, if that is what it's for.
+    pub syncs: Option<String>,
     /// Null if systemd can't say, as for a template.
     pub state: Option<UnitState>,
 }
@@ -1042,6 +1045,174 @@ impl From<timers::Timer> for Timer {
     }
 }
 
+/// A folder that a machine brings up to date from git.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct GitSync {
+    /// The quadlet that does it.
+    pub file: String,
+    /// The folder in the quadlet folder.
+    pub folder: String,
+    pub remote: String,
+    pub branch: String,
+    /// The folder in the repository. Empty for all of it.
+    pub path: String,
+    /// The podman secret with the key or the token.
+    pub secret: Option<String>,
+    /// Null if nothing starts it by the clock.
+    pub timer: Option<Timer>,
+    /// The one whose files are in place. Null before the first time.
+    pub commit: Option<GitCommit>,
+    /// When the server has last said what it has, in milliseconds since 1970.
+    pub asked: Option<u64>,
+    /// What nothing has solved so far, the latest first. There can be two, because
+    /// the server can be away while a commit is known to be bad.
+    pub failures: Vec<SyncFailure>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct GitCommit {
+    pub id: String,
+    /// The first line of its message.
+    pub subject: String,
+    /// In milliseconds since 1970: when it was made, and since when it's in place.
+    pub time: u64,
+    pub since: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SyncFailure {
+    pub step: SyncStep,
+    /// Null if it's about none in particular.
+    pub commit: Option<String>,
+    /// In the words of whoever refused.
+    pub reason: String,
+    pub since: u64,
+    /// Whether the next run tries again. Otherwise only another commit helps, or
+    /// someone who asks for it.
+    pub again: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SyncStep {
+    /// Something on the machine is in the way.
+    Prepare,
+    Fetch,
+    Check,
+    Pull,
+    Stop,
+    Update,
+    Load,
+    Start,
+}
+
+/// `PUT /api/machines/{machine}/syncs/{file}`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SetSync {
+    pub remote: String,
+    pub branch: String,
+    pub path: String,
+    pub secret: Option<String>,
+    pub schedule: SyncSchedule,
+}
+
+/// `POST /api/machines/{machine}/syncs`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct AddSync {
+    pub folder: String,
+    #[serde(flatten)]
+    pub sync: SetSync,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(tag = "what", rename_all = "camelCase")]
+pub(crate) enum SyncSchedule {
+    /// As it is.
+    Keep,
+    /// Only when someone asks for it.
+    Never,
+    /// In the form `OnCalendar=` takes.
+    Calendar { at: String },
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct RemoveSync {
+    /// Whether what is in the folder is stopped and goes too.
+    pub containers: bool,
+}
+
+/// `POST /api/machines/{machine}/syncs/key`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SyncKey {
+    /// The podman secret that has it.
+    pub secret: String,
+    /// Whether it's to be made.
+    pub new: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct PublicKey {
+    pub key: String,
+}
+
+impl From<sync::Step> for SyncStep {
+    fn from(step: sync::Step) -> Self {
+        match step {
+            sync::Step::Prepare => Self::Prepare,
+            sync::Step::Fetch => Self::Fetch,
+            sync::Step::Check => Self::Check,
+            sync::Step::Pull => Self::Pull,
+            sync::Step::Stop => Self::Stop,
+            sync::Step::Update => Self::Update,
+            sync::Step::Load => Self::Load,
+            sync::Step::Start => Self::Start,
+        }
+    }
+}
+
+impl From<sync::setup::Found> for GitSync {
+    fn from(found: sync::setup::Found) -> Self {
+        let failure = |failure: sync::Failure, again| SyncFailure {
+            step: failure.step.into(),
+            commit: failure.commit,
+            reason: failure.reason,
+            since: failure.since * 1000,
+            again,
+        };
+        let sync::Record { commit, waiting } = found.record;
+        let waiting = waiting.map(|one| failure(one, true));
+        let refused = commit.map(|one| failure(one, false));
+        let state = found.state;
+        Self {
+            file: found.file.to_string(),
+            folder: found.folder.to_string(),
+            remote: found.setup.remote,
+            branch: found.setup.branch,
+            path: found.setup.path,
+            secret: found.setup.secret,
+            timer: found.timer.map(Timer::from),
+            commit: state.commit.map(|commit| GitCommit {
+                id: commit.id,
+                subject: commit.subject,
+                time: commit.time * 1000,
+                since: state.since * 1000,
+            }),
+            asked: (state.asked > 0).then_some(state.asked * 1000),
+            failures: waiting.into_iter().chain(refused).collect(),
+        }
+    }
+}
+
 /// Whether a machine tells someone when a quadlet's service fails.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
@@ -1560,6 +1731,7 @@ impl From<&LiveUnit> for Unit {
             variables: strings(&refs::variables(unit)),
             needed_variables: strings(&refs::needed_variables(unit)),
             volumes: live.volumes.clone(),
+            syncs: folder_of(unit).map(|folder| folder.to_string()),
             state: live.state.as_ref().map(|state| UnitState {
                 loaded: state.loaded,
                 active: state.active.into(),
@@ -1795,6 +1967,16 @@ mod tests {
             TimerRun,
             TimerWhen,
             TimerSince,
+            GitSync,
+            GitCommit,
+            SyncFailure,
+            SyncStep,
+            SetSync,
+            AddSync,
+            SyncSchedule,
+            RemoveSync,
+            SyncKey,
+            PublicKey,
             Alerts,
             AlertState,
             AlertsTo,

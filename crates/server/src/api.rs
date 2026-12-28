@@ -24,6 +24,7 @@ use crate::machines;
 use crate::ssh;
 use crate::supplies;
 use crate::switch;
+use crate::syncs;
 use crate::timers;
 use crate::types::{ErrorCode, Login};
 use crate::units::{act, act_on_all, answers, check, create, logs, relocate, remove, save, unit};
@@ -133,6 +134,16 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/api/machines/{machine}/alerts/test", post(alerts::test))
         .route("/api/machines/{machine}/timers", get(timers::read))
+        .route(
+            "/api/machines/{machine}/syncs",
+            get(syncs::read).post(syncs::add),
+        )
+        .route("/api/machines/{machine}/syncs/key", post(syncs::key))
+        .route(
+            "/api/machines/{machine}/syncs/{file}",
+            put(syncs::set).delete(syncs::remove),
+        )
+        .route("/api/machines/{machine}/syncs/{file}/run", post(syncs::run))
         .route(
             "/api/machines/{machine}/backups",
             get(backups::read)

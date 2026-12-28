@@ -7,6 +7,7 @@
   import { edit } from "../../state/edit.svelte.ts";
   import { machines } from "../../state/machines.svelte.ts";
   import { fileName, HAS_IMAGE, KINDS, STARTS, template } from "../../templates.ts";
+  import { syncedFolder } from "../../syncs.ts";
   import Button from "../../ui/Button.svelte";
   import Field from "../../ui/Field.svelte";
   import FileEditor from "./FileEditor.svelte";
@@ -113,7 +114,7 @@
             {/snippet}
           </Field>
         {/if}
-        <FolderField folders={machine?.folder.folders ?? []} bind:value={folder} />
+        <FolderField folders={machine?.folder.folders.filter((folder) => syncedFolder(machine, folder) === undefined) ?? []} bind:value={folder} />
         {#if problem}<ProblemNotice title="Can't create {file}" {problem} />{/if}
         <div class="flex gap-2">
           <Button type="submit" look="main" {busy} disabled={!machine}>{busy ? "Checking…" : "Continue"}</Button>

@@ -58,6 +58,9 @@ pub enum ChangeError {
     /// The file is changed, but systemd goes on with what it knew.
     #[error(transparent)]
     NotReloaded(Error),
+    /// Nothing was changed.
+    #[error("the folder {0} comes from git, so change it there")]
+    Synced(FolderPath),
 }
 
 /// What is on a machine that was only looked at.
@@ -148,6 +151,10 @@ impl Machine {
         text: &str,
         based_on: Option<&Revision>,
     ) -> Result<(), ChangeError> {
+        // Others, such as env files, may well be only on the machine.
+        if path.is_quadlet() || path.is_drop_in() {
+            self.not_synced(path.as_str())?;
+        }
         let systemd = self.systemd().map_err(WriteError::from)?;
         let follower = self.follow();
         self.files.write(path, text, based_on).await?;
@@ -170,6 +177,9 @@ impl Machine {
         path: &FilePath,
         based_on: &Revision,
     ) -> Result<(), ChangeError> {
+        if path.is_drop_in() {
+            self.not_synced(path.as_str())?;
+        }
         let systemd = self.systemd().map_err(WriteError::from)?;
         let follower = self.follow();
         self.files.remove(path, based_on, &[]).await?;
@@ -188,6 +198,8 @@ impl Machine {
         folder: &FolderPath,
         to: &FolderPath,
     ) -> Result<(), ChangeError> {
+        self.none_synced_in(folder)?;
+        self.not_synced(to.as_str())?;
         let systemd = self.systemd().map_err(WriteError::from)?;
         let follower = self.follow();
         let renamed = self.files.rename_folder(folder, to).await;
@@ -201,6 +213,7 @@ impl Machine {
     /// Removes a folder if nothing is in it. systemd has no use for hearing of
     /// it, but its answer is what makes us look at the files again.
     pub async fn remove_folder(&self, folder: &FolderPath) -> Result<(), ChangeError> {
+        self.none_synced_in(folder)?;
         let systemd = self.systemd().map_err(WriteError::from)?;
         let follower = self.follow();
         let removed = self.files.remove_folder(folder).await;
@@ -217,6 +230,8 @@ impl Machine {
         based_on: &Revision,
         along: &[(FilePath, FilePath)],
     ) -> Result<(), ChangeError> {
+        self.not_synced(path.as_str())?;
+        self.not_synced(to.as_str())?;
         let systemd = self.systemd().map_err(WriteError::from)?;
         let follower = self.follow();
         self.files.rename(path, to, based_on, along).await?;
@@ -236,6 +251,7 @@ impl Machine {
         along: &[FilePath],
     ) -> Result<(), ChangeError> {
         let path = FilePath::of(&live.unit);
+        self.not_synced(path.as_str())?;
         let systemd = self.systemd().map_err(WriteError::from)?;
         // Nothing should stop for a file that stays.
         let current = self.files.read(&path).await.map_err(WriteError::from)?;
@@ -395,7 +411,7 @@ impl Machine {
     }
 
     /// Has the supplies read again, and waits until the change is in there.
-    async fn shown(&self, is_shown: impl Fn(&Supplies) -> bool) {
+    pub(crate) async fn shown(&self, is_shown: impl Fn(&Supplies) -> bool) {
         let follower = self.follow();
         self.shared.look.notify_one();
         wait_for(follower, |s| s.supplies.as_deref().is_some_and(&is_shown)).await;
@@ -438,7 +454,7 @@ impl Machine {
     }
 }
 
-async fn stop(systemd: &Systemd, service: &ServiceName) -> Result<(), ChangeError> {
+pub(crate) async fn stop(systemd: &Systemd, service: &ServiceName) -> Result<(), ChangeError> {
     let not_stopped =
         |why: String| ChangeError::NotStopped(format!("{service} didn't stop: {why}"));
     let state = systemd.state(service).await;

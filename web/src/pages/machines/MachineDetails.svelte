@@ -35,11 +35,13 @@
     backups: () => import("./BackupsTab.svelte"),
     timers: () => import("./TimersTab.svelte"),
     alerts: () => import("./AlertsTab.svelte"),
+    syncs: () => import("./SyncsTab.svelte"),
   };
-  const tab = $derived((["defaults", "backups", "timers", "alerts"] as const).find((tab) => tab === router.query.get("tab")));
+  const tab = $derived((["syncs", "defaults", "backups", "timers", "alerts"] as const).find((tab) => tab === router.query.get("tab")));
   const page = $derived(tab && TABS[tab]());
   const tabs = $derived([
     { label: "Overview", href: machineHref(machine.id), current: !tab },
+    { label: "Git syncs", href: machineHref(machine.id, "syncs"), current: tab === "syncs" },
     { label: "Defaults", href: machineHref(machine.id, "defaults"), current: tab === "defaults" },
     { label: "Backups", href: machineHref(machine.id, "backups"), current: tab === "backups" },
     { label: "Timers", href: machineHref(machine.id, "timers"), current: tab === "timers" },

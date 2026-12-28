@@ -400,8 +400,12 @@ an `EnvironmentFile=`, isn't said to be missing.
   then what runs next. Those that come with the system are shown only if they're on.
   **Backups** (built) has the folder, how much room there is, and all backups, also those
   of volumes that are gone. Another folder can be chosen; what is in the old one stays
-  there. Later: a tab for Git syncs
-  (state, last check, **Sync now**, edit, remove, missing secrets).
+  there. **Git syncs** (built) has a card for each folder that comes from git: the commit it's
+  at, when it last checked and when it does next, **Sync now**, **Change** and **Remove**. If
+  something went wrong it says what, in git's or podman's own words, whether anything has
+  changed, and whether it's tried again by itself. The form for a new one makes the key and
+  shows what to give to the git server. Overview lists the folders that aren't up to date. In
+  Apps, what is in such a folder can't be edited, moved or deleted, and says why.
 - **Settings:** one page. Settings that need a restart say so.
 
 ### 4.6 States every screen needs
@@ -528,7 +532,7 @@ nearly every block, so it shows early whether they are right.
 
 Settle these when they are built, or mock them up first if they turn out awkward:
 
-- A git sync that failed, and "Force resync"
+- "Force resync" for a folder that has edits git doesn't know
 - Choosing `local` instead of `registry` for automatic updates
 - Offering to pull an image that isn't there yet, to find its ports
 - Signing in, and setting the first password

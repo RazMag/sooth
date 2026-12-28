@@ -73,7 +73,19 @@ impl<M: Machine> Sync<M> {
 
     pub async fn run(&self) -> Outcome {
         let mut record = self.notes.record();
-        let (outcome, saved) = match self.round(&record).await {
+        let round = self.round(&record).await;
+        // What is in the way can be found before the server was asked, and after.
+        let asked = match &round {
+            Ok(_) => true,
+            Err(failure) => failure.step != Step::Fetch && failure.commit.is_some(),
+        };
+        // Only people miss it if this doesn't work.
+        if let Ok(head) = self.repo.head().await {
+            let mut state = self.notes.state();
+            state.update(head, asked);
+            let _ = self.notes.set_state(&state);
+        }
+        let (outcome, saved) = match round {
             Ok(Round::Changed(said)) => {
                 let saved = self.notes.set_record(&Record::default());
                 (Outcome::Done(said), saved)
@@ -594,6 +606,16 @@ mod tests {
         assert_eq!(link, place.settings.own_state().join("repo"));
         assert!(place.done().await.starts_with("up to date at "));
         assert_eq!(place.log(), [""; 0]);
+        let notes = Notes::new(place.settings.own_state());
+        let state = notes.state();
+        let commit = state.commit.clone().unwrap();
+        assert_eq!((commit.id.len(), &*commit.subject), (40, "x"));
+        assert!(state.asked >= state.since && state.since >= commit.time);
+        // Nobody knows what the server has, but the files are where they were.
+        place.origin.hide(true);
+        place.sync().run().await;
+        assert_eq!(notes.state(), state);
+        place.origin.hide(false);
         // Only a file that nobody uses.
         place.origin.commit(&[("README.md", "x")]);
         assert!(place.done().await.starts_with("now at "));

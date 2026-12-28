@@ -13,7 +13,7 @@ const unit = (name: string, more: Partial<Unit> = {}): Unit => ({
   dropIns: [],
   secrets: [],
   variables: [],
-  neededVariables: [], volumes: [],
+  neededVariables: [], syncs: null, volumes: [],
   onHostNetwork: false,
   state: null,
   ...more,

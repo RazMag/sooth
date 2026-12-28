@@ -4,12 +4,15 @@
 //!
 //! [`Sync::run`] does one round. What it needs of the machine goes through
 //! [`Machine`], so that tests can do without one.
+//!
+//! [`setup`] is the other side: how sooth puts such a container on a machine.
 
 mod git;
 mod machine;
 mod plan;
 mod record;
 mod settings;
+pub mod setup;
 mod staged;
 mod sync;
 
@@ -17,6 +20,6 @@ mod sync;
 mod testing;
 
 pub use machine::{Machine, ThisMachine};
-pub use record::{Failure, Record, Step};
+pub use record::{Commit, Failure, Record, State, Step};
 pub use settings::{NotSet, Settings};
 pub use sync::{Outcome, Sync};

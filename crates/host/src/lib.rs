@@ -32,6 +32,7 @@ pub mod journal;
 pub mod model;
 pub mod podman;
 pub mod supplies;
+pub mod syncs;
 pub mod systemd;
 pub mod timers;
 pub mod updates;

@@ -13,7 +13,7 @@ use axum::response::IntoResponse;
 use futures_util::StreamExt;
 use host::model::{LiveUnit, Snapshot, with_drop_ins};
 use host::updates::{self, RunningImage, is_running};
-use host::{Error, Machine, Transport};
+use host::{ChangeError, Error, Machine, Transport};
 use quadlet::image::ImageRef;
 use quadlet::version::{self, covered, is_series, series, upgrades};
 use quadlet::{AutoUpdate, Unit, UnitKind};
@@ -583,6 +583,11 @@ pub(crate) fn suggestion(
         }
         _ => live,
     };
+    let folder = target.unit.folder.as_str();
+    if let Some(folder) = snapshot.synced(folder) {
+        // Before an image is downloaded for nothing.
+        return Err(ChangeError::Synced(folder).into());
+    }
     let mut unit = Unit::clone(&target.unit);
     let section = unit.kind().section();
     if *auto == Some(true) {
@@ -737,6 +742,19 @@ mod tests {
         };
         assert!(one("localhost/app:1").contains("no registry"));
         assert!(one("quay.io/app@sha256:abc").contains("only ever"));
+
+        let sync =
+            "[Container]\nImage=x\nEnvironment=SYNC_REMOTE=x\nEnvironment=SYNC_FOLDER=apps\n";
+        let files = [
+            (
+                "apps/a",
+                "web.container",
+                "[Container]\nImage=quay.io/app:1\n",
+            ),
+            ("sooth", "apps-sync.container", sync),
+        ];
+        let why = suggested(&files, None, Some(true), Some("quay.io/app:1")).unwrap_err();
+        assert!(why.contains("the folder apps comes from git"), "{why}");
     }
 
     #[test]

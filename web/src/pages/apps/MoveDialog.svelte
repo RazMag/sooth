@@ -2,6 +2,7 @@
   import { checkUnit, moveUnit, unitDetails } from "../../api/client.ts";
   import type { Check } from "../../api/types.ts";
   import { nameOf, plural } from "../../status.ts";
+  import { syncedFolder } from "../../syncs.ts";
   import Button from "../../ui/Button.svelte";
   import Dialog from "../../ui/Dialog.svelte";
   import Notice from "../../ui/Notice.svelte";
@@ -28,7 +29,7 @@
 
   const many = $derived(what.length > 1);
   const title = $derived(many ? plural(what.length, "quadlet") : nameOf(first?.unit.file ?? ""));
-  const folders = $derived([...new Set(what.flatMap(({ machine }) => machine.folder.folders))].sort());
+  const folders = $derived([...new Set(what.flatMap(({ machine }) => machine.folder.folders.filter((folder) => syncedFolder(machine, folder) === undefined)))].sort());
   const to = $derived(folder.trim().replace(/^\/+|\/+$/g, ""));
   const affected = $derived(left.filter(({ unit }) => unit.folder !== to));
   const found = $derived(doubts?.folder === to ? doubts.found : undefined);

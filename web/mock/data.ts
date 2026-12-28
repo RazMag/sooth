@@ -2,7 +2,7 @@
 // the interface. All names and addresses are invented; keep it that way.
 
 import type {
-  ActiveState, Alerts, Backup, ContainerImage, ContainerTag, Facts, ImageUpdate, Kind, Link, LinkProblem, Port, Problem, SavedLogin, Timer, Unit, UnitState, Variable,
+  ActiveState, Alerts, Backup, ContainerImage, ContainerTag, Facts, GitSync, ImageUpdate, Kind, Link, LinkProblem, Port, Problem, SavedLogin, Timer, Unit, UnitState, Variable,
 } from "../src/api/types.ts";
 import { ALERT } from "../src/defaults.ts";
 import { KINDS, SECTION } from "../src/templates.ts";
@@ -44,6 +44,8 @@ export interface MockMachine {
   /** None if it isn't said. */
   timers?: Timer[];
   backups?: MockBackups;
+  /** Each has a quadlet too: see `syncUnit`. */
+  syncs?: MockSync[];
   /** Podman's own updates are off if it isn't said, and have never run. */
   updates?: MockUpdates;
   /** Goes offline and comes back, over and over. */
@@ -52,6 +54,42 @@ export interface MockMachine {
    *  is trusted. */
   solved?: Facts;
 }
+
+/** Its timer is worked out from `at`, and there is none without. */
+export type MockSync = Omit<GitSync, "timer" | "asked"> & { at?: string };
+
+/** The next one is in a while, whenever that is asked. */
+export function timerOf({ file, folder, at }: MockSync): Timer | null {
+  const name = file.replace(/\.container$/, "");
+  const next = Date.now() + 3 * 60_000;
+  return at === undefined ? null : timer(name, `${name}.service`, { description: `Sync ${folder} from git`, waitsFor: [{ what: "calendar", at }], next, last: next - 5 * 60_000 });
+}
+
+/** The quadlet of a sync. */
+export const syncUnit = ({ file, folder, remote, branch, path, secret }: MockSync): MockUnit =>
+  unit(`sooth/${file}`, SYNC_IMAGE, {
+    state: STOPPED,
+    text: `# Made by sooth. Brings the folder ${folder} up to date from git, also without sooth.
+[Unit]
+Description=Sync ${folder} from git
+
+[Container]
+Image=${SYNC_IMAGE}
+Pull=newer
+Environment=SYNC_FOLDER=${folder}
+Environment=SYNC_REMOTE=${remote}
+Environment=SYNC_BRANCH=${branch}
+${path && `Environment=SYNC_PATH=${path}\n`}${secret ? `Secret=${secret},type=mount,target=${remote.startsWith("http") ? "git-token" : "git-key"}\n` : ""}
+[Service]
+Type=oneshot
+`,
+  });
+const SYNC_IMAGE = "ghcr.io/razmag/sooth-sync:edge";
+export const EVERY_5 = "*-*-* *:00/5:00";
+
+export const commit = (id: string, subject: string, hours: number): GitSync["commit"] => ({
+  id: id.repeat(8).slice(0, 40), subject, time: Date.now() - hours * HOUR, since: Date.now() - (hours - 0.05) * HOUR,
+});
 
 export interface MockBackups {
   /** If it isn't the usual one. */
@@ -213,12 +251,13 @@ interface More {
 }
 
 /** What sooth reads from the text. */
-export function about(text: string): Pick<MockUnit, "pod" | "autoUpdate" | "secrets" | "variables" | "neededVariables"> {
+export function about(text: string): Pick<MockUnit, "pod" | "autoUpdate" | "secrets" | "variables" | "neededVariables" | "syncs"> {
   const all = (key: string) => valuesOf(text, key);
   const secrets = [...new Set(all("Secret").map((value) => value.split(",")[0]!))].sort();
   const variables = [...new Set([...text.matchAll(/\$\{(\w+)\}/g)].map((found) => found[1]!))].sort();
   const autoUpdate = all("AutoUpdate").at(-1) === "registry" ? "registry" : null;
-  return { pod: all("Pod")[0] ?? null, autoUpdate, secrets, variables, neededVariables: variables };
+  const syncs = /^Environment=SYNC_FOLDER=(.*)$/m.exec(text)?.[1] ?? null;
+  return { syncs, pod: all("Pod")[0] ?? null, autoUpdate, secrets, variables, neededVariables: variables };
 }
 
 const valuesOf = (text: string, key: string) =>
@@ -366,9 +405,40 @@ Restart=always
 
 const LONG = "registry.example.org/some-team/with-a-long-name/and-an-image-with-a-long-name-too:2026.12.24-alpine";
 
+/** One that is fine, one whose newest commit is refused, one that can't get to its
+ *  repository, one that nothing starts by itself. */
+const nasSyncs = (): MockSync[] => [
+  {
+    file: "infra-sync.container", folder: "infra", remote: "git@git.example.org:me/quadlets.git", branch: "main", path: "machines/nas/infra",
+    secret: "infra-sync-key", at: EVERY_5, commit: commit("4f2c9ab", "Give the proxy more memory", 5), failures: [],
+  },
+  {
+    file: "monitoring-sync.container", folder: "monitoring", remote: "https://git.example.org/me/monitoring.git", branch: "main", path: "",
+    secret: null, at: EVERY_5, commit: commit("91d07e3", "Keep metrics for a year", 210),
+    failures: [{
+      step: "check", commit: "c3b8f15".repeat(8).slice(0, 40), since: Date.now() - 1.4 * HOUR, again: false,
+      reason: 'grafana.container: converting "grafana.container": unsupported key \'PublishPorts\' in group \'Container\' in /home/me/.config/containers/systemd/monitoring/grafana.container',
+    }],
+  },
+  {
+    file: "apps-notes-sync.container", folder: "apps/notes", remote: "git@gone.example.org:me/notes.git", branch: "main", path: "",
+    secret: "infra-sync-key", at: "*-*-* *:00:00", commit: commit("07aa41c", "First version", 900),
+    failures: [{
+      step: "fetch", commit: null, since: Date.now() - 27 * HOUR, again: true,
+      reason: "ssh: connect to host gone.example.org port 22: No route to host\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
+    }],
+  },
+  {
+    file: "drafts-sync.container", folder: "drafts", remote: "https://git.example.org/me/drafts.git", branch: "try", path: "",
+    secret: null, commit: null, failures: [],
+  },
+];
+
 /** Every state, and every kind of log. */
 function nas(): MockMachine {
+  const syncs = nasSyncs();
   return {
+    syncs,
     id: "nas",
     link: { state: "online" },
     facts: facts("nas"),
@@ -379,6 +449,7 @@ function nas(): MockMachine {
         { name: "backup-password", value: "made-up, too", changed: daysAgo(400) },
         { name: "caddy-origin-key", value: CERTIFICATE, changed: daysAgo(12) },
         { name: "cloud-db-password", value: "correct horse battery staple", changed: daysAgo(3) },
+        { name: "infra-sync-key", value: CERTIFICATE, changed: daysAgo(90) },
         { name: "smtp-password-nobody-needs-any-more", value: "x", changed: daysAgo(900) },
       ],
       logins: [
@@ -423,6 +494,13 @@ function nas(): MockMachine {
       "cloud/redis.env": "REDIS_PASSWORD=made-up\n=nothing\n",
     },
     units: [
+      ...syncs.map(syncUnit),
+      unit("infra/proxy.container", "docker.io/library/traefik:3", { log: "chatty" }),
+      unit("infra/proxy.network", null),
+      unit("infra/internal/registry.container", "docker.io/library/registry:3"),
+      unit("monitoring/grafana.container", "docker.io/grafana/grafana:12"),
+      unit("monitoring/prometheus.container", "docker.io/prom/prometheus:v3"),
+      unit("apps/notes/notes.container", "docker.io/example/notes:1"),
       unit("media/jellyfin.container", "docker.io/jellyfin/jellyfin:10", { text: JELLYFIN, log: "chatty" }),
       unit("media/sonarr.container", "lscr.io/linuxserver/sonarr:4", { state: state("activating", "start") }),
       unit("media/transcoder.container", "docker.io/example/transcoder:2.1", {

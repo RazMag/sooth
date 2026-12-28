@@ -21,8 +21,10 @@
     unit: Unit;
     /** Whether the machine can be asked. */
     online: boolean;
+    /** The folder from git that it's in. */
+    synced?: string;
   }
-  let { address, unit, online }: Props = $props();
+  let { address, unit, online, synced }: Props = $props();
 
   let details = $state.raw<UnitDetails>();
   let failed = $state.raw<Error>();
@@ -140,7 +142,7 @@
           <DropInBox
             {one}
             quadlets={filters.quadlets(address)}
-            free={online && !edit.at}
+            free={online && !edit.at && !(synced !== undefined && `${one.path}/`.startsWith(`${synced}/`))}
             begin={() => begin(one)}
             remove={() => (removing = one)}
           />
@@ -164,7 +166,7 @@
           <Button onclick={() => (naming = false)}>Cancel</Button>
         </div>
       </form>
-    {:else if !edit.isOf(address)}
+    {:else if !edit.isOf(address) && synced === undefined}
       <div>
         <Button
           disabled={!online}

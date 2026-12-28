@@ -2283,6 +2283,7 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
+ "sync",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -2456,6 +2457,7 @@ dependencies = [
 name = "sync"
 version = "2.0.0-dev"
 dependencies = [
+ "futures-util",
  "host",
  "quadlet",
  "serde",

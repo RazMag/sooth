@@ -3,6 +3,7 @@
   import { actions, progress } from "../../state/actions.svelte.ts";
   import { edit } from "../../state/edit.svelte.ts";
   import { allowed } from "../../status.ts";
+  import { syncedFolder } from "../../syncs.ts";
   import Button from "../../ui/Button.svelte";
   import type { Listed } from "./groups.ts";
   import MoveDialog from "./MoveDialog.svelte";
@@ -26,6 +27,14 @@
   const batch = $derived(actions.batch);
   const said = $derived(batch ? progress(batch) : "");
   const editing = $derived(chosen.some((one) => edit.is(at(one))));
+
+  const why = $derived(
+    editing
+      ? "Finish or cancel your edit first."
+      : chosen.some(({ machine, unit }) => syncedFolder(machine, unit.folder) !== undefined)
+        ? "Some of them come from git, so move them there."
+        : undefined,
+  );
 
   function clear() {
     selection.clear();
@@ -53,8 +62,8 @@
         </Button>
       {/each}
       <Button
-        disabled={editing}
-        title={editing ? "Finish or cancel your edit first." : undefined}
+        disabled={!!why}
+        title={why}
         onclick={() => (moving = chosen)}
       >
         Move

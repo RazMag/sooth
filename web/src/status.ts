@@ -36,9 +36,18 @@ export function statusOf(state: UnitState | null, kind: Kind = "container"): Sta
   }
 }
 
+/** The same, but a sync only runs for a moment, and otherwise waits for the next time. */
+export function unitStatus({ state, kind, syncs }: Unit): Status {
+  if (syncs !== null && state?.loaded) {
+    if (state.active === "inactive") return { word: "Waiting", tone: "quiet" };
+    if (state.active === "activating") return { word: "Syncing", tone: "ok" };
+  }
+  return statusOf(state, kind);
+}
+
 /** Whether someone should look at it. Nobody knows that of a machine that is away. */
-export function isTrouble({ link }: Machine, { state, kind }: Unit): boolean {
-  return link.state === "online" && ["bad", "warn"].includes(statusOf(state, kind).tone);
+export function isTrouble({ link }: Machine, unit: Unit): boolean {
+  return link.state === "online" && ["bad", "warn"].includes(unitStatus(unit).tone);
 }
 
 /** What can be asked of a unit in this state. Never both start and restart. */
@@ -93,8 +102,9 @@ export function linkStatus(link: Link): Status {
 
 /** What runs something, as opposed to what it runs with. */
 export const APPS: Kind[] = ["container", "kube"];
+/** Without what syncs a folder: nobody wonders why that isn't running. */
 export const apps = (machine: Machine): Unit[] =>
-  machine.units.filter((unit) => APPS.includes(unit.kind));
+  machine.units.filter((unit) => APPS.includes(unit.kind) && unit.syncs === null);
 
 interface Help {
   /** What to do about it, if there is something. */

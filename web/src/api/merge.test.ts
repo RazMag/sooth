@@ -11,7 +11,7 @@ const unit = (file: string, sub: string): Unit => ({
   dropIns: [],
   secrets: [],
   variables: [],
-  neededVariables: [], volumes: [],
+  neededVariables: [], syncs: null, volumes: [],
   onHostNetwork: false,
   state: { loaded: true, active: "active", sub },
 });

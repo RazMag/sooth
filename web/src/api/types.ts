@@ -316,6 +316,10 @@ neededVariables: Array<string>,
  */
 volumes: Array<string>, 
 /**
+ * The folder it brings up to date from git, if that is what it's for.
+ */
+syncs: string | null, 
+/**
  * Null if systemd can't say, as for a template.
  */
 state: UnitState | null, };
@@ -490,6 +494,104 @@ result: string, };
 export type TimerWhen = { "what": "calendar", at: string, } | { "what": "after", seconds: number, since: TimerSince, };
 
 export type TimerSince = "timerStarted" | "boot" | "login" | "began" | "ended";
+
+/**
+ * A folder that a machine brings up to date from git.
+ */
+export type GitSync = { 
+/**
+ * The quadlet that does it.
+ */
+file: string, 
+/**
+ * The folder in the quadlet folder.
+ */
+folder: string, remote: string, branch: string, 
+/**
+ * The folder in the repository. Empty for all of it.
+ */
+path: string, 
+/**
+ * The podman secret with the key or the token.
+ */
+secret: string | null, 
+/**
+ * Null if nothing starts it by the clock.
+ */
+timer: Timer | null, 
+/**
+ * The one whose files are in place. Null before the first time.
+ */
+commit: GitCommit | null, 
+/**
+ * When the server has last said what it has, in milliseconds since 1970.
+ */
+asked: number | null, 
+/**
+ * What nothing has solved so far, the latest first. There can be two, because
+ * the server can be away while a commit is known to be bad.
+ */
+failures: Array<SyncFailure>, };
+
+export type GitCommit = { id: string, 
+/**
+ * The first line of its message.
+ */
+subject: string, 
+/**
+ * In milliseconds since 1970: when it was made, and since when it's in place.
+ */
+time: number, since: number, };
+
+export type SyncFailure = { step: SyncStep, 
+/**
+ * Null if it's about none in particular.
+ */
+commit: string | null, 
+/**
+ * In the words of whoever refused.
+ */
+reason: string, since: number, 
+/**
+ * Whether the next run tries again. Otherwise only another commit helps, or
+ * someone who asks for it.
+ */
+again: boolean, };
+
+export type SyncStep = "prepare" | "fetch" | "check" | "pull" | "stop" | "update" | "load" | "start";
+
+/**
+ * `PUT /api/machines/{machine}/syncs/{file}`.
+ */
+export type SetSync = { remote: string, branch: string, path: string, secret: string | null, schedule: SyncSchedule, };
+
+/**
+ * `POST /api/machines/{machine}/syncs`.
+ */
+export type AddSync = { folder: string, remote: string, branch: string, path: string, secret: string | null, schedule: SyncSchedule, };
+
+export type SyncSchedule = { "what": "keep" } | { "what": "never" } | { "what": "calendar", at: string, };
+
+export type RemoveSync = { 
+/**
+ * Whether what is in the folder is stopped and goes too.
+ */
+containers: boolean, };
+
+/**
+ * `POST /api/machines/{machine}/syncs/key`.
+ */
+export type SyncKey = { 
+/**
+ * The podman secret that has it.
+ */
+secret: string, 
+/**
+ * Whether it's to be made.
+ */
+new: boolean, };
+
+export type PublicKey = { key: string, };
 
 /**
  * Whether a machine tells someone when a quadlet's service fails.

@@ -27,10 +27,11 @@ test:
 test-podman:
     cargo test -p quadlet --test podman -- --ignored
 
-# Test crates/host on this machine, or on another one: `just test-machine me@nas`.
+# Test crates/host and crates/sync on this machine, or on another one: `just test-machine me@nas`.
 # With more tests at once an SSH server turns some of their connections away.
 test-machine HOST="":
     SOOTH_TEST_HOST={{quote(HOST)}} cargo test -p host --test machine --test connection -- --ignored --test-threads=4
+    SOOTH_TEST_HOST={{quote(HOST)}} cargo test -p sync --test machine -- --ignored
 
 # Build the container that syncs a folder from git (crates/sync).
 sync-image:
