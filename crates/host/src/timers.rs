@@ -104,7 +104,7 @@ impl Machine {
     }
 
     /// `None` if there is no such timer.
-    pub(crate) async fn one_timer(&self, name: &str) -> Result<Option<Timer>> {
+    pub async fn one_timer(&self, name: &str) -> Result<Option<Timer>> {
         let (systemd, transport) = (self.systemd()?, self.transport()?);
         let (unit, dates) = tokio::try_join!(systemd.timer(name), transport.timer_dates())?;
         let there = unit.exists;

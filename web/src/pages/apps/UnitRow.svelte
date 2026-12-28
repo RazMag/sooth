@@ -4,7 +4,7 @@
   import { usage } from "../../state/usage.svelte.ts";
   import { router, unitHref } from "../../router.svelte.ts";
   import { missing } from "../../resources.ts";
-  import { nameOf, statusOf } from "../../status.ts";
+  import { nameOf, unitStatus } from "../../status.ts";
   import { STARTS } from "../../templates.ts";
   import Checkbox from "../../ui/Checkbox.svelte";
   import Status from "../../ui/Status.svelte";
@@ -32,7 +32,7 @@
   const address = { machine: machine.id, file: unit.file };
   const watch = usage.watch(address);
 
-  const status = $derived(statusOf(unit.state, unit.kind));
+  const status = $derived(unitStatus(unit));
   const now = $derived(!old && unit.state?.sub === "running" ? usage.get(address) : undefined);
   const memory = $derived(now?.memory == null ? "" : bytes(now.memory));
   const name = $derived(nameOf(unit.file));

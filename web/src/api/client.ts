@@ -1,9 +1,9 @@
 // Requests to the server. No Svelte here.
 
 import type {
-  Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, AddMachine, Alerts, AlertTarget, Answers, ApiError, BackupEvent, BackupFile, BackupFolder, Backups, BackUp, Check, CheckFile, CheckRequest, Create, EnvFiles,
-  ErrorCode, HostKey, ImageUpdates, LogOut, MachineDefault, Move, Named, Place, RegistryLogin, Remove, RemoveEnv, RemoveFile, RemoveFolder, RenameFolder, Restore, Save,
-  SaveFile, SecretValue, SeriesCheck, SetAlerts, SetUpdateTimer, SetValue, SshAddress, Suggestion, Switch, SwitchEvent, SwitchRequest, Tested, Timer, TrustKey, UnitDetails, UnitName, UpdateSuggestion, Usage, VolumeSize, WantedUpdates,
+  Action, ActionRequest, ActionResult, ActionsRequest, AddEnv, AddMachine, AddSync, Alerts, AlertTarget, Answers, ApiError, BackupEvent, BackupFile, BackupFolder, Backups, BackUp, Check, CheckFile, CheckRequest, Create, EnvFiles,
+  ErrorCode, GitSync, HostKey, ImageUpdates, LogOut, MachineDefault, Move, Named, Place, PublicKey, RegistryLogin, Remove, RemoveEnv, RemoveFile, RemoveFolder, RemoveSync, RenameFolder, Restore, Save,
+  SaveFile, SecretValue, SeriesCheck, SetAlerts, SetSync, SetUpdateTimer, SetValue, SshAddress, Suggestion, Switch, SwitchEvent, SwitchRequest, SyncKey, Tested, Timer, TrustKey, UnitDetails, UnitName, UpdateSuggestion, Usage, VolumeSize, WantedUpdates,
 } from "./types.ts";
 
 /** An answer that isn't a success, or none at all. */
@@ -113,6 +113,34 @@ export async function machineDefaults(machine: string): Promise<MachineDefault[]
 /** What a machine starts by the clock. */
 export async function machineTimers(machine: string): Promise<Timer[]> {
   return (await call("GET", `${machinePath(machine)}/timers`)).json();
+}
+
+/** The folders of a machine that come from git, and how that went last. */
+export async function machineSyncs(machine: string): Promise<GitSync[]> {
+  return (await call("GET", `${machinePath(machine)}/syncs`)).json();
+}
+
+/** It doesn't run yet. Fails with `exists` if there is something in the folder. */
+export const addSync = (machine: string, sync: AddSync) => call("POST", `${machinePath(machine)}/syncs`, sync);
+
+const syncPath = (machine: string, file: string) => `${machinePath(machine)}/syncs/${encodeURIComponent(file)}`;
+
+/** Counts from the next run on. */
+export const setSync = (machine: string, file: string, sync: SetSync) => call("PUT", syncPath(machine, file), sync);
+
+/** Answers when it's over, or after a while. What went wrong is in `machineSyncs`, unless
+ *  it couldn't even begin. */
+export const runSync = (machine: string, file: string) => call("POST", `${syncPath(machine, file)}/run`);
+
+/** With `containers` those in the folder are stopped, and it goes from the quadlets. */
+export const removeSync = (machine: string, file: string, containers: boolean) =>
+  call("DELETE", syncPath(machine, file), { containers } satisfies RemoveSync);
+
+/** The half of a key that the git server gets. A new one is made on the machine, and
+ *  kept there as this secret. */
+export async function syncKey(machine: string, secret: string, isNew: boolean): Promise<string> {
+  const found = await call("POST", `${machinePath(machine)}/syncs/key`, { secret, new: isNew } satisfies SyncKey);
+  return ((await found.json()) as PublicKey).key;
 }
 
 /** What is known about new images. Doesn't wait for a registry: `checking` says if there is more to come. */

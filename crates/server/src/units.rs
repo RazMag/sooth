@@ -95,7 +95,10 @@ pub(crate) async fn answers(
     address: Address,
     Json(wanted): Json<Answers>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (_, live) = find(&app, &address)?;
+    let (machine, live) = find(&app, &address)?;
+    if let Some(folder) = machine.snapshot().synced(live.unit.folder.as_str()) {
+        return Err(ChangeError::Synced(folder).into());
+    }
     let headers = [(header::CACHE_CONTROL, "no-store")];
     Ok((headers, axum::Json(suggest(&live, &wanted)?)))
 }

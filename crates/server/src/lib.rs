@@ -20,6 +20,7 @@ mod run;
 mod ssh;
 mod supplies;
 mod switch;
+mod syncs;
 #[cfg(test)]
 mod testing;
 mod timers;

@@ -23,8 +23,10 @@
     unit: Unit;
     /** Whether the machine can be asked. */
     online: boolean;
+    /** Whether the file can be changed here. */
+    ours: boolean;
   }
-  let { address, machine, unit, online }: Props = $props();
+  let { address, machine, unit, online, ours }: Props = $props();
 
   let details = $state.raw<UnitDetails>();
   let failed = $state.raw<Error>();
@@ -81,7 +83,7 @@
     {/if}
     <CodeBox name={path} lines={link(highlight(details.text), filters.quadlets(address))} {wrong}>
       {#snippet action()}
-        <Button onclick={begin} disabled={!online}>Edit</Button>
+        <Button onclick={begin} disabled={!online || !ours}>Edit</Button>
       {/snippet}
     </CodeBox>
     <SupplyLinks {machine} {unit} {online} />

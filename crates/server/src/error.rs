@@ -96,6 +96,7 @@ impl From<ChangeError> for ApiError {
                 Self::conflict(message, current)
             }
             ChangeError::NotStopped(_) => Self::new(ErrorCode::UnitFailed, message),
+            ChangeError::Synced(_) => Self::new(ErrorCode::InUse, message),
             ChangeError::NotReloaded(_) => Self::new(ErrorCode::NotReloaded, message),
         }
     }

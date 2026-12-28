@@ -23,8 +23,10 @@
     unit: Unit;
     /** Whether the machine can be asked. */
     online: boolean;
+    /** The folder from git that it's in. */
+    synced?: string;
   }
-  let { address, unit, online }: Props = $props();
+  let { address, unit, online, synced }: Props = $props();
 
   let found = $state.raw<EnvFiles>();
   let failed = $state.raw<Error>();
@@ -89,6 +91,12 @@
     <LoadProblem title="Can't show the env file" problem={failed} again={() => attempt++} />
   {/if}
   <SavedNotice {saved} {unit} />
+  {#if synced !== undefined && found && found.files.length > 0}
+    <p class="max-w-150 text-label text-muted">
+      An env file that is only on {address.machine} can be changed here. If it's in the repository, change it there:
+      otherwise the folder isn't synced until your change is undone.
+    </p>
+  {/if}
   {#if found?.new === null}
     <Notice tone="bad" title="Podman can't read {unit.file}">
       <p>Env files can't be added or removed until the quadlet is fixed.</p>
@@ -165,7 +173,7 @@
       {:else if found.new}
         {const path = $derived(found.new)}
         <div>
-          <Button onclick={() => create(path, found!.quadlet)} disabled={!online}>Create an env file</Button>
+          <Button onclick={() => create(path, found!.quadlet)} disabled={!online || synced !== undefined}>Create an env file</Button>
         </div>
       {/if}
     {/each}
@@ -175,7 +183,7 @@
 {#snippet take(one: EnvFile)}
   <!-- A line in a drop-in is changed there. -->
   {#if one.inQuadlet}
-    <Button onclick={() => (removing = one)} disabled={!online || !found?.new || edit.isOf(address)}>Remove</Button>
+    <Button onclick={() => (removing = one)} disabled={!online || synced !== undefined || !found?.new || edit.isOf(address)}>Remove</Button>
   {/if}
 {/snippet}
 

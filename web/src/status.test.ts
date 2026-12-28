@@ -50,7 +50,7 @@ const unit = (file: string, folder: string, kind: Unit["kind"] = "container"): U
   dropIns: [],
   secrets: [],
   variables: [],
-  neededVariables: [], volumes: [], onHostNetwork: false,
+  neededVariables: [], syncs: null, volumes: [], onHostNetwork: false,
   state: state("active", "running"),
 });
 

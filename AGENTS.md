@@ -26,10 +26,10 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | Crate | State | Contains |
 |---|---|---|
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
-| `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, secrets, registry logins, variables, volumes and their backups, podman's own updates, the live model |
-| `crates/sync` | Done, but sooth can't set it up yet | Bringing a folder up to date from git and applying it. Builds `sooth-sync`, which runs in a container of its own (`Containerfile`), without sooth |
-| `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, machine defaults, timers, alerts, image updates, backups, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
-| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines with their defaults, backups, timers and alerts, Resources with volumes, ports, secrets, variables and registries, Updates, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
+| `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, secrets, registry logins, variables, volumes and their backups, podman's own updates, which folders come from git, the live model |
+| `crates/sync` | Done | Bringing a folder up to date from git and applying it, and setting that up on a machine (`setup`). Builds `sooth-sync`, which runs in a container of its own (`Containerfile`), without sooth |
+| `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text, editing, env files, drop-ins, machine defaults, timers, alerts, image updates, backups, git syncs, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
+| `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, Machines with their git syncs, defaults, backups, timers and alerts, Resources with volumes, ports, secrets, variables and registries, Updates, first Overview | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 (`unwrap`/`expect` are denied outside tests).
@@ -113,6 +113,9 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `updates.rs` is about podman's own updates. What a run did is read from its log, because the service
   succeeds even if podman went back to an old image. `waiting_updates` and `tags` ask registries,
   which can take minutes and has limits.
+- `syncs.rs` knows which folders come from git: those that a container with `SYNC_REMOTE` and `SYNC_FOLDER`
+  names. Everything that changes a quadlet or a drop-in asks `not_synced` first, or the next sync would stop
+  at the edit. Env files are let through. A key is made on the machine, and only its public half is read.
 - `keep_supplied` in `machine.rs` reads the supplies beside the rest, because podman can be slow. If
   podman fails, `Supplies::problem` says so and the connection stays.
 - `Systemd::act` waits for the job, and after a start for one more second, before
@@ -165,12 +168,19 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   few minutes.
 - `unfinished.json` is written before the first change. The next run carries it out again, so every step of
   `change` has to be fine with having been done already.
-- `failures.json` will be read by sooth. It exits with an error only for a failure that isn't in there, because
+- Sooth reads `failures.json` and `state.json` (`record.rs`), also those of older versions: a new field has to be
+  optional. It exits with an error only for a failure that isn't in there, because
   that is what alerts someone.
 - What it does to a service is decided in `plan.rs` from what podman makes of the files, never from the names of
   changed files alone.
 - `Machine` is all it asks of a machine. Tests use the made-up one in `testing.rs`, with a real git repository.
 - Nothing that's in the checkout but not in the repository is ever overwritten or removed: containers keep data there.
+- `setup.rs` is the only module that sooth uses: it adds, changes, runs and removes syncs. The quadlet and the timer are
+  the only list. `change` touches only the lines that it's about, because people edit them. The secret is a key or
+  a token by the address alone.
+- `ssh` gets a copy of the key that nobody else can read (`git::only_ours`), or it refuses it.
+- `tests/machine.rs` does all of it on a machine, with a repository made there: part of `just test-machine`. It
+  downloads the published image; `SOOTH_SYNC_IMAGE` takes another one, such as from `just sync-image`.
 - `just sync-image` builds the container. `sync-image.yml` builds it for pull requests, and publishes it.
 
 `crates/server`:
@@ -178,7 +188,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `cargo run -p server` starts it, with the same `config.toml` and `SOOTH_`
   variables as v1. Use `SOOTH_CONFIG` and another `bind_addr` to try things.
 - Requests read the live models (`Machines`) and never wait for a machine. The
-  exceptions are a unit's log, which is only on the machine, `usage`, `timers`, `alerts`, `backups`, `updates`, `retry`, `/api/ssh`, and actions.
+  exceptions are a unit's log, which is only on the machine, `usage`, `timers`, `syncs`, `alerts`, `backups`, `updates`, `retry`, `/api/ssh`, and actions.
 - `Machines` can change while it runs. Never keep a list of machines: take
   `find` or `list` each time. After a change the event stream begins again with a snapshot.
 - `config_file.rs` is the only thing that writes `config.toml`, and only `[[machines]]` and `backup_dir`. It
@@ -204,6 +214,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   in the folder down. It never restarts anything.
 - `supplies.rs` answers from the snapshot what is used and what is there already, and refuses to
   remove what is used. Values and names come in the body, never in an address.
+- `syncs.rs` hands on to `sync::setup`. What went wrong in a sync isn't an error of `run`, but in what is read
+  afterwards. Only one that couldn't begin is.
 - `switch.rs` gives containers another tag. It downloads the image before it writes anything, and
   writes only what `updates::suggestion` gives, if the file still has the text that was looked at.
   If it's asked to, it backs up volumes after the download, and doesn't switch if that fails.
@@ -262,6 +274,10 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `backups.ts` puts backups into words, and says who is stopped for one. `state/backups.svelte.ts` does them
   (`jobs`, also while other pages are open) and knows which there are (`Copies`, for as long as a page shows them).
   `pages/backups/` is what Resources and Machines share.
+- `syncs.ts` says which folders come from git; whatever offers to change a file asks `syncedFolder`. The words for syncs are in
+  `pages/machines/syncs.ts`, not in the first load. `state/syncs.svelte.ts` reads how they went from the machine, again
+  whenever a sync has started or ended (`newsOf`). A sync isn't one of `apps`, so it isn't counted, and its status is
+  `unitStatus`, not `statusOf`.
 - `state/usage.svelte.ts` asks for CPU and memory of what is on screen: attach
   `usage.watch(unit)` to the element that shows them.
 - `pages/apps/filters.svelte.ts` has what the list shows, read from the address. Links

@@ -7,11 +7,11 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type {
-  Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, AfterProblem, Alerts, Answers, BackUp, BackupEvent, BackupFolder, Backups, BackupStep, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
-  Event, FileText, HostKey, ImageUpdate, ImageUpdates, Link, LinkProblem, LogEvent, LogLine, LogOut, Machine, MachineDefault, Move, Named, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder,
-  RegistryLogin, RenameFolder, Restore, Save, SaveFile, SetAlerts, SetUpdateTimer, SetValue, SshAddress, Suggestion, Switch, SwitchEvent, SwitchRequest, SwitchStep, Supplies, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, UpdateSuggestion, Usage, WantedUpdates,
+  Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, AddSync, AfterProblem, Alerts, Answers, BackUp, BackupEvent, BackupFolder, Backups, BackupStep, Check, CheckFile, CheckRequest, Conflict, Create, EnvFile, EnvFiles, ErrorCode,
+  Event, FileText, GitSync, HostKey, ImageUpdate, ImageUpdates, Link, LinkProblem, LogEvent, LogLine, LogOut, Machine, MachineDefault, Move, Named, Problem, Remove, RemoveEnv, RemoveFile, RemoveFolder, RemoveSync,
+  RegistryLogin, RenameFolder, Restore, Save, SaveFile, SetAlerts, SetSync, SetUpdateTimer, SetValue, SshAddress, Suggestion, Switch, SwitchEvent, SwitchRequest, SwitchStep, Supplies, SyncKey, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, UpdateSuggestion, Usage, WantedUpdates,
 } from "../src/api/types.ts";
-import { about, alertFiles, copyOf, facts, offline, type MockMachine, type MockSupplies, type MockUnit, IMAGES, NO_IMAGE, NO_TAGS, portsOf, type Scenario, SCENARIOS, TAGS, unit as newUnit, volumesOf } from "./data.ts";
+import { about, alertFiles, commit, copyOf, facts, offline, type MockMachine, type MockSupplies, type MockSync, type MockUnit, syncUnit, timerOf, IMAGES, NO_IMAGE, NO_TAGS, portsOf, type Scenario, SCENARIOS, TAGS, unit as newUnit, volumesOf } from "./data.ts";
 import { APPS } from "../src/status.ts";
 
 const HOUR = 3_600_000;
@@ -330,6 +330,78 @@ class Mock {
     const machine = this.#machines.find(({ mock }) => mock.id === id)!;
     change((machine.mock.supplies ??= {}));
     this.#update(machine, { supplies: suppliesOf(machine.mock) ?? undefined });
+  }
+
+  syncs(id: string): GitSync[] {
+    return (this.machine(id)?.syncs ?? []).map((sync) => {
+      const { at: _, ...rest } = sync;
+      return { ...rest, timer: timerOf(sync), asked: sync.commit || sync.failures.length > 0 ? this.#synced.get(sync) ?? Date.now() - 2 * 60_000 : null };
+    });
+  }
+  readonly #synced = new Map<MockSync, number>();
+
+  /** A new one, or one that goes by something else from now on. */
+  setSync(id: string, sync: MockSync) {
+    const machine = this.#machines.find(({ mock }) => mock.id === id)!;
+    const all = (machine.mock.syncs ??= []);
+    const at = all.findIndex(({ file }) => file === sync.file);
+    const made = syncUnit(sync);
+    if (at < 0) {
+      all.push(sync);
+      machine.mock.units.push(made);
+      machine.journals.set(made.file, new Journal(made, true));
+      this.#update(machine, { units: [sent(machine.mock, made)], folder: folderOf(machine.mock) });
+    } else {
+      all[at] = sync;
+      this.#write(id, machine.journals.get(sync.file)!.unit, made.text);
+    }
+  }
+
+  /** Addresses with `gone` or `wrong` in them can't be reached. */
+  async sync(id: string, sync: MockSync) {
+    const machine = this.#machines.find(({ mock }) => mock.id === id)!;
+    const journal = machine.journals.get(sync.file)!;
+    const become = async (active: UnitState["active"], sub: string, ms = 0) => {
+      journal.unit.state = { active, sub, loaded: true };
+      this.#update(machine, { units: [sent(machine.mock, journal.unit)] });
+      await new Promise((done) => setTimeout(done, ms));
+    };
+    journal.begin();
+    await become("activating", "start", 3_000);
+    this.#synced.set(sync, Date.now());
+    const [host] = /(?:gone|wrong)[\w.-]*/.exec(sync.remote) ?? [];
+    const refused = sync.failures.find(({ step }) => step === "check");
+    if (host) {
+      const since = sync.failures.find(({ step }) => step === "fetch")?.since ?? Date.now();
+      sync.failures = [{ step: "fetch", commit: null, again: true, since, reason: `ssh: connect to host ${host} port 22: No route to host\nfatal: Could not read from remote repository.` }];
+    } else if (!refused) {
+      sync.failures = [];
+      if (!sync.commit) {
+        sync.commit = commit("a81b30f", "Add the first two", 20);
+        sync.commit!.since = Date.now();
+        for (const name of ["hello", "world"]) {
+          const file = `${sync.folder.split("/").at(-1)}-${name}.container`;
+          if (machine.journals.has(file)) continue;
+          const unit = newUnit(`${sync.folder}/${file}`, `docker.io/example/${name}:1`, { log: "chatty" });
+          machine.mock.units.push(unit);
+          machine.journals.set(file, new Journal(unit, true));
+        }
+      }
+    }
+    for (const { reason } of sync.failures) journal.say(reason);
+    journal.say(sync.failures.length > 0 ? "sync failed" : `up to date with ${sync.commit!.id.slice(0, 7)}`);
+    journal.end();
+    await become("inactive", "dead");
+    this.#update(machine, { units: machine.mock.units.map((unit) => sent(machine.mock, unit)), folder: folderOf(machine.mock) });
+  }
+
+  async removeSync(id: string, sync: MockSync, containers: boolean) {
+    const { mock } = this.#machines.find(({ mock }) => mock.id === id)!;
+    mock.syncs = mock.syncs!.filter((other) => other !== sync);
+    const gone = mock.units.filter(({ file, folder }) => file === sync.file || (containers && `${folder}/`.startsWith(`${sync.folder}/`)));
+    for (const unit of gone) await this.remove(id, unit, true);
+    mock.emptyFolders = mock.emptyFolders?.filter((folder) => !`${folder}/`.startsWith(`${sync.folder}/`));
+    this.#update(this.#machines.find((one) => one.mock === mock)!, { folder: folderOf(mock) });
   }
 
   updater(machine: MockMachine): Updater {
@@ -942,7 +1014,52 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
   if (timed) {
     const machine = mock.machine(decodeURIComponent(timed[1]!));
     if (machine?.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
-    return json(response, 200, machine.timers ?? []);
+    return json(response, 200, [...(machine.timers ?? []), ...(machine.syncs ?? []).flatMap((sync) => timerOf(sync) ?? [])]);
+  }
+
+  const synced = /^(GET|POST|PUT|DELETE) \/api\/machines\/([^/]+)\/syncs(?:\/(key|[^/]+\.container)(\/run)?)?$/.exec(route);
+  if (synced) {
+    const [method, id, file, now] = [synced[1], decodeURIComponent(synced[2]!), synced[3] && decodeURIComponent(synced[3]), synced[4]];
+    const machine = mock.machine(id);
+    if (machine?.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    if (method === "GET") return json(response, 200, mock.syncs(id));
+    const { secrets = [] } = machine.supplies ?? {};
+    if (file === "key") {
+      const { secret, new: isNew } = JSON.parse(await read(request)) as SyncKey;
+      if (!isNew && !/key/.test(secret)) {
+        return refuse(response, 500, "machine", "reading the key failed: Load key \"/dev/stdin\": error in libcrypto");
+      }
+      if (isNew) await mock.supply(id, (s) => (s.secrets = [...secrets, { name: secret, value: "made up", changed: new Date().toISOString() }]));
+      const half = createHash("sha256").update(secret).digest("base64").replace(/=/g, "");
+      return json(response, 200, { key: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${half} ${secret}` });
+    }
+    const there = machine.syncs?.find((sync) => sync.file === file);
+    if (file && !there) return refuse(response, 404, "notFound", `there is no sync called ${file}`);
+    if (there && now) {
+      await mock.sync(id, there);
+      return response.writeHead(204).end();
+    }
+    const body = JSON.parse(await read(request)) as AddSync & RemoveSync;
+    await new Promise((done) => setTimeout(done, 600));
+    if (there && method === "DELETE") {
+      await mock.removeSync(id, there, body.containers);
+      return response.writeHead(204).end();
+    }
+    const { schedule, remote, branch, path, secret } = body satisfies SetSync;
+    if (!/^(https?|ssh):\/\/[^/]+\/.|^[^/:]+:[^:]/.test(remote)) {
+      return refuse(response, 400, "badRequest", "the address has to look like https://example.com/me/files.git or git@example.com:me/files.git");
+    }
+    const at = schedule.what === "calendar" ? schedule.at : schedule.what === "keep" ? there?.at : undefined;
+    const wanted = { remote: remote.trim(), branch: branch.trim(), path: path.trim(), secret, at };
+    if (there) mock.setSync(id, Object.assign(there, wanted));
+    else {
+      const { folder } = body;
+      if (machine.units.some((unit) => `${unit.folder}/`.startsWith(`${folder}/`))) {
+        return refuse(response, 409, "exists", `there is already a folder ${folder} with something in it`);
+      }
+      mock.setSync(id, { ...wanted, file: `${folder.replace(/\//g, "-")}-sync.container`, folder, commit: null, failures: [] });
+    }
+    return response.writeHead(204).end();
   }
 
   const updated = /^(GET|PUT|POST) \/api\/machines\/([^/]+)\/updates(?:\/(check|run|timer))?$/.exec(route);

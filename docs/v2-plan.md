@@ -233,7 +233,9 @@ fails if the generated file is out of date.
 | `GET .../units/{file}/series?tag=…` | Whether that tag is the same image as the newest version it covers |
 | `POST .../units/{file}/updates` | What a container's quadlet, or its `.image`, would be with another tag, or with automatic updates on or off. For the editor: writes nothing |
 | `POST /api/updates/switch` | Another tag for containers on several machines: downloads the image, writes the file, restarts. An event stream says how far each one is |
-| `.../machines/{m}/syncs` | Git syncs |
+| `GET`, `POST /api/machines/{m}/syncs` | The folders that come from git, with the commit each is at and what went wrong; add one |
+| `PUT`, `DELETE .../syncs/{file}`, `POST .../syncs/{file}/run` | Change a sync or its schedule; remove it, with its containers if wanted; sync now |
+| `POST .../syncs/key` | The public half of a key that is a podman secret. Makes a new one if asked to. The other half never leaves the machine |
 
 Errors share one shape: `{ code, message, details }`. State-changing requests
 need the session cookie (`HttpOnly`, `SameSite=Strict`), a JSON content type
@@ -281,19 +283,19 @@ Environment=SYNC_PATH=machines/nas/media
 Environment=SYNC_FOLDER=media
 # The same paths inside as outside.
 Environment=SYNC_QUADLETS=%E/containers/systemd
-Environment=SYNC_STATE=%S/sooth-sync
+Environment=SYNC_STATE=%h/.local/state/sooth-sync
 Volume=%E/containers/systemd:%E/containers/systemd
-Volume=%S/sooth-sync:%S/sooth-sync
+Volume=%h/.local/state/sooth-sync:%h/.local/state/sooth-sync
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user-bus
 Volume=%t/bus:/run/user-bus
 # For ssh. For https it's a token, with target=git-token.
-Secret=media-deploy-key,type=mount,target=git-key
+Secret=media-sync-key,type=mount,target=git-key
 UserNS=keep-id
 SecurityLabelDisable=true
 
 [Service]
 Type=oneshot
-ExecStartPre=/usr/bin/mkdir -p %S/sooth-sync
+ExecStartPre=mkdir -p %h/.local/state/sooth-sync
 ```
 
 ```ini
@@ -314,7 +316,22 @@ podman makes, name them. The checkout lives in
 `~/.local/state/sooth-sync/<folder>/repo`, with a symlink in the quadlet folder pointing at
 `SYNC_PATH`, so one repository can serve several machines and shared folders. A unit's
 `SourcePath` then names the file in the checkout, not the one in the quadlet folder, so
-compare resolved paths.
+compare resolved paths. The state folder isn't `%S`, because that means another folder
+before systemd 254.
+
+These two files are the only list of syncs. Any container with `SYNC_REMOTE` and
+`SYNC_FOLDER` is one, also if someone wrote it by hand.
+
+**In sooth** it's a tab of each machine. A key is made on the machine and kept there as a
+podman secret; sooth shows the public half, to be added at the git server. Changing a sync
+changes only these lines of its quadlet. Removing one leaves the checkout and the secret,
+because containers may keep data in there; the folder and its containers go only if
+asked to. Until sooth can commit, it refuses changes to quadlets and drop-ins in a folder
+from git, or the next sync would find local edits. Env files can still be changed, because
+many are only on the machine.
+
+Podman makes secrets readable for everyone in the container, and `ssh` refuses a key like
+that. So the sync gives it a copy of its own, in memory, for as long as it fetches.
 
 The git server's key is accepted the first time and kept in `known_hosts` next to the
 checkout. If it changes, the sync fails.
@@ -372,7 +389,7 @@ go back by themselves (section 5.3).
 Alerts fire once per failure, not once per run: a repeat of the recorded failure
 logs a line and exits successfully. A failure to fetch is recorded beside one about a
 commit, so that a bad commit isn't tried again after the network was down. The sync card
-reads the record (`failures.json`), so it keeps
+reads the record (`failures.json`, and `state.json` with the commit it is at), so it keeps
 showing the problem until a sync succeeds. Deleting the record is safe and costs
 one more attempt.
 
@@ -709,7 +726,7 @@ across two machines.
       Tried in its container with real podman and a repository over SSH: changed, new and
       removed containers, env files and mounted folders, a commit podman rejects, no network,
       an image that doesn't exist, one that doesn't start, and a sync stopped half way.
-- [ ] Setting it up in sooth: quadlet, timer, key, state and "Sync now" for each machine.
+- [x] Setting it up in sooth: quadlet, timer, key, state and "Sync now" for each machine.
 - [ ] Edit, commit, push, apply; conflicts; changes made on a machine; history.
 - [ ] One repository serving several machines.
 

@@ -6,7 +6,7 @@
   import { machineHref, NEW, resourceHref, router, unitHref } from "../router.svelte.ts";
   import { actions } from "../state/actions.svelte.ts";
   import { machines } from "../state/machines.svelte.ts";
-  import { statusOf } from "../status.ts";
+  import { unitStatus } from "../status.ts";
   import { focusTitle } from "../ui/focus.ts";
   import { modal } from "../ui/modal.ts";
   import Status from "../ui/Status.svelte";
@@ -142,7 +142,7 @@
           </span>
           <span class="shrink-0 text-label text-muted">
             {#if "unit" in target}
-              <Status {...statusOf(target.unit.state, target.unit.kind)} old={!live(target.machine)} />
+              <Status {...unitStatus(target.unit)} old={!live(target.machine)} />
             {:else if target.what === "resource"}
               <span class="first-letter:uppercase">{RESOURCES[target.resource.kind].one}</span>
             {:else}

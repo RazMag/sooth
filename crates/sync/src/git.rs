@@ -5,12 +5,15 @@
 //! server can be told from commits that somebody made here.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use tempfile::NamedTempFile;
 use tokio::process::Command;
 
+use crate::record::Commit;
 use crate::settings::Settings;
 
 pub(crate) const APPLIED: &str = "refs/sooth/applied";
@@ -43,6 +46,23 @@ struct Ended {
 pub(crate) struct Repo {
     pub(crate) folder: PathBuf,
     settings: Settings,
+}
+
+/// A copy of a key that nobody else can read, in memory. Podman makes secrets readable
+/// for everyone, and `ssh` doesn't take a key like that if the file is the user's own.
+fn only_ours(key: &Path) -> std::io::Result<NamedTempFile> {
+    let mut text = fs::read(key)?;
+    // Without it `ssh` says that it's no key at all.
+    if text.last() != Some(&b'\n') {
+        text.push(b'\n');
+    }
+    let memory = Path::new("/dev/shm");
+    let mut copy = match memory.is_dir() {
+        true => NamedTempFile::new_in(memory)?,
+        false => NamedTempFile::new()?,
+    };
+    copy.write_all(&text)?;
+    Ok(copy)
 }
 
 impl Repo {
@@ -156,7 +176,10 @@ impl Repo {
             cmd.env("GIT_ASKPASS", std::env::current_exe()?)
                 .env("SOOTH_SYNC_ASKED", token);
         }
-        cmd.env("GIT_SSH_COMMAND", self.ssh())
+        // It's gone as soon as git has ended.
+        let key = self.settings.key().map(|key| only_ours(&key)).transpose()?;
+        let key = key.as_ref().map(NamedTempFile::path);
+        cmd.env("GIT_SSH_COMMAND", self.ssh(key))
             // A connection that has gone quiet.
             .args(["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"])
             .arg("-C")
@@ -168,7 +191,7 @@ impl Repo {
     }
 
     /// The server's key is taken the first time, and has to stay the same.
-    fn ssh(&self) -> String {
+    fn ssh(&self, key: Option<&Path>) -> String {
         let known = self.settings.own_state().join("known_hosts");
         let mut ssh = format!(
             "ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=20 \
@@ -176,7 +199,7 @@ impl Repo {
              -o UserKnownHostsFile={}",
             quoted(&format!("\"{}\"", known.display()))
         );
-        if let Some(key) = self.settings.key() {
+        if let Some(key) = key {
             let key = quoted(&key.to_string_lossy());
             ssh.push_str(&format!(" -o IdentitiesOnly=yes -i {key}"));
         }
@@ -197,6 +220,22 @@ impl Repo {
             Some(1) => Ok(None),
             _ => Err(GitError::Failed(ended.stderr)),
         }
+    }
+
+    /// What people want to know of the commit whose files are there.
+    pub(crate) async fn head(&self) -> Result<Option<Commit>> {
+        if self.commit("HEAD").await?.is_none() {
+            return Ok(None);
+        }
+        let about = self.git(&["log", "-1", "--format=%H%n%ct%n%s", "HEAD", "--"]);
+        let about = String::from_utf8_lossy(&about.await?).into_owned();
+        let mut lines = about.lines();
+        let mut next = || lines.next().unwrap_or_default().to_string();
+        Ok(Some(Commit {
+            id: next(),
+            time: next().parse().unwrap_or_default(),
+            subject: next(),
+        }))
     }
 
     /// Whether everything in one commit is in the other one too.
@@ -299,6 +338,22 @@ mod tests {
         let repo = Repo::new(&settings(home, origin, ""));
         repo.prepare().await.unwrap();
         repo
+    }
+
+    #[test]
+    fn a_key_that_others_could_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let key = home.path().join("git-key");
+        fs::write(&key, "a key").unwrap();
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o444)).unwrap();
+        let copy = only_ours(&key).unwrap();
+        let path = copy.path().to_path_buf();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a key\n");
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        drop(copy);
+        assert!(!path.exists());
     }
 
     #[tokio::test]

@@ -3,12 +3,13 @@
   import Maximize2 from "@lucide/svelte/icons/maximize-2";
   import Minimize2 from "@lucide/svelte/icons/minimize-2";
   import X from "@lucide/svelte/icons/x";
-  import { router, unitHref, type UnitAddress } from "../../router.svelte.ts";
+  import { machineHref, router, unitHref, type UnitAddress } from "../../router.svelte.ts";
   import { clock } from "../../state/clock.svelte.ts";
   import { edit } from "../../state/edit.svelte.ts";
   import { machines } from "../../state/machines.svelte.ts";
   import { usage } from "../../state/usage.svelte.ts";
-  import { nameOf, statusOf } from "../../status.ts";
+  import { nameOf, unitStatus } from "../../status.ts";
+  import { syncedFolder } from "../../syncs.ts";
   import { STARTS } from "../../templates.ts";
   import { bytes, percent, shortPorts, uptime } from "../../usage.ts";
   import { highlight } from "../../highlight.ts";
@@ -37,6 +38,7 @@
 
   const machine = $derived(machines.all.find((m) => m.id === address.machine));
   const unit = $derived(machine?.units.find((u) => u.file === address.file));
+  const synced = $derived(machine && unit && syncedFolder(machine, unit.folder));
   const online = $derived(machine?.link.state === "online");
   const old = $derived(machines.link === "lost" || !online);
   const away = $derived(
@@ -108,12 +110,18 @@
   {/if}
   {#if machine && unit}
     <!-- Read out when it changes. -->
-    <div class="mt-1" role="status"><Status {...statusOf(unit.state, unit.kind)} {old} /></div>
+    <div class="mt-1" role="status"><Status {...unitStatus(unit)} {old} /></div>
     <div class="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
       <UnitActions {address} state={unit.state} {away} />
       <!-- Anew for each, so that no dialog is left from another one. -->
-      {#key unitHref(address)}<FileActions {address} {machine} {unit} {away} />{/key}
+      {#key unitHref(address)}<FileActions {address} {machine} {unit} {away} {synced} />{/key}
     </div>
+    {#if synced !== undefined || unit.syncs !== null}
+      <p class="mt-3">
+        {#if unit.syncs !== null}It brings the folder {unit.syncs} up to date.{:else}The folder {synced} comes from git, so its quadlets are changed there.{/if}
+        <a href={machineHref(address.machine, "syncs")} class="font-medium text-accent hover:underline">Git syncs</a>
+      </p>
+    {/if}
     <div class="mt-3 empty:hidden"><ActionNotice {address} logs={tab === "logs" ? undefined : { full }} /></div>
     {#key unitHref(address)}<div class="mt-4" {@attach usage.watch(address)}><Facts {facts} /></div>{/key}
     <div class="mt-4">
@@ -132,11 +140,11 @@
         {#if tab === "logs"}
           <LogsTab machine={address.machine} file={address.file} {online} />
         {:else if tab === "env"}
-          <EnvTab {address} {unit} online={!old} />
+          <EnvTab {address} {unit} online={!old} {synced} />
         {:else if tab === "drop-ins"}
-          <DropInsTab {address} {unit} online={!old} />
+          <DropInsTab {address} {unit} online={!old} {synced} />
         {:else}
-          <QuadletTab {address} {machine} {unit} online={!old} />
+          <QuadletTab {address} {machine} {unit} online={!old} ours={synced === undefined} />
         {/if}
       </div>
     {/key}

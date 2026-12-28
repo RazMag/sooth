@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Unit } from "../../api/types.ts";
   import { unitHref } from "../../router.svelte.ts";
-  import { statusOf } from "../../status.ts";
+  import { unitStatus } from "../../status.ts";
   import Status from "../../ui/Status.svelte";
 
   /** `none` is what to say if there is nobody. */
@@ -21,7 +21,7 @@
             class="flex min-h-11 items-center justify-between gap-4 px-4 -outline-offset-2 hover:bg-raised mid:min-h-9.5"
           >
             <span class="min-w-0 truncate font-medium" title={unit.file}>{unit.file}</span>
-            <Status {...statusOf(unit.state, unit.kind)} {old} />
+            <Status {...unitStatus(unit)} {old} />
           </a>
         </li>
       {/each}

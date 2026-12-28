@@ -3,6 +3,7 @@
   import { machineHref, resourceHref } from "../../router.svelte.ts";
   import { machines } from "../../state/machines.svelte.ts";
   import { counts, health, linkStatus, plural, running as runs } from "../../status.ts";
+  import { syncUnits } from "../../syncs.ts";
   import Notice from "../../ui/Notice.svelte";
   import Status from "../../ui/Status.svelte";
   import MachineNotice from "../MachineNotice.svelte";
@@ -14,6 +15,9 @@
     const online = old ? [] : machines.all.filter(({ link }) => link.state === "online");
     return KINDS.flatMap((kind) => resources(kind, online)).filter(({ problem }) => problem);
   });
+  /** Not with the first load: many have none. */
+  const some = $derived(!old && machines.all.some((m) => m.link.state === "online" && syncUnits(m).length > 0));
+  const git = $derived(some && import("./Unsynced.svelte"));
   const known = $derived(machines.all.some((m) => m.facts));
   const headline = $derived(
     failed > 0
@@ -28,6 +32,9 @@
     {#each machines.all as machine (machine.id)}
       <MachineNotice {machine} />
     {/each}
+    {#if git}
+      {#await git then { default: Unsynced }}<Unsynced />{:catch}<!-- Machines has it too. -->{/await}
+    {/if}
     {#if later.length > 0}
       <Notice tone="warn" title={plural(later.length, "configuration warning")}>
         <ul class="mt-1">

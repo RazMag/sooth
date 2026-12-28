@@ -28,6 +28,7 @@ export function shortImage(image: string): { name: string; tag: string | null } 
 export function following(unit: Unit, updates?: ImageUpdates): Following {
   const other = (note: string): Following => ({ group: "other", follow: [], note });
   const { runs, autoUpdate } = unit;
+  if (unit.syncs !== null) return other("Each sync downloads its newest version by itself.");
   if (!runs) return other("Its files don't say which image it runs.");
   if (runs.includes("@")) return other("It has one image for good, by its digest.");
   if (!unit.imageFrom || runs.startsWith("localhost/")) return other("Its image is made on the machine.");
