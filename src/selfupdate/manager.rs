@@ -19,6 +19,12 @@ use crate::events::{DashboardEvent, EventSender};
 
 use super::{SelfUpdateConfig, SelfUpdateError, UpdateMode, UpdateState, UpdateStatus};
 
+/// Whether a newer version may be installed over this one without asking. The
+/// next major version may not: it has things to set up again.
+fn is_ours(version: &str) -> bool {
+    self_update::version::bump_is_compatible(env!("CARGO_PKG_VERSION"), version).unwrap_or(false)
+}
+
 /// Shares `HealthCell`'s "`Clone`, `Arc`-backed" shape, just with more than
 /// one field to share -- every clone of `AppState` sees the same live poll
 /// task, config, and status.
@@ -197,12 +203,19 @@ impl SelfUpdateManager {
             Err(e) => return self.report_error(e),
         };
 
-        let newer = match updater.is_update_available_async().await {
-            Ok(r) => r,
+        let newer = match updater.get_newer_releases_async().await {
+            Ok(r) => r.into_vec(),
             Err(e) => return self.report_error(e.into()),
         };
-        let Some(release) = newer else {
-            self.set_state(UpdateState::UpToDate);
+        let Some(release) = newer.iter().find(|r| is_ours(r.version())) else {
+            // Newest first. A prerelease of one isn't for everyone.
+            let major = newer.iter().find(|r| !r.version().contains('-'));
+            self.set_state(match major {
+                Some(release) => UpdateState::NewMajor {
+                    version: release.version().to_string(),
+                },
+                None => UpdateState::UpToDate,
+            });
             let _ = self.events.send(DashboardEvent::SelfUpdateChanged);
             return Ok(());
         };
@@ -280,7 +293,9 @@ impl SelfUpdateManager {
             .repo_name(&name)
             .bin_name("sooth")
             .current_version(env!("CARGO_PKG_VERSION"))
-            .update_strategy(self_update::UpdateStrategy::Latest)
+            // The newest of this major version, which `attempt` has made sure
+            // there is: without any, this one takes another major version.
+            .update_strategy(self_update::UpdateStrategy::Compatible)
             .unattended();
         if let Some(base) = &self.test_api_base {
             builder.api_base_url(base);
@@ -347,7 +362,7 @@ mod tests {
 
     async fn releases_handler(State(state): State<StdArc<MockRelease>>) -> String {
         format!(
-            r#"[{{"tag_name":"v9.9.9","created_at":"2024-01-01T00:00:00Z","name":"v9.9.9","assets":[{{"name":"{name}","url":"{base}/assets/{name}","digest":"{digest}"}}]}}]"#,
+            r#"[{{"tag_name":"v1.999.9","created_at":"2024-01-01T00:00:00Z","name":"v1.999.9","assets":[{{"name":"{name}","url":"{base}/assets/{name}","digest":"{digest}"}}]}}]"#,
             name = state.asset_name,
             base = state.base,
             digest = state.digest,
@@ -360,7 +375,7 @@ mod tests {
 
     /// A tiny local stand-in for the two GitHub API endpoints `self_update`
     /// calls: the release listing (`/repos/{owner}/{repo}/releases`) and the
-    /// asset download it points at. Serves one release, `v9.9.9`, with one
+    /// asset download it points at. Serves one release, `v1.999.9`, with one
     /// asset matching this build's own compiled target triple -- the same
     /// default `build_updater` leaves `self_update` to resolve on its own,
     /// so no `.target(..)` override is needed on either side. Returns the
@@ -388,6 +403,86 @@ mod tests {
     async fn mock_github(binary: Vec<u8>) -> String {
         let digest_hex = sha256_hex(&binary);
         mock_github_with_digest(binary, digest_hex).await
+    }
+
+    /// Several releases, each a tag and the file it has, and all with the same
+    /// contents. What GitHub says about a release being a prerelease isn't in
+    /// there: `self_update` doesn't look at it.
+    async fn mock_releases(binary: Vec<u8>, releases: &[(&str, String)]) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let digest = sha256_hex(&binary);
+        let listed: Vec<_> = releases
+            .iter()
+            .map(|(tag, asset)| {
+                serde_json::json!({
+                    "tag_name": tag, "name": tag, "created_at": "2024-01-01T00:00:00Z",
+                    "assets": [{
+                        "name": asset, "url": format!("{base}/assets/{asset}"),
+                        "digest": format!("sha256:{digest}"),
+                    }],
+                })
+            })
+            .collect();
+        let listed = serde_json::Value::from(listed).to_string();
+        let app = Router::new()
+            .route(
+                "/repos/{owner}/{repo}/releases",
+                get(|| async move { listed }),
+            )
+            .route("/assets/{name}", get(|| async move { binary }));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.ok();
+        });
+        base
+    }
+
+    /// A check in `Auto` mode: what came of it, and what's on disk then.
+    async fn auto_update(releases: &[(&str, String)]) -> (UpdateState, Vec<u8>) {
+        let (mgr, _config_dir) = manager();
+        let base = mock_releases(b"new sooth binary".to_vec(), releases).await;
+        let exe_dir = tempfile::tempdir().unwrap();
+        let exe_path = exe_dir.path().join("sooth");
+        std::fs::write(&exe_path, b"old sooth binary").unwrap();
+        let mgr = mgr
+            .with_api_base_for_test(base)
+            .with_install_path_for_test(exe_path.clone());
+        let _ = mgr.attempt(&ready_config("someone/sooth"), false).await;
+        (mgr.snapshot().state, std::fs::read(&exe_path).unwrap())
+    }
+
+    fn ours() -> String {
+        format!("sooth-{}", self_update::get_target())
+    }
+
+    #[tokio::test]
+    async fn a_new_major_version_is_only_reported() {
+        let v2 = |tag| (tag, "sooth2-amd64".to_string());
+        // Even one with a file sooth would take.
+        let (state, disk) = auto_update(&[v2("v2.0.1"), ("v2.0.0", ours())]).await;
+        assert_eq!(
+            state,
+            UpdateState::NewMajor {
+                version: "2.0.1".to_string()
+            }
+        );
+        assert_eq!(disk, b"old sooth binary");
+        // A beta isn't for everyone.
+        let (state, disk) = auto_update(&[v2("v2.0.0-beta.1")]).await;
+        assert_eq!(state, UpdateState::UpToDate);
+        assert_eq!(disk, b"old sooth binary");
+    }
+
+    #[tokio::test]
+    async fn a_new_major_version_doesnt_hide_our_own() {
+        let releases = [
+            ("v2.0.0", "sooth2-amd64".to_string()),
+            ("v1.999.0", ours()),
+            ("v1.998.0", ours()),
+        ];
+        let (state, disk) = auto_update(&releases).await;
+        assert_eq!(state, UpdateState::Applying);
+        assert_eq!(disk, b"new sooth binary");
     }
 
     fn ready_config(repo: &str) -> SelfUpdateConfig {
@@ -459,8 +554,8 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(
-            matches!(mgr.snapshot().state, UpdateState::UpdateAvailable { version } if version == "9.9.9"),
-            "expected UpdateAvailable(9.9.9), got {:?}",
+            matches!(mgr.snapshot().state, UpdateState::UpdateAvailable { version } if version == "1.999.9"),
+            "expected UpdateAvailable(1.999.9), got {:?}",
             mgr.snapshot()
         );
         assert_eq!(
@@ -498,8 +593,8 @@ mod tests {
         mgr.download_now().await.unwrap();
 
         assert!(
-            matches!(mgr.snapshot().state, UpdateState::ReadyToRestart { version } if version == "9.9.9"),
-            "expected ReadyToRestart(9.9.9), got {:?}",
+            matches!(mgr.snapshot().state, UpdateState::ReadyToRestart { version } if version == "1.999.9"),
+            "expected ReadyToRestart(1.999.9), got {:?}",
             mgr.snapshot()
         );
         assert_eq!(

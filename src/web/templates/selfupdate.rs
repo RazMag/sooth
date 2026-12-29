@@ -12,6 +12,9 @@ use maud::{Markup, html};
 use super::{BannerKind, banner};
 use crate::selfupdate::{UpdateState, UpdateStatus};
 
+/// What someone has to know before they go to the next major version.
+const UPGRADE_GUIDE: &str = "https://github.com/RazMag/sooth/blob/main/docs/upgrading-to-v2.md";
+
 /// Re-rendered on `sse:self-update-changed` (the self-update analogue of
 /// `gitsync::rows`) -- the status line always reflects the latest check/
 /// download progress, e.g. once the background poll task finds an update.
@@ -87,6 +90,11 @@ fn status_line(status: &UpdateStatus, csrf: &str) -> Markup {
                     BannerKind::Info,
                     &format!("Update available: v{version}"),
                 )),
+                UpdateState::NewMajor { version } => div class="banner banner-info" {
+                    "sooth v" (version) " is out. It's a major change, so sooth doesn't install \
+                     it by itself. "
+                    a href=(UPGRADE_GUIDE) target="_blank" rel="noreferrer" { "How to upgrade" }
+                },
                 UpdateState::Downloading => p.field-hint { "Downloading update…" },
                 UpdateState::ReadyToRestart { version } => (banner(
                     BannerKind::Success,
