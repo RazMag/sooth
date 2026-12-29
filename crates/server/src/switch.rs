@@ -1,18 +1,20 @@
 //! Switching containers to another version, on several machines at once.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Extension;
 use axum::extract::{Path, State};
 use axum::response::Response;
 use futures_util::{StreamExt, stream};
+use host::Machine;
 use host::backups::Job;
 use host::files::FilePath;
 use host::model::{LiveUnit, Snapshot};
 use host::systemd::{Action, Active};
 use quadlet::FileName;
-use tokio::sync::mpsc;
+use sync::setup::repository;
+use tokio::sync::{Barrier, mpsc};
 
 use crate::App;
 use crate::api::Json;
@@ -20,9 +22,10 @@ use crate::auth::Session;
 use crate::backups::{back_up, volumes};
 use crate::error::ApiError;
 use crate::events::respond;
-use crate::repos::{Change, Source};
+use crate::repos::{Change, Repos, Source, Target, Way};
 use crate::types::{
-    ErrorBody, ErrorCode, Switch, SwitchEvent, SwitchRequest, SwitchStep, WantedUpdates,
+    ErrorBody, ErrorCode, Switch, SwitchEvent, SwitchRequest, SwitchStep, UpdateSuggestion,
+    WantedUpdates,
 };
 use crate::units::{find, revision};
 use crate::updates::{full_name, suggestion};
@@ -32,46 +35,83 @@ use crate::updates::{full_name, suggestion};
 /// also finished if the browser goes away.
 ///
 /// A machine's containers come one after the other, since each can be a large download.
+/// Those whose file comes from git wait for each other before anything is committed: several
+/// machines can have the same file, and a commit goes to all of them.
 pub(crate) async fn switch(
     State(app): State<Arc<App>>,
     Extension(session): Extension<Arc<Session>>,
     Json(SwitchRequest { switches }): Json<SwitchRequest>,
 ) -> Response {
-    let mut by_machine: BTreeMap<String, Vec<Switch>> = BTreeMap::new();
+    let mut by_machine: BTreeMap<String, Vec<(Switch, Option<InGit>)>> = BTreeMap::new();
     for switch in switches {
         let machine = by_machine.entry(switch.machine.clone()).or_default();
-        machine.push(switch);
+        let from_git = in_git(&app, &switch);
+        machine.push((switch, from_git));
     }
+    let has_git = |all: &&Vec<(Switch, Option<InGit>)>| all.iter().any(|(_, git)| git.is_some());
+    let together = Arc::new(Together {
+        prepared: Barrier::new(by_machine.values().filter(has_git).count()),
+        failed: Mutex::default(),
+    });
     let (send, receive) = mpsc::unbounded_channel();
     for switches in by_machine.into_values() {
-        let (app, send) = (app.clone(), send.clone());
+        let (app, send, together) = (app.clone(), send.clone(), together.clone());
         tokio::spawn(async move {
-            // Several can use the same one. The first copy is of what was there before all this.
-            let mut copied = BTreeSet::new();
-            for switch in switches {
-                let say = |step, problem| {
-                    // Nobody may be listening any more.
-                    let _ = send.send(SwitchEvent {
-                        machine: switch.machine.clone(),
-                        file: switch.file.clone(),
-                        step,
-                        problem,
-                    });
-                };
+            let say = |switch: &Switch, step, problem| {
+                // Nobody may be listening any more.
+                let _ = send.send(SwitchEvent {
+                    machine: switch.machine.clone(),
+                    file: switch.file.clone(),
+                    step,
+                    problem,
+                });
+            };
+            let over = |switch: &Switch, done: Result<(), (SwitchStep, ApiError)>| {
                 let Switch {
                     machine, file, tag, ..
-                } = &switch;
-                match switch_one(&app, &switch, &mut copied, |step| say(step, None)).await {
+                } = switch;
+                match done {
                     Ok(()) => {
                         tracing::info!(%machine, %file, %tag, "switched");
-                        say(SwitchStep::Done, None);
+                        say(switch, SwitchStep::Done, None);
                     }
                     Err((step, why)) => {
                         let problem = why.message();
                         tracing::warn!(%machine, %file, %tag, ?step, problem, "not switched");
-                        say(step, Some(ErrorBody::from(why)));
+                        say(switch, step, Some(ErrorBody::from(why)));
                     }
                 }
+            };
+            // Several can use the same one. The first copy is of what was there before all this.
+            let mut copied = BTreeSet::new();
+            let (from_git, own): (Vec<_>, Vec<_>) =
+                switches.into_iter().partition(|(_, git)| git.is_some());
+            let any = !from_git.is_empty();
+            let mut ready = Vec::new();
+            for (switch, git) in from_git.into_iter().filter_map(|(s, git)| Some((s, git?))) {
+                match prepare(&app, &switch, &mut copied, |step| say(&switch, step, None)).await {
+                    Ok(prepared) => ready.push((switch, git, prepared)),
+                    Err(why) => {
+                        over(&switch, Err(why));
+                        together.failed().push(git);
+                    }
+                }
+            }
+            if any {
+                together.prepared.wait().await;
+            }
+            for (switch, git, prepared) in ready {
+                let say = |step| say(&switch, step, None);
+                let done = commit(&app, &switch, &git, &prepared, &together, say).await;
+                over(&switch, done);
+            }
+            for (switch, _) in own {
+                let say = |step| say(&switch, step, None);
+                let done = async {
+                    let prepared = prepare(&app, &switch, &mut copied, say).await?;
+                    save(&prepared, say).await
+                };
+                over(&switch, done.await);
             }
         });
     }
@@ -82,15 +122,82 @@ pub(crate) async fn switch(
     respond(&app, session, events)
 }
 
-/// Or else what went wrong, and at which step. The quadlet is as before
-/// if that is [`SwitchStep::Downloading`] or [`SwitchStep::BackingUp`]. `copied` are the
-/// volumes that don't have to be backed up any more.
-async fn switch_one(
+/// Where the file with a container's tag comes from.
+struct InGit {
+    target: Target,
+    /// In the repository.
+    path: String,
+}
+
+fn in_git(app: &App, switch: &Switch) -> Option<InGit> {
+    let (machine, live) = find(app, &Path((switch.machine.clone(), switch.file.clone()))).ok()?;
+    let snapshot = machine.snapshot();
+    let from = live.image.as_ref().and_then(|image| image.from.as_ref());
+    let live = from
+        .and_then(|from| snapshot.units.get(from))
+        .unwrap_or(&live);
+    let path = FilePath::of(&live.unit);
+    let source = Source::of(&snapshot, path.as_str())?;
+    Some(InGit {
+        path: source.path(&path).ok()?,
+        target: Target {
+            machine: switch.machine.clone(),
+            source,
+        },
+    })
+}
+
+/// What the machines of one request have to know of each other.
+struct Together {
+    /// Until then nobody commits anything.
+    prepared: Barrier,
+    /// Those that can't be switched.
+    failed: Mutex<Vec<InGit>>,
+}
+
+impl Together {
+    fn failed(&self) -> std::sync::MutexGuard<'_, Vec<InGit>> {
+        self.failed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The machine that has the same file, and couldn't be prepared for a new version.
+    async fn in_the_way(&self, app: &App, git: &InGit) -> Result<Option<String>, ApiError> {
+        let setup = &git.target.source.setup;
+        let failed: Vec<_> = {
+            let failed = self.failed();
+            let other = failed.iter().filter(|other| {
+                let there = &other.target.source.setup;
+                repository(&there.remote) == repository(&setup.remote)
+                    && there.branch == setup.branch
+            });
+            other
+                .map(|other| (other.target.machine.clone(), other.path.clone()))
+                .collect()
+        };
+        for (machine, path) in failed {
+            if app.repos.is_same(setup, &git.path, &path).await? {
+                return Ok(Some(machine));
+            }
+        }
+        Ok(None)
+    }
+}
+
+struct Prepared {
+    machine: Arc<Machine>,
+    suggested: UpdateSuggestion,
+}
+
+type Failed = (SwitchStep, ApiError);
+
+/// Downloads the image and backs up. If that doesn't work the quadlet is as before. `copied`
+/// are the volumes that don't have to be backed up any more.
+async fn prepare(
     app: &App,
     switch: &Switch,
     copied: &mut BTreeSet<String>,
     say: impl Fn(SwitchStep),
-) -> Result<(), (SwitchStep, ApiError)> {
+) -> Result<Prepared, Failed> {
     let Switch {
         machine,
         file,
@@ -99,7 +206,7 @@ async fn switch_one(
         backup,
     } = switch;
     say(SwitchStep::Downloading);
-    let prepare = async {
+    let download = async {
         volumes(backup)?;
         let (machine, live) = find(app, &Path((machine.clone(), file.clone())))?;
         let transport = machine.transport()?;
@@ -118,9 +225,9 @@ async fn switch_one(
         if let Some(image) = full {
             transport.pull(&image.with_tag(tag).to_string()).await?;
         }
-        Ok((machine, suggested))
+        Ok(Prepared { machine, suggested })
     };
-    let (machine, suggested) = prepare
+    let prepared = download
         .await
         .map_err(|why| (SwitchStep::Downloading, why))?;
 
@@ -137,7 +244,55 @@ async fn switch_one(
         done.map_err(|why| failed(why.into()))?;
         copied.extend(left);
     }
+    Ok(prepared)
+}
 
+/// For a file that comes from git. Its sync restarts what is up, on every machine that has it.
+async fn commit(
+    app: &Arc<App>,
+    switch: &Switch,
+    git: &InGit,
+    Prepared { suggested, .. }: &Prepared,
+    together: &Together,
+    say: impl Fn(SwitchStep),
+) -> Result<(), Failed> {
+    say(SwitchStep::Saving);
+    let InGit { target, path } = git;
+    let setup = &target.source.setup;
+    let write = async {
+        if let Some(machine) = together.in_the_way(app, git).await? {
+            let message = format!("{machine} uses this file too, and couldn't be prepared");
+            return Err(ApiError::new(ErrorCode::InUse, message));
+        }
+        let written = [Change::Write {
+            path: path.clone(),
+            based_on: Some(revision(&suggested.hash)?),
+            text: suggested.suggested.clone(),
+        }];
+        let name = FileName::parse(&suggested.file);
+        let name = name.map_or(suggested.file.clone(), |name| name.stem().to_string());
+        let message = format!("Switch {name} to {}", switch.tag);
+        app.repos.commit(setup, &written, &message).await
+    };
+    let commit = write.await.map_err(|why| (SwitchStep::Saving, why))?;
+    say(SwitchStep::Restarting);
+    // Those of this request look for themselves how it went.
+    Repos::pass_on(app, target, &commit).await;
+    let brought = app.repos.brought_to(app, target, setup, &commit.id).await;
+    match brought.map_err(|why| (SwitchStep::Restarting, why))? {
+        Way::Problem(why) => {
+            let why = ApiError::new(ErrorCode::UnitFailed, why.to_string());
+            Err((SwitchStep::Restarting, why))
+        }
+        Way::There | Way::Waits => Ok(()),
+    }
+}
+
+/// For a file that is only on the machine.
+async fn save(
+    Prepared { machine, suggested }: &Prepared,
+    say: impl Fn(SwitchStep),
+) -> Result<(), Failed> {
     say(SwitchStep::Saving);
     let target = FileName::parse(&suggested.file).ok();
     let write = async {
@@ -147,37 +302,14 @@ async fn switch_one(
             let message = format!("{} is gone", suggested.file);
             ApiError::new(ErrorCode::NotFound, message)
         })?;
-        let based_on = revision(&suggested.hash)?;
         let path = FilePath::of(&target.unit);
-        let Some(source) = Source::of(&snapshot, path.as_str()) else {
-            let saved = machine.save(&path, &suggested.suggested, Some(&based_on));
-            saved.await?;
-            return Ok(None);
-        };
-        let written = [Change::Write {
-            path: source.path(&path)?,
-            based_on: Some(based_on),
-            text: suggested.suggested.clone(),
-        }];
-        let message = format!("Switch {} to {tag}", target.unit.name.stem());
-        let commit = app.repos.commit(&source.setup, &written, &message);
-        Ok(Some((commit.await?, source)))
+        let based_on = revision(&suggested.hash)?;
+        let saved = machine.save(&path, &suggested.suggested, Some(&based_on));
+        Ok::<_, ApiError>(saved.await?)
     };
-    let committed = write.await.map_err(|why| (SwitchStep::Saving, why))?;
+    write.await.map_err(|why| (SwitchStep::Saving, why))?;
 
     say(SwitchStep::Restarting);
-    if let Some((commit, source)) = committed {
-        // Its sync restarts what is up.
-        let brought = app.repos.brought_to(app, &switch.machine, &source, &commit);
-        let failure = brought.await.map_err(|why| (SwitchStep::Restarting, why))?;
-        return match failure {
-            None => Ok(()),
-            Some(why) => {
-                let why = ApiError::new(ErrorCode::UnitFailed, why.to_string());
-                Err((SwitchStep::Restarting, why))
-            }
-        };
-    }
     let restart = async {
         let systemd = machine.systemd()?;
         let users = match &target {

@@ -11,8 +11,8 @@ import type {
   Alerts,
   AlertTarget,
   Answers,
-  Author,
   ApiError,
+  Author,
   BackUp,
   BackupEvent,
   BackupFile,
@@ -26,15 +26,16 @@ import type {
   Create,
   EnvFiles,
   ErrorCode,
+  Generated,
   GitAccess,
   GitChange,
-  Generated,
   GitSync,
+  GitTarget,
   Happened,
   HostKey,
   ImageUpdates,
   InGit,
-  LocalEdit,
+  LocalEdits,
   LogOut,
   LookInGit,
   MachineDefault,
@@ -48,9 +49,9 @@ import type {
   RemoveFile,
   RemoveFolder,
   RemoveSync,
+  RenameFolder,
   RenewEvent,
   RenewRequest,
-  RenameFolder,
   Restore,
   Save,
   SaveFile,
@@ -60,8 +61,8 @@ import type {
   SetAtBoot,
   SetAuthor,
   SetChecks,
-  SetPassword,
   SetGitAccess,
+  SetPassword,
   SetSync,
   Settings,
   SettleEdits,
@@ -72,7 +73,6 @@ import type {
   Switch,
   SwitchEvent,
   SwitchRequest,
-  SyncFailure,
   SyncKey,
   Tested,
   Timer,
@@ -144,9 +144,9 @@ export async function checkUnit(machine: string, file: string, text: string, pla
 
 /** For changes to files that can come from git. Only then there is a message, and what
  *  comes back is the commit. It's pushed, but the machine doesn't have it yet. */
-async function change(method: string, path: string, body: unknown): Promise<string | undefined> {
+async function change(method: string, path: string, body: unknown): Promise<Committed | undefined> {
   const answer = await call(method, path, body);
-  return answer.status === 200 ? ((await answer.json()) as Committed).commit : undefined;
+  return answer.status === 200 ? ((await answer.json()) as Committed) : undefined;
 }
 
 /** `hash` is that of the text it's based on. Fails with `conflict` if the file
@@ -438,17 +438,17 @@ export const setChecks = (hours: number) => call("PUT", "/api/settings/checks", 
 /** Who commits are made as. Null is what git has. */
 export const setAuthor = (author: Author | null) => call("PUT", "/api/settings/author", { author } satisfies SetAuthor);
 
-/** Waits until the machine has a commit, or says why it hasn't. Null if all is well. */
-export async function broughtCommit(machine: string, commit: string): Promise<SyncFailure | null> {
+/** Waits until it's known how bringing a commit to that folder went. */
+export async function broughtCommit({ machine, sync }: GitTarget, commit: string): Promise<Brought> {
   for (;;) {
-    const answer = await call("GET", `${machinePath(machine)}/commits/${commit}`);
-    if (answer.status === 200) return ((await answer.json()) as Brought).failure;
+    const answer = await call("GET", `${syncPath(machine, sync)}/commits/${commit}`);
+    if (answer.status === 200) return answer.json();
   }
 }
 
 /** A file as the repository has it now, and whether sooth can push. */
-export async function lookInGit(machine: string, path: string): Promise<InGit> {
-  return (await call("POST", `${machinePath(machine)}/commits/look`, { path } satisfies LookInGit)).json();
+export async function lookInGit(machine: string, path: string, removing = false): Promise<InGit> {
+  return (await call("POST", `${machinePath(machine)}/commits/look`, { path, removing } satisfies LookInGit)).json();
 }
 
 /** The commits that changed a quadlet, newest first. */
@@ -457,7 +457,7 @@ export async function unitHistory(machine: string, file: string): Promise<GitCha
 }
 
 /** What was changed on the machine in a folder from git. */
-export async function localEdits(machine: string, sync: string): Promise<LocalEdit[]> {
+export async function localEdits(machine: string, sync: string): Promise<LocalEdits> {
   return (await call("GET", `${syncPath(machine, sync)}/edits`)).json();
 }
 

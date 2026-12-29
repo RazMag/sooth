@@ -1,6 +1,6 @@
 <script lang="ts">
   import { removeUnit, unitDetails } from "../../api/client.ts";
-  import type { Unit, UnitDetails } from "../../api/types.ts";
+  import type { Committed, Unit, UnitDetails } from "../../api/types.ts";
   import { router, type UnitAddress } from "../../router.svelte.ts";
   import { commits } from "../../state/commits.svelte.ts";
   import { nameOf } from "../../status.ts";
@@ -12,6 +12,7 @@
   import { filters } from "./filters.svelte.ts";
   import MessageField from "./MessageField.svelte";
   import ProblemNotice from "./ProblemNotice.svelte";
+  import SharedHint from "./SharedHint.svelte";
   import UnitLinks from "./UnitLinks.svelte";
 
   interface Props {
@@ -41,7 +42,7 @@
 
   // svelte-ignore state_referenced_locally
   let message = $state(`Delete ${unit.file}`);
-  let commit = $state.raw<string>();
+  let commit = $state.raw<Committed>();
 
   // Asked now: what uses it isn't in the event stream.
   async function look() {
@@ -55,17 +56,21 @@
 
   async function remove() {
     if (!details) return;
+    // By the end there may be no unit any more.
+    const [{ machine }, { file }] = [address, unit];
     busy = true;
     problem = undefined;
     try {
       commit = await removeUnit(address.machine, unit.file, details.hash, all, synced === undefined ? undefined : message);
-      if (commit && !(await commits.follow(address.machine, commit))) {
+      if (commit) await commits.follow(commit)[0];
+      // The others go on by themselves: with the unit this dialog is gone too.
+      if (commit && commits.first(commit)?.state !== "there") {
         busy = false;
         return;
       }
       close();
       // It takes a while with git, and one can be elsewhere by then.
-      if (router.unit?.machine === address.machine && router.unit.file === unit.file) router.go(filters.list);
+      if (router.unit?.machine === machine && router.unit.file === file) router.go(filters.list);
     } catch (e) {
       problem = e as Error;
       // It may have changed. Pressing again is then about what is there now.
@@ -77,7 +82,7 @@
 
 <Dialog title={used ? `${name} is still in use` : `Delete ${name}?`} {close} {busy}>
   {#if commit}
-    <div role="status"><CommitNotice machine={address.machine} {commit} /></div>
+    <div role="status"><CommitNotice committed={commit} /></div>
   {:else if used && details}
     <p>These use it and wouldn't start again without it. Change or delete them first.</p>
     <UnitLinks machine={address.machine} files={details.usedBy} onclick={close} />
@@ -90,8 +95,9 @@
     {:else}
       <p>
         The file <span class="font-mono text-label wrap-anywhere">{path}</span> is removed from the repository. Then
-        {address.machine} stops {name} and removes it, and so does every other machine that uses this folder.
+        {address.machine} stops {name} and removes it.
       </p>
+      <SharedHint machine={address.machine} {path} done="deleted" />
     {/if}
     {#if unit.kind === "volume"}
       <p>The data stays: podman keeps the volume itself.</p>

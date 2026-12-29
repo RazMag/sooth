@@ -1,30 +1,48 @@
-import { broughtCommit } from "../api/client.ts";
-import type { SyncFailure } from "../api/types.ts";
+import { broughtCommit, Problem } from "../api/client.ts";
+import type { Committed, GitTarget, SyncFailure } from "../api/types.ts";
 
 /** Where a commit is on its way to a machine: `failed` if the machine has it, or doesn't, but not
- *  all is well, and an error if sooth couldn't find out. */
-export type Way = { state: "busy" | "there" } | { state: "failed"; failure: SyncFailure } | { state: "unknown"; problem: Error };
+ *  all is well, `away` if the machine is, `waits` if its folder is only synced when someone asks,
+ *  and an error if sooth couldn't find out. */
+export type Way =
+  | { state: "busy" | "there" | "away" | "waits" }
+  | { state: "failed"; failure: SyncFailure }
+  | { state: "unknown"; problem: Error };
 
 /** Those that were made here. Goes on while other pages are looked at. */
 class Commits {
-  /** By machine and commit. Replaced, never changed in place. */
+  /** By machine, sync and commit. Replaced, never changed in place. */
   all = $state.raw<Record<string, Way | undefined>>({});
 
-  of(machine: string, commit: string): Way | undefined {
-    return this.all[`${machine}/${commit}`];
+  of({ machine, sync }: GitTarget, commit: string): Way | undefined {
+    return this.all[`${machine}/${sync}/${commit}`];
   }
 
-  /** Whether all is well in the end. */
-  async follow(machine: string, commit: string): Promise<boolean> {
-    const set = (way: Way) => (this.all = { ...this.all, [`${machine}/${commit}`]: way });
+  /** How it is where the commit was made. */
+  first({ commit, targets }: Committed): Way | undefined {
+    return this.of(targets[0]!, commit);
+  }
+
+  /** Whether everyone has it, and all is well. */
+  arrived({ commit, targets }: Committed): boolean {
+    return targets.every((target) => this.of(target, commit)?.state === "there");
+  }
+
+  /** Gives for each target when it's over there. */
+  follow({ commit, targets }: Committed): Promise<void>[] {
+    return targets.map((target) => this.#one(target, commit));
+  }
+
+  async #one(target: GitTarget, commit: string) {
+    const { machine, sync } = target;
+    const set = (way: Way) => (this.all = { ...this.all, [`${machine}/${sync}/${commit}`]: way });
     set({ state: "busy" });
     try {
-      const failure = await broughtCommit(machine, commit);
-      set(failure ? { state: "failed", failure } : { state: "there" });
-      return !failure;
+      const { failure, waits } = await broughtCommit(target, commit);
+      set(failure ? { state: "failed", failure } : { state: waits ? "waits" : "there" });
     } catch (e) {
-      set({ state: "unknown", problem: e as Error });
-      return false;
+      const away = e instanceof Problem && e.code === "offline";
+      set(away ? { state: "away" } : { state: "unknown", problem: e as Error });
     }
   }
 

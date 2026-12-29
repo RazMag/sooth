@@ -13,7 +13,7 @@ import type {
   LinkProblem, LogEvent, LogLine, LogOut, LookInGit, Machine, MachineDefault, Move, Named, Problem, RegistryLogin,
   Happened, Happening, RenewEvent, RenewRequest, RenewStep, SetAtBoot, SetAuthor, SetChecks, SetPassword, UnitLook,
   Remove, RemoveEnv, RemoveFile, RemoveFolder, RemoveSync, RenameFolder, Restore, Save, SaveFile, SetAlerts,
-  SetGitAccess, SetSync, SettleEdits, SetUpdateTimer, SetValue, SshAddress, Suggestion, Supplies, Switch, SwitchEvent,
+  GitTarget, LocalEdits, SetGitAccess, SetSync, SettleEdits, SetUpdateTimer, SetValue, SshAddress, Suggestion, Supplies, Switch, SwitchEvent,
   SwitchRequest, SwitchStep, SyncKey, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, UpdateSuggestion, Usage,
   WantedUpdates,
 } from "../src/api/types.ts";
@@ -239,16 +239,31 @@ class Mock {
     return unit?.text ?? machine.files?.[path] ?? null;
   }
 
-  /** Commits, and has the sync of that folder bring it. `apply` is what it does there. */
-  commit(id: string, sync: MockSync, files: { path: string; text: string | null }[], message: string, apply: () => Promise<void>): string {
-    const all = files.map((file) => ({ ...file, now: this.textAt(id, file.path) }));
-    return this.repos.commit(id, all, message, async (made) => {
-      sync.failures = [];
-      await this.sync(id, sync, async () => {
-        sync.commit = { id: made, subject: message, time: Date.now(), since: Date.now() };
-        await apply();
-      });
-    });
+  /** The other folders that come from the same place, with the machine each is on. */
+  shared(id: string, { remote, branch, path }: MockSync): { id: string; sync: MockSync }[] {
+    const all = this.#machines.flatMap(({ mock }) => (mock.syncs ?? []).map((sync) => ({ id: mock.id, sync })));
+    return all.filter((one) => one.id !== id && one.sync.remote === remote && one.sync.branch === branch && one.sync.path === path);
+  }
+
+  /** Commits, and has the sync of that folder bring it, on all machines. `apply` is what it does on each. */
+  commit(id: string, sync: MockSync, files: { path: string; text: string | null }[], message: string, apply: (id: string) => Promise<void>): Committed {
+    const targets = [{ id, sync }, ...this.shared(id, sync)];
+    let commit: string | undefined;
+    for (const { id: at, sync } of targets) {
+      const all = files.map((file) => ({ ...file, now: this.textAt(at, file.path) }));
+      const bring = async (made: string) => {
+        if (this.machine(at)!.link.state !== "online") return "away";
+        if (at !== id && sync.at === undefined) return "waits";
+        sync.failures = [];
+        await this.sync(at, sync, async () => {
+          sync.commit = { id: made, subject: message, time: Date.now(), since: Date.now() };
+          await apply(at);
+        });
+        return "there";
+      };
+      commit = this.repos.commit(at, all, message, bring, commit);
+    }
+    return { commit: commit!, targets: targets.map(targetOf) };
   }
 
   find(machine: string, file: string) {
@@ -337,6 +352,19 @@ class Mock {
       if (problem) return say("backingUp", problem.code, problem.message);
     }
     say("saving");
+    const sync = this.machine(machine)!.syncs?.find(({ folder }) => unit.folder === folder);
+    if (sync) {
+      const path = `${unit.folder}/${unit.file}`;
+      const made = this.commit(machine, sync, [{ path, text }], `Switch ${file.split(".")[0]} to ${tag}`, async (id) => {
+        const there = this.find(id, file)?.unit;
+        if (!there || there.text === text) return;
+        this.edit(id, there, text);
+        if (there.state?.sub === "running") await this.act(id, file, "restart");
+      });
+      say("restarting");
+      await this.repos.outcome(machine, made.commit);
+      return say("done");
+    }
     if (await this.save(machine, file, { text, hash })) return say("saving", "conflict", "the file has changed in the meantime");
     say("restarting");
     const problem = unit.state && unit.state.active !== "inactive" ? await this.act(machine, file, "restart") : null;
@@ -896,6 +924,8 @@ function read(request: IncomingMessage): Promise<string> {
   return body;
 }
 
+const targetOf = ({ id, sync }: { id: string; sync: MockSync }): GitTarget => ({ machine: id, sync: sync.file, folder: sync.folder });
+
 /** Everything about folders from git, but the syncs. False if it's about something else. */
 async function answerGit(mock: Mock, request: IncomingMessage, response: ServerResponse, route: string): Promise<boolean> {
   const [, method, encoded, rest] = /^(\w+) \/api\/machines\/([^/]+)\/(.*)$/.exec(route) ?? [];
@@ -907,11 +937,13 @@ async function answerGit(mock: Mock, request: IncomingMessage, response: ServerR
   const syncFor = (path: string) => machine.syncs?.find(({ folder }) => path.startsWith(`${folder}/`));
   const body = method === "GET" ? {} : (JSON.parse((await read(request)) || "{}") as Record<string, unknown>);
 
-  const commit = /^commits\/([0-9a-f]{40})$/.exec(rest)?.[1];
+  const commit = /^syncs\/[^/]+\/commits\/([0-9a-f]{40})$/.exec(rest)?.[1];
   if (commit) {
     const outcome = repos.outcome(id, commit);
+    const brought = await outcome;
     if (!outcome) refuse(response, 404, "notFound", `sooth isn't bringing ${commit} to ${id}`);
-    else json(response, 200, { failure: await outcome } satisfies Brought);
+    else if (brought) json(response, 200, brought satisfies Brought);
+    else refuse(response, 503, "offline", `${id} is offline`);
     return true;
   }
   if (rest === "commits/look") {
@@ -921,7 +953,7 @@ async function answerGit(mock: Mock, request: IncomingMessage, response: ServerR
     const problem = repos.problem(sync);
     const text = problem?.reached === false ? null : repos.tip(id, path, mock.textAt(id, path));
     const file = text === null ? null : textOf(path, text);
-    json(response, 200, { reached: problem?.reached ?? true, file, problem: problem?.message ?? null } satisfies InGit);
+    json(response, 200, { reached: problem?.reached ?? true, file, problem: problem?.message ?? null, shared: problem?.reached === false ? [] : mock.shared(id, sync).map(targetOf) } satisfies InGit);
     return true;
   }
   const pastOf = /^units\/([^/]+)\/history$/.exec(rest)?.[1];
@@ -948,13 +980,13 @@ async function answerGit(mock: Mock, request: IncomingMessage, response: ServerR
     }
     const edits = repos.edits(id, sync, (path) => mock.textAt(id, path));
     if (method === "GET") {
-      json(response, 200, edits);
+      json(response, 200, { files: edits, shared: mock.shared(id, sync).map(targetOf) } satisfies LocalEdits);
       return true;
     }
     const { message } = body as unknown as SettleEdits;
     if (message) {
       const files = edits.map(({ path, after }) => ({ path: `${sync.folder}/${path}`, text: after }));
-      json(response, 200, { commit: mock.commit(id, sync, files, message, async () => {}) } satisfies Committed);
+      json(response, 200, mock.commit(id, sync, files, message, async () => {}));
       return true;
     }
     sync.failures = [];
@@ -1004,19 +1036,21 @@ async function answerGit(mock: Mock, request: IncomingMessage, response: ServerR
   const files = move
     ? [{ path, text: null }, { path: `${body.folder as string}/${unit!.file}`, text: tip }]
     : [{ path, text: method === "DELETE" ? null : text }];
-  const made = mock.commit(id, sync, files, message, async () => {
+  const made = mock.commit(id, sync, files, message, async (id) => {
+    const there = unit && mock.find(id, unit.file)?.unit;
     if (rest === "files") mock.write(id, path, method === "DELETE" ? null : text);
     else if (!unit) {
       await mock.create(id, body as unknown as Create);
       await mock.act(id, body.file as string, "start");
-    } else if (move) mock.move(id, unit, body.folder as string);
-    else if (method === "DELETE") await mock.remove(id, unit, body.own === true);
+    } else if (!there) return;
+    else if (move) mock.move(id, there, body.folder as string);
+    else if (method === "DELETE") await mock.remove(id, there, body.own === true);
     else {
-      mock.edit(id, unit, text!);
-      if (unit.state?.sub === "running") await mock.act(id, unit.file, "restart");
+      mock.edit(id, there, text!);
+      if (there.state?.sub === "running") await mock.act(id, there.file, "restart");
     }
   });
-  json(response, 200, { commit: made } satisfies Committed);
+  json(response, 200, made);
   return true;
 }
 

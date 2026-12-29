@@ -15,10 +15,10 @@ use crate::App;
 use crate::api::Json;
 use crate::beside::bad;
 use crate::error::ApiError;
-use crate::repos::{Change, Repos, Source};
+use crate::repos::{Change, Commit, Repos, Source, Target, Way};
 use crate::types::{
     Brought, Committed, EditSeen, ErrorCode, FileText, GitAccess, GitChange, InGit, LocalEdit,
-    LookInGit, SetGitAccess, SettleEdits, SyncFailure,
+    LocalEdits, LookInGit, SetGitAccess, SettleEdits, SyncFailure,
 };
 use crate::units::{Address, find};
 
@@ -27,7 +27,7 @@ const PATIENCE: Duration = Duration::from_secs(45);
 
 const NO_STORE: [(header::HeaderName, &str); 1] = [(header::CACHE_CONTROL, "no-store")];
 
-/// Commits and pushes, then has the machine get it. Answers after the push. All of it is
+/// Commits and pushes, then has the machine get it, and all others that use the same files. Answers after the push. All of it is
 /// also finished if the browser goes away.
 pub(crate) async fn commit(
     app: &Arc<App>,
@@ -41,14 +41,18 @@ pub(crate) async fn commit(
         let folder = &source.folder;
         let done = app.repos.commit(&source.setup, &changes, &message).await;
         match &done {
-            Ok(commit) => tracing::info!(%machine, %folder, %commit, "committed"),
+            Ok(Commit { id, .. }) => tracing::info!(%machine, %folder, commit = %id, "committed"),
             Err(why) => {
                 tracing::warn!(%machine, %folder, why = why.message(), "not committed");
             }
         }
         let commit = done?;
-        Repos::bring(&app, &machine, &source, &commit);
-        Ok::<_, ApiError>(axum::Json(Committed { commit }).into_response())
+        let mut targets = vec![Target { machine, source }];
+        targets.extend(app.repos.others(&app, &targets[0], &commit).await);
+        Repos::bring(&app, &targets, &commit.id);
+        let targets = targets.iter().map(Into::into).collect();
+        let commit = commit.id;
+        Ok::<_, ApiError>(axum::Json(Committed { commit, targets }).into_response())
     };
     finished(work).await
 }
@@ -84,14 +88,16 @@ fn source_of(app: &App, machine: &str, sync: &str) -> Result<Source, ApiError> {
     })
 }
 
-/// `GET /api/machines/{machine}/commits/{commit}`: how bringing one to the machine went,
-/// as soon as that is known. 202 if it takes longer: then it's to be asked again.
+/// `GET /api/machines/{machine}/syncs/{file}/commits/{commit}`: how bringing one to that
+/// folder went, as soon as that is known. 202 if it takes longer: then it's to be asked again.
 pub(crate) async fn brought(
     State(app): State<Arc<App>>,
-    Path((machine, commit)): Path<(String, String)>,
+    Path((machine, sync, commit)): Path<(String, String, String)>,
 ) -> Result<Response, ApiError> {
-    let hear = app.repos.outcome(&machine, &commit);
+    let key = [machine, sync, commit];
+    let hear = app.repos.outcome(&key);
     let mut hear = hear.ok_or_else(|| {
+        let [machine, _, commit] = &key;
         let message = format!("sooth isn't bringing {commit} to {machine}");
         ApiError::new(ErrorCode::NotFound, message)
     })?;
@@ -103,9 +109,13 @@ pub(crate) async fn brought(
         () = app.shutdown.cancelled() => None,
     };
     match done {
-        Some(Ok(failure)) => {
-            let failure = failure.map(SyncFailure::from);
-            Ok(axum::Json(Brought { failure }).into_response())
+        Some(Ok(way)) => {
+            let waits = matches!(way, Way::Waits);
+            let failure = match way {
+                Way::Problem(failure) => Some(SyncFailure::from(failure)),
+                Way::There | Way::Waits => None,
+            };
+            Ok(axum::Json(Brought { failure, waits }).into_response())
         }
         Some(Err((code, message))) => Err(ApiError::new(code, message)),
         None => Ok(StatusCode::ACCEPTED.into_response()),
@@ -117,7 +127,7 @@ pub(crate) async fn brought(
 pub(crate) async fn look(
     State(app): State<Arc<App>>,
     Path(machine): Path<String>,
-    Json(LookInGit { path }): Json<LookInGit>,
+    Json(LookInGit { path, removing }): Json<LookInGit>,
 ) -> Result<impl IntoResponse, ApiError> {
     let path = FilePath::parse(&path).ok_or_else(|| bad(format!("{path} can't be a file")))?;
     let source = source(&app, &machine, &path)?;
@@ -132,17 +142,28 @@ pub(crate) async fn look(
                     reached: false,
                     file: None,
                     problem: Some(why.to_string()),
+                    shared: Vec::new(),
                 });
             }
         };
-        let text = mirror.entry(&tip, &inside, true).await?.text;
+        let entry = mirror.entry(&tip, &inside, true).await?;
+        let files = match removing {
+            Some(true) => vec![inside],
+            _ => vec![inside, entry.path],
+        };
+        let at = Target { machine, source };
+        let commit = Commit { id: tip, files };
+        let shared = app.repos.others(&app, &at, &commit).await;
+        let text = entry.text;
         let is_podmans = path.is_quadlet() || path.is_drop_in();
         let file = text.map(|text| match is_podmans {
             true => FileText::from(&quadlet::QuadletFile::parse(&text)),
             false => FileText::env(text),
         });
-        let problem = mirror.try_push(&tip, &setup.branch).await.err();
+        let branch = &at.source.setup.branch;
+        let problem = mirror.try_push(&commit.id, branch).await.err();
         Ok(InGit {
+            shared: shared.iter().map(Into::into).collect(),
             reached: true,
             file,
             problem: problem.map(|why| why.to_string()),
@@ -205,7 +226,7 @@ pub(crate) async fn edits(
     Ok((NO_STORE, axum::Json(found.await?)))
 }
 
-async fn read_edits(app: &App, id: &str, source: &Source) -> Result<Vec<LocalEdit>, ApiError> {
+async fn read_edits(app: &App, id: &str, source: &Source) -> Result<LocalEdits, ApiError> {
     let machine = app.machines.find(id)?;
     let syncs = setup::read(&machine).await?;
     let found = syncs.into_iter().find(|found| found.file == source.sync);
@@ -216,12 +237,14 @@ async fn read_edits(app: &App, id: &str, source: &Source) -> Result<Vec<LocalEdi
     let (mirror, _turn) = app.repos.turn(&source.setup.remote).await;
     let tip = mirror.fetch(&source.setup.branch).await?;
     let mut edits = Vec::new();
+    let mut files = Vec::new();
     for (path, now) in paths.into_iter().zip(now) {
         let committed = match &found.state.commit {
             Some(there) => mirror.entry(&there.id, &path, false).await,
             None => mirror.entry(&tip, &path, false).await,
         };
         let newest = mirror.entry(&tip, &path, false).await;
+        files.push(path.clone());
         let (before, newer) = match (committed, newest) {
             (Ok(old), Ok(new)) => {
                 let newer = old.text != new.text;
@@ -245,7 +268,15 @@ async fn read_edits(app: &App, id: &str, source: &Source) -> Result<Vec<LocalEdi
             path,
         });
     }
-    Ok(edits)
+    let at = Target {
+        machine: id.to_string(),
+        source: source.clone(),
+    };
+    let shared = app.repos.others(app, &at, &Commit { id: tip, files }).await;
+    Ok(LocalEdits {
+        files: edits,
+        shared: shared.iter().map(Into::into).collect(),
+    })
 }
 
 /// `POST /api/machines/{machine}/syncs/{file}/edits`: commits what was changed on the
@@ -269,7 +300,7 @@ pub(crate) async fn settle(
         before,
         after,
         ..
-    } in now
+    } in now.files
     {
         if !files.contains(&EditSeen {
             path: path.clone(),

@@ -69,7 +69,7 @@
   {#if failed}
     <LoadProblem title="Can't show the file" problem={failed} again={() => attempt++} />
   {/if}
-  <SavedNotice {saved} {unit} machine={address.machine} />
+  <SavedNotice {saved} {unit} />
   {#if edit.is(address)}
     <FileEditor machine={address.machine} {path} then={restartable && !edit.harmless ? "restart" : undefined} {save} />
   {:else if details}

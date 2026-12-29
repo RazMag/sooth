@@ -1,3 +1,4 @@
+import type { Committed } from "../../api/types.ts";
 import type { UnitAddress } from "../../router.svelte.ts";
 import { actions } from "../../state/actions.svelte.ts";
 import { commits } from "../../state/commits.svelte.ts";
@@ -11,7 +12,7 @@ export interface Saved {
   /** Why systemd doesn't know it yet. */
   problem?: Error;
   /** For a file from git. Its sync restarts what has to be. */
-  commit?: string;
+  commit?: Committed;
 }
 
 /** Saves what is being edited and locks it again. `reread` gets the new text.
@@ -21,7 +22,7 @@ export async function finish(unit: UnitAddress, restart: boolean, reread: () => 
   const { failure: problem, harmless, commit } = edit;
   if (commit) {
     // Nothing on the machine is different yet.
-    void commits.follow(unit.machine, commit);
+    commits.follow(commit);
     edit.close();
     return { restart, commit };
   }

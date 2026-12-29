@@ -1,34 +1,33 @@
 <script lang="ts">
+  import type { Committed, GitTarget } from "../../api/types.ts";
   import { machineHref } from "../../router.svelte.ts";
   import { commits } from "../../state/commits.svelte.ts";
   import { short } from "../../syncs.ts";
   import ErrorText from "../../ui/ErrorText.svelte";
   import Notice from "../../ui/Notice.svelte";
+  import { list, problems, progress } from "./shared.ts";
 
-  let { machine, commit }: { machine: string; commit: string } = $props();
-  const way = $derived(commits.of(machine, commit));
+  let { committed }: { committed: Committed } = $props();
+  const { commit, targets } = $derived(committed);
+  const wayOf = (target: GitTarget) => commits.of(target, commit);
+  const well = $derived(progress(targets, wayOf));
 </script>
 
 <!-- How far a commit is that was made here. Put it into something with the role `status`. -->
-{#snippet syncs()}
-  <p class="mt-1">
-    The change is in the repository.
-    <a href={machineHref(machine, "syncs")} class="font-medium text-accent hover:underline">Git syncs of {machine}</a>
-  </p>
-{/snippet}
-
-{#if way?.state === "failed"}
-  <Notice tone="bad" title="Committed {short(commit)}, but {machine} has a problem with it">
-    <ErrorText text={way.failure.reason} />
-    {@render syncs()}
-  </Notice>
-{:else if way?.state === "unknown"}
-  <Notice tone="warn" title="Committed {short(commit)}, but {machine} may not have it yet">
-    <ErrorText text={way.problem.message} />
-    {@render syncs()}
-  </Notice>
-{:else}
-  <p class="rounded-box bg-accent-soft px-4 py-2">
-    Committed {short(commit)}. {way?.state === "there" ? `${machine} has it.` : `${machine} is getting it…`}
-  </p>
-{/if}
+<div class="flex flex-col gap-2">
+  {#if well}
+    <p class="rounded-box bg-accent-soft px-4 py-2">Committed {short(commit)}. {well}</p>
+  {/if}
+  {#each problems(targets, wayOf) as { known, text, names, machines } (`${known} ${text}`)}
+    {const title = $derived(known ? `but ${list(names)} ${names.length === 1 ? "has" : "have"} a problem with it` : `but ${list(names)} may not have it yet`)}
+    <Notice tone={known ? "bad" : "warn"} title="Committed {short(commit)}, {title}">
+      <ErrorText {text} />
+      <p class="mt-1 flex flex-wrap gap-x-3">
+        <span>The change is in the repository.</span>
+        {#each machines as machine (machine)}
+          <a href={machineHref(machine, "syncs")} class="font-medium text-accent hover:underline">Git syncs of {machine}</a>
+        {/each}
+      </p>
+    </Notice>
+  {/each}
+</div>
