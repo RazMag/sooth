@@ -61,7 +61,10 @@ jobs:
       - name: Shellcheck
         run: |
           command -v shellcheck >/dev/null || { sudo apt-get update -y && sudo apt-get install -y shellcheck; }
-          shellcheck install.sh
+          shellcheck install.sh scripts/test-install.sh
+
+      - name: With made-up releases, from sooth 1 to sooth 2 and back
+        run: scripts/test-install.sh
 
       # Argument parsing and the root check happen before install.sh touches
       # systemd at all, so these run before the session setup below.

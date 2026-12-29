@@ -170,8 +170,9 @@ gh release view vX --json tagName,isDraft,assets --jq '{tag:.tagName,draft:.isDr
 ```
 
 It must not be a draft, and it needs exactly these assets:
-`SHA256SUMS`, `sooth-x86_64-unknown-linux-gnu` and
-`sooth-aarch64-unknown-linux-gnu`.
+`SHA256SUMS`, `sooth2-amd64` and `sooth2-arm64`. (Up to 1.x they were called
+`sooth-x86_64-unknown-linux-gnu` and `sooth-aarch64-unknown-linux-gnu`. A v2 release must never
+use those names: v1 would install it by itself.)
 
 A green run with no `vX` release means `version` found `already_released`
 and skipped the build. That's unexpected here: **pause**.
