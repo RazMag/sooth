@@ -74,11 +74,47 @@ pub struct Change {
     pub after: Option<String>,
 }
 
+/// Who commits are made as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Author {
+    pub name: String,
+    pub email: String,
+}
+
+impl Author {
+    /// Whether git would take it as it is. It leaves out what can't be in there.
+    pub fn is_valid(&self) -> bool {
+        let fits = |text: &str| {
+            let odd = |c: char| c.is_control() || matches!(c, '<' | '>');
+            !text.is_empty() && text.trim() == text && !text.contains(odd)
+        };
+        fits(&self.name) && fits(&self.email) && !self.email.contains(' ')
+    }
+
+    /// What git has for the user, or else what sooth takes.
+    pub async fn of_git() -> Self {
+        let ask = async |key: &str| {
+            let mut cmd = program();
+            cmd.args(["config", "--get", key]);
+            let found = run(cmd, b"", TIMEOUT).await.ok().map(text);
+            found.filter(|value| !value.is_empty())
+        };
+        Self {
+            name: ask("user.name").await.unwrap_or_else(|| NAME.to_string()),
+            email: ask("user.email").await.unwrap_or_else(|| EMAIL.to_string()),
+        }
+    }
+}
+
+const NAME: &str = "sooth";
+const EMAIL: &str = "sooth@localhost";
+
 #[derive(Debug, Clone)]
 pub struct Mirror {
     folder: PathBuf,
     remote: String,
     access: Access,
+    author: Option<Author>,
 }
 
 fn text(out: Vec<u8>) -> String {
@@ -95,7 +131,13 @@ impl Mirror {
             folder,
             remote: remote.to_string(),
             access,
+            author: None,
         }
+    }
+
+    /// Makes commits as someone else than git does for the user.
+    pub fn by(self, author: Option<Author>) -> Self {
+        Self { author, ..self }
     }
 
     fn command(&self) -> Command {
@@ -317,14 +359,10 @@ impl Mirror {
         let mut cmd = self.command();
         // Git would make them up, from the name of the machine.
         for (key, value, variables) in [
-            (
-                "user.name",
-                "sooth",
-                ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"],
-            ),
+            ("user.name", NAME, ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"]),
             (
                 "user.email",
-                "sooth@localhost",
+                EMAIL,
                 ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"],
             ),
         ] {
@@ -333,6 +371,16 @@ impl Mirror {
                     if std::env::var_os(variable).is_none() {
                         cmd.env(variable, value);
                     }
+                }
+            }
+        }
+        if let Some(Author { name, email }) = &self.author {
+            for (value, variables) in [
+                (name, ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"]),
+                (email, ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"]),
+            ] {
+                for variable in variables {
+                    cmd.env(variable, value);
                 }
             }
         }
@@ -469,6 +517,29 @@ mod tests {
         assert_eq!(texts(2), (None, Some("1\n2\n3\n4\n")));
         assert_eq!(history[2].author, "t");
         assert!(mirror.history(&moved, "none").await.unwrap().is_empty());
+
+        let me = Author {
+            name: "Me Myself".to_string(),
+            email: "me@home".to_string(),
+        };
+        let mirror = mirror.by(Some(me.clone()));
+        let mine = change(&mirror, &moved, "b/a.container", None).await;
+        let last = mirror.history(&mine, "b/a.container").await.unwrap();
+        assert_eq!(last[0].author, "Me Myself");
+        assert!(me.is_valid());
+        for (name, email) in [
+            ("", "a@b"),
+            ("a", ""),
+            ("a<b", "a@b"),
+            ("a", "a b"),
+            ("a\n", "b"),
+        ] {
+            let odd = Author {
+                name: name.to_string(),
+                email: email.to_string(),
+            };
+            assert!(!odd.is_valid(), "{odd:?}");
+        }
     }
 
     #[tokio::test]
