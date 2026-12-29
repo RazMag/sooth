@@ -186,6 +186,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   that one may have fetched too early.
 - `mirror.rs` is a bare clone to commit from. A commit is made from the changed files alone. Never merge lines and
   never force a push. A token goes to git through a helper that reads its file, so it's in no argument.
+  `uses` says whether a folder has a file, also behind a link. `setup::repository` says whether two addresses are one repository.
 - `ssh` gets a copy of the key that nobody else can read (`git::only_ours`), or it refuses it.
 - `tests/machine.rs` does all of it on a machine, with a repository made there: part of `just test-machine`. It
   downloads the published image; `SOOTH_SYNC_IMAGE` takes another one, such as from `just sync-image`.
@@ -224,7 +225,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
 - `supplies.rs` answers from the snapshot what is used and what is there already, and refuses to
   remove what is used. Values and names come in the body, never in an address.
 - `repos.rs` commits and pushes, one at a time for each repository, and only if a file still is what somebody has looked
-  at. Then `bring` has the machine sync, in the background. `commits.rs` has the routes. Never write into a synced
+  at. Then `bring` has the machine sync, in the background, and all `others` that have the file, each a `Target`. Those
+  without a timer only wait (`Way::Waits`). `commits.rs` has the routes. Never write into a synced
   folder instead: a change without a `message` is refused there, and only an env file that isn't in the repository
   goes to the machine.
 - The clones are in `~/.cache/sooth/git`, sooth's logins in `git/` beside `config.toml`. Neither goes to the browser,
@@ -233,7 +235,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   afterwards. Only one that couldn't begin is.
 - `switch.rs` gives containers another tag. It downloads the image before it writes anything, and
   writes only what `updates::suggestion` gives, if the file still has the text that was looked at.
-  If it's asked to, it backs up volumes after the download, and doesn't switch if that fails.
+  If it's asked to, it backs up volumes after the download, and doesn't switch if that fails. A commit reaches every
+  machine that has the file, so nothing is committed before all of them are prepared (`Together`).
 - `backups.rs` has one turn for each machine (`Place`), so a second backup waits. It answers with a stream,
   and goes on if the browser leaves.
 - `settings.rs` has in `Current` what sooth goes by now. A setting that is only read at the start is shown, not changed.
@@ -302,8 +305,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   `pages/machines/syncs.ts`, not in the first load. `state/syncs.svelte.ts` reads how they went from the machine, again
   whenever a sync has started or ended (`newsOf`). A sync isn't one of `apps`, so it isn't counted, and its status is
   `unitStatus`, not `statusOf`.
-- `state/commits.svelte.ts` follows each commit until its machine has it, also while other pages are open. `CommitNotice`
-  shows that. In a synced folder `edit.git` is set: `edit.look()` asks the repository when a file is unlocked, and
+- `state/commits.svelte.ts` follows each commit until all its machines have it, also while other pages are open. `CommitNotice`
+  shows that, and `SharedHint` says beforehand who changes too. The words are in `pages/apps/shared.ts`. In a synced folder `edit.git` is set: `edit.look()` asks the repository when a file is unlocked, and
   `edit.ahead` says that it has another version than the machine.
 - `pages/apps/panels.ts` loads the side panel and New with `import()`. Import them only from there, or they are in the
   first load again.
