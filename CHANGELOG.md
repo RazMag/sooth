@@ -6,6 +6,14 @@ All notable changes to sooth are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Self-update stays on sooth 1.** Sooth 2 will be a major change, with some
+  things to set up again, so sooth 1 never downloads it, whatever the update
+  mode. Once it's out, the Updates card says so and links to how to upgrade.
+  Earlier versions also stop finding sooth 1 updates as soon as there is a
+  sooth 2 release, so install this one before that.
+
 ## [1.1.1] - 2026-12-09
 
 ### Fixed

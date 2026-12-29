@@ -161,6 +161,12 @@ pub enum UpdateState {
     UpdateAvailable {
         version: String,
     },
+    /// Only the next major version is newer. That has things to set up again,
+    /// so it's never installed from here, whatever the mode: the user does it
+    /// by hand, with the guide.
+    NewMajor {
+        version: String,
+    },
     Downloading,
     /// Downloaded, verified, and swapped onto disk; the running process is
     /// still the old code until a restart. Only reached in `Notify` mode --

@@ -127,7 +127,8 @@ CSS/JS embedded, so it runs from any directory.
   schedule, from the Updates card on the Settings page: *Off* (the default),
   *Notify* (surface an "update available" banner, then let a human download
   it and separately install it when ready), or *Auto* (download and install
-  without asking). Installing always restarts sooth (same as the Restart
+  without asking). It stays on its major version: of a newer one it only says
+  that it's out, and links to how to upgrade. Installing always restarts sooth (same as the Restart
   button: in-memory sessions are cleared and the dashboard is briefly
   unavailable). Point it at a fork's own repo via the Updates card's "GitHub
   repository" field if it publishes its own releases.
