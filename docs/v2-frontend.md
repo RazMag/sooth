@@ -230,10 +230,15 @@ breaks no link.
   **View logs** and **Restart**.
 - One amber box, "4 configuration warnings", for what can fail at the next start: a secret with no value, a port
   used twice, a registry login lost at restart, a failed sync, a machine offline.
-- Each machine lists its containers with memory bars, all on one scale.
+- Each machine lists its containers with memory bars, all on one scale. Those with a problem
+  come first, and after twelve there is a link to Apps.
 - **Updates** has what needs a decision and what will happen by itself.
-- **Activity** is read from the journal and git history when asked for. sooth
-  stores none of it, so it goes back only as far as those do.
+  Built: how many images have a new version, whose update didn't work, and what podman will
+  update by itself, with a link to the page.
+- **Activity** (built) is read from the journal, podman's last update run and the syncs when
+  Overview is open. sooth stores none of it, so it goes back only as far as those do, and
+  7 days at most. Repeated failures are one line, and so are many containers that start at
+  about the same time, as after a boot. Of a sync it knows only the last commit.
 
 ### 4.2 Apps and the side panel
 
@@ -251,7 +256,9 @@ breaks no link.
   **Remove**, only when nothing at all is in it. What can't be chosen says why.
 - Rows have a checkbox, a restart button and ⋯. Selecting some shows a bar with
   start, stop, restart, update and move. Each button says how many it applies to. The
-  bar counts the results, and what failed is said at its row. Update and ⋯ come later.
+  bar counts the results, and what failed is said at its row. **Update** downloads the newest
+  build for the tag each one has, and restarts only those that run an older one. The ⋯ menu
+  is in the panel.
 - CPU is in percent of one core. Memory is what systemd counts, so with cached files.
 - The panel has facts at the top (machine, ports, memory, uptime, updates, at boot)
   and tabs: **Quadlet**, **Env file**, **Logs**, **Drop-ins**, **Generated**, and
@@ -261,8 +268,11 @@ breaks no link.
   that the machine doesn't have yet are marked.
 - Under the quadlet are links to its secrets and variables, and **Uses** has its volumes
   and network.
-- The ⋯ menu: check for a new image, start at boot, automatic updates, move to
-  another folder, delete.
+- The ⋯ menu: update now, automatic updates, start at boot, move, delete. What changes the
+  quadlet opens it as a review. What can't be done says why.
+- **Generated** (built) is the service podman makes of the quadlet, read-only. If there is
+  none, it has podman's reason.
+- If it has failed, a notice says why, with the last line of its log.
 - **Logs** follow live. "Latest run only" is on by default, as in v1; earlier runs
   are dimmed and divided.
 
@@ -302,7 +312,7 @@ diff. **Go on with my text** compares with the new file from then on, so the rev
 shows what of it would be replaced. **Discard my text** drops the edit. Nothing can be
 saved until one of them is chosen.
 
-**Move** and **Delete** are buttons beside Restart and Stop until there is a ⋯ menu, and
+**Move** and **Delete** are in the ⋯ menu beside Restart and Stop, and
 open a dialog. A quadlet that others use can't be deleted: the dialog links to them.
 Moving warns if the file has paths that are relative to its folder.
 
@@ -416,7 +426,10 @@ an `EnvironmentFile=`, isn't said to be missing.
   Apps, changes to what is in such a folder are commits: editing, moving, deleting and
   making a new one have a field for the message. What was changed on the machine itself
   is shown on the card, with **Commit** and **Discard**. **Sooth's login** is for pushing.
-- **Settings:** one page. Settings that need a restart say so.
+- **Settings** (built): one page. The theme and logging out are for this browser only. The
+  password, how often registries are asked, and who commits are from count at once and are
+  written to `config.toml`. The rest is only shown, and says that sooth has to be restarted
+  after a change.
 
 ### 4.6 States every screen needs
 

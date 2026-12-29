@@ -201,7 +201,10 @@ fails if the generated file is out of date.
 |---|---|
 | `GET /api/events` | Snapshot, then changes, for all machines. Ends with the login |
 | `GET`, `POST`, `DELETE /api/session` | Whether one is logged in; log in; log out |
-| `GET /api/machines/{m}/units/{file}` | Text, its hash, the lines podman can't read, what it uses and what uses it, its drop-ins, and the files that are only about it. Later also the generated service |
+| `GET /api/machines/{m}/units/{file}` | Text, its hash, the lines podman can't read, what it uses and what uses it, its drop-ins, and the files that are only about it. |
+| `GET .../units/{file}/look` | What systemd says about it: whether it starts at boot, and if it failed, since when, why, and the last line of its log |
+| `GET .../units/{file}/generated` | The service podman made of it, with drop-ins, or what podman says if there is none |
+| `POST .../units/{file}/boot` | What the quadlet would be if it started at boot, or didn't. For the editor: writes nothing |
 | `POST .../units/{file}/check` | What a text would do in place of the file, in another folder or in a new file: unreadable lines, podman's errors and warnings, services that would be gone or different. Writes nothing. The browser works out the diff |
 | `PUT .../units/{file}` | Write, with the base hash, and reload systemd. `conflict` with the current text if the file has another hash, `unreadable` if podman couldn't read it, `notReloaded` if it's written but systemd still has the old one |
 | `POST /api/machines/{m}/units/{file}/answers` | What a container's quadlet would be if it said that it answers on a port, or didn't. For the editor: writes nothing |
@@ -218,6 +221,7 @@ fails if the generated file is out of date.
 | `DELETE /api/machines/{m}/folders` | Remove an empty folder |
 | `POST .../units/{file}/actions` | `start`, `stop`, `restart`. Answers when it's over: 204 if the unit is then well, `unitFailed` if not, 202 if it takes longer than 45 s |
 | `POST /api/actions` | The same action on several units. Answers with a stream: the result of each as soon as it's over |
+| `GET /api/machines/{m}/activity` | What happened in the last 7 days: read from the journal, podman's last update run and the syncs, and kept nowhere |
 | `GET /api/machines/{m}/usage?file=…` | CPU time, memory and since when, for up to 200 units that are up. The browser works out the percentage from two answers |
 | `POST /api/machines/{m}/retry` | Connect now. Answers when that has worked or failed. If it's connected, look again at what the machine has |
 | `POST /api/ssh/test` | Whether sooth could work with a machine it doesn't have yet, and what is on it |
@@ -236,6 +240,9 @@ fails if the generated file is out of date.
 | `GET .../units/{file}/series?tag=…` | Whether that tag is the same image as the newest version it covers |
 | `POST .../units/{file}/updates` | What a container's quadlet, or its `.image`, would be with another tag, or with automatic updates on or off. For the editor: writes nothing |
 | `POST /api/updates/switch` | Another tag for containers on several machines: downloads the image, writes the file, restarts. An event stream says how far each one is |
+| `POST /api/updates/renew` | The newest build of their images for several containers, without another tag. Restarts those that run an older one. An event stream says how far each one is |
+| `GET /api/settings` | Sooth's version and how it is set up, without the password's hash |
+| `PUT /api/settings/password`, `.../checks`, `.../author` | Another password, which logs out all other browsers; how old an answer of a registry may be; who commits are from. They count at once and are written to `config.toml`. Refused if a `SOOTH_` variable would win at the next start |
 | `GET`, `POST /api/machines/{m}/syncs` | The folders that come from git, with the commit each is at and what went wrong; add one |
 | `PUT`, `DELETE .../syncs/{file}`, `POST .../syncs/{file}/run` | Change a sync or its schedule; remove it, with its containers if wanted; sync now |
 | `GET`, `POST .../syncs/{file}/edits` | What was changed on the machine, with both versions; commit or discard it. `conflict` if it isn't what was looked at any more |
@@ -750,11 +757,22 @@ across two machines.
 - [x] Edit, commit, push, apply; conflicts; changes made on a machine; history.
       Tried with real podman and a repository over SSH, logging in with a key made by sooth.
 - [ ] One repository serving several machines: after a push, sync all that use the folder.
+      Postponed: what was left of the interface came first, in the next section.
 
 **Done when** an edit in sooth reaches two machines through git, a push from
 elsewhere arrives with sooth stopped, and a broken quadlet pushed from elsewhere
 leaves the running containers alone, alerts once and isn't tried again until the
 next commit.
+
+### Before phase 6: what was left of the interface
+
+- [x] Activity on Overview, why something failed, memory of each container, and what there
+      is to update.
+- [x] Settings: password, how often registries are asked, who commits are from, and how sooth
+      is set up.
+- [x] The generated service, starting at boot, and updating chosen containers now.
+      Tried with real systemd and podman, locally and over SSH.
+- [ ] Sooth updating itself. It needs v2 releases, so it comes with phase 7.
 
 ### Phase 6: upgrade guide
 
