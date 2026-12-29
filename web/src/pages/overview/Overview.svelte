@@ -25,6 +25,8 @@
   const failures = $derived(
     old ? [] : machines.all.flatMap((machine) => (machine.link.state === "online" ? apps(machine) : []).flatMap((unit) => (unit.state?.active === "failed" ? [{ machine, unit }] : []))),
   );
+  /** If many have failed at once it's mostly for one reason. */
+  const MOST = 5;
   /** Not with the first load either: none of it is known at once. */
   const more = $derived(known && import("./More.svelte"));
   const headline = $derived(
@@ -41,9 +43,14 @@
 <div class="mx-auto max-w-328">
   <h1 class="text-headline">{known ? headline : "Overview"}</h1>
   <div class="mt-5 flex flex-col gap-4">
-    {#each failures as { machine, unit } (`${machine.id}/${unit.file}`)}
+    {#each failures.slice(0, MOST) as { machine, unit } (`${machine.id}/${unit.file}`)}
       <Failure {machine} {unit} />
     {/each}
+    {#if failures.length > MOST}
+      <a href="/apps?trouble=1" class="flex min-h-11 items-center self-start font-medium text-accent hover:underline mid:min-h-0">
+        {plural(failures.length - MOST, "more container")} failed
+      </a>
+    {/if}
     {#each machines.all as machine (machine.id)}
       <MachineNotice {machine} />
     {/each}

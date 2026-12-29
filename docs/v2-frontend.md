@@ -226,7 +226,7 @@ breaks no link.
 ### 4.1 Overview
 
 - The headline is the state in one sentence: "1 container failed, 11 running".
-- One red notice per failed container, with systemd's result, the last error line,
+- One red notice per failed container, for five at most and then a link to the rest, with systemd's result, the last error line,
   **View logs** and **Restart**.
 - One amber box, "4 configuration warnings", for what can fail at the next start: a secret with no value, a port
   used twice, a registry login lost at restart, a failed sync, a machine offline.

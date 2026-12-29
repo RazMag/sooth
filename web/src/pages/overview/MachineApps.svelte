@@ -19,7 +19,7 @@
   const MOST = 12;
   // By name, or they would change places all the time.
   const all = $derived(
-    apps(machine).toSorted((a, b) => Number(isTrouble(machine, b)) - Number(isTrouble(machine, a)) || nameOf(a.file).localeCompare(nameOf(b.file))),
+    apps(machine).toSorted((a, b) => Number(isTrouble(machine, b)) - Number(isTrouble(machine, a)) || nameOf(a.file).localeCompare(nameOf(b.file), "en", { numeric: true })),
   );
 </script>
 
