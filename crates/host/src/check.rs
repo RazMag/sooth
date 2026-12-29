@@ -17,6 +17,7 @@ done
 "#;
 
 const NO_GENERATOR: i32 = 5;
+const NOT_LOADED: i32 = 4;
 
 /// What a change would do. Only what is new: complaints podman already has
 /// about other files are left out.
@@ -184,7 +185,40 @@ fn what_it_does(
     Some(lines.collect())
 }
 
+/// What systemd goes by for one service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Loaded {
+    /// As `systemctl cat` shows it: each file it's made of, below its path.
+    Service(String),
+    /// There is no such service. This is all podman says about its quadlets, which can
+    /// be nothing.
+    Missing(Vec<String>),
+}
+
 impl Files {
+    /// The service podman made of a quadlet the last time systemd read its units.
+    pub async fn loaded(&self, service: &ServiceName) -> Result<Loaded> {
+        let script = r#"
+systemctl --user --no-pager cat -- "$1" 2>/dev/null && exit
+[ -n "$g" ] || exit 5
+if [ -d "$q" ]; then QUADLET_UNIT_DIRS=$q "$g" -dryrun -user 2>&1 >/dev/null; fi
+exit 4
+"#;
+        let what = "reading the service";
+        let cmd = self.script(what, &format!("{GENERATOR}{script}"));
+        let out = self.transport().output(cmd.arg(service.as_str())).await?;
+        match out.code {
+            0 => Ok(Loaded::Service(out.text())),
+            NOT_LOADED => Ok(Loaded::Missing(messages(&out.text()))),
+            NO_GENERATOR => Err(Error::Missing("podman's quadlet generator".to_string())),
+            code => Err(Error::Failed {
+                what: what.to_string(),
+                code,
+                message: out.stderr.trim().to_string(),
+            }),
+        }
+    }
+
     /// Tries a change on a copy: each path with its new text, or `None` to
     /// remove it. Nothing on the machine changes.
     pub async fn check(&self, changes: &[(FilePath, Option<String>)]) -> Result<Check> {

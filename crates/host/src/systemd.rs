@@ -135,6 +135,8 @@ pub struct Details {
     /// Whether something that is started at boot wants it. This is systemd's
     /// own conclusion, not what the file asks for.
     pub starts_at_boot: bool,
+    /// Everything that starts it along with itself, such as its pod.
+    pub wanted_by: Vec<String>,
     /// Why it stopped, such as `exit-code` or `timeout`. `success` otherwise.
     pub result: String,
     /// The current state since when, in microseconds since 1970.
@@ -409,12 +411,11 @@ impl Systemd {
                 "Result"
             ),
         )?;
-        let wanted_by = |key: &str| get::<Vec<String>>(&unit, key).unwrap_or_default();
+        let named = |key: &str| get::<Vec<String>>(&unit, key).unwrap_or_default();
+        let wanted_by = [named("WantedBy"), named("RequiredBy")].concat();
         Ok(Details {
-            starts_at_boot: wanted_by("WantedBy")
-                .iter()
-                .chain(&wanted_by("RequiredBy"))
-                .any(|t| t == "default.target"),
+            starts_at_boot: wanted_by.iter().any(|t| t == "default.target"),
+            wanted_by,
             result: String::try_from(result).unwrap_or_default(),
             since: get::<u64>(&unit, "StateChangeTimestamp").filter(|t| *t > 0),
         })

@@ -22,6 +22,7 @@ mod ssh;
 mod transport;
 mod watch;
 
+pub mod activity;
 pub mod alerts;
 pub mod backups;
 pub mod check;
