@@ -232,6 +232,9 @@ breaks no link.
   used twice, a registry login lost at restart, a failed sync, a machine offline.
 - Each machine lists its containers with memory bars, all on one scale. Those with a problem
   come first, and after twelve there is a link to Apps.
+- After an upgrade from v1, one amber box each for folders that v1 updated from git and for ports
+  noted only in v1's own file, with a link to the guide. **Review change** puts a port into its
+  quadlet. Each goes away once it's set up again.
 - **Updates** has what needs a decision and what will happen by itself.
   Built: how many images have a new version, whose update didn't work, and what podman will
   update by itself, with a link to the page.

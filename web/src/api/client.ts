@@ -26,6 +26,7 @@ import type {
   Create,
   EnvFiles,
   ErrorCode,
+  FromV1,
   Generated,
   GitAccess,
   GitChange,
@@ -223,6 +224,11 @@ export async function machineTimers(machine: string): Promise<Timer[]> {
 }
 
 /** The folders of a machine that come from git, and how that went last. */
+/** What sooth 1 has left there that nothing goes by any more. */
+export async function leftFromV1(machine: string): Promise<FromV1> {
+  return (await call("GET", `${machinePath(machine)}/v1`)).json();
+}
+
 export async function machineSyncs(machine: string): Promise<GitSync[]> {
   return (await call("GET", `${machinePath(machine)}/syncs`)).json();
 }

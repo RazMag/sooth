@@ -1358,6 +1358,25 @@ problem: ApiError | null, };
 export type RenewStep = "downloading" | "restarting" | "updated" | "ready" | "nothingNew";
 
 /**
+ * What sooth 1 went by on a machine and nothing does now, until someone sets it up again.
+ */
+export type FromV1 = { ports: Array<OldPort>, syncs: Array<OldSync>, };
+
+/**
+ * A port that a container was said to answer on.
+ */
+export type OldPort = { file: string, 
+/**
+ * Such as `80/tcp`.
+ */
+port: string, };
+
+/**
+ * A folder that sooth 1 brought up to date from git.
+ */
+export type OldSync = { folder: string, remote: string, branch: string | null, };
+
+/**
  * How sooth itself is set up.
  */
 export type Settings = { version: string, 

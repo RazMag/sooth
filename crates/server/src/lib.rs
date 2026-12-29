@@ -33,6 +33,7 @@ mod timers;
 mod types;
 mod units;
 mod updates;
+mod v1;
 mod web;
 
 pub use api::{App, router};

@@ -210,7 +210,7 @@ async fn reading_and_writing() {
         .await
         .unwrap();
     t.sh(
-        "mkdir empty .git; echo x > .git/no.container; echo x > readme.md
+        "mkdir empty .git .sooth; echo x > .git/no.container; echo x > .sooth/port-notes.toml; echo x > readme.md
           printf 'a\\377' > bad.volume; echo > 'two words.pod'
           mkdir ../elsewhere; echo '[Network]' > ../elsewhere/a.network; ln -s ../elsewhere linked
           echo > media/web.container.d/no.container; ln -s /nowhere broken.container",

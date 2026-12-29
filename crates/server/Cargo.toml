@@ -40,6 +40,8 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+# Sooth 1's updater, with the same version and features: see tests/release.rs.
+self_update = { version = "1.3.0", default-features = false, features = ["github", "rustls", "async", "checksums"] }
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 ts-rs.workspace = true

@@ -788,7 +788,7 @@ next commit.
 
 ### Phase 6: upgrade guide
 
-- [ ] Write `docs/upgrading-to-v2.md` for users. Start it in phase 1 and add each
+- [x] Write `docs/upgrading-to-v2.md` for users. Start it in phase 1 and add each
       change as it lands, so nothing is reconstructed from memory at the end.
       Every entry gives what changed, who it affects, and the exact steps with a
       before and after:
@@ -802,10 +802,10 @@ next commit.
   - Pages that moved or went away, and where each task is done now.
   - `config.toml`: which settings carry over and which are ignored.
   - Going back to v1.
-- [ ] v2 starts with a v1 `config.toml` and keeps the login. If it finds v1 port
+- [x] v2 starts with a v1 `config.toml` and keeps the login. If it finds v1 port
       notes or git syncs it leaves them alone, says that they are no longer used,
       and links to the guide.
-- [ ] `install.sh` is also how v1 users update. When it finds v1, it says that v2
+- [x] `install.sh` is also how v1 users update. When it finds v1, it says that v2
       is a major change, links to the guide, and asks before going on. Without a
       terminal it stops, unless a flag allows it.
 - [ ] Protect v1 installs before **any** v2 release, betas included. v1 installs
@@ -815,9 +815,14 @@ next commit.
       `linux`. Name v2's files `sooth2-amd64` and `sooth2-arm64`, which match
       neither, and test that against v1's updater. Also ship a 1.x that stays on
       1.x and links to the guide.
+      Built: the names, the test (`crates/server/tests/release.rs`) and the change for 1.x.
+      **That 1.x has to be released before the first v2 beta.** Until it's installed, v1
+      only shows an error once there is a v2 release, and finds no newer 1.x either.
 
 **Done when** someone who hasn't seen the code can upgrade a real v1 setup, with a
-pod, host ports and a git sync, using only the guide.
+pod, host ports and a git sync, using only the guide. Tried with v1.1.1 as released, in a
+container with podman 4.9: there, back, and with an uncommitted edit and files that aren't in
+git. Someone who hasn't seen the code still has to try it.
 
 ### Phase 7: release
 

@@ -207,6 +207,8 @@ Flags (or matching env vars, for piped invocations that would rather not deal
 with `sh -s --`): `--repo <owner/name>` to install from a fork's own
 releases, `--version <tag>` to pin a release, `--install-dir <dir>`,
 `--hash <argon2-hash>` / `--reset-password`, `--bind-addr <addr:port>`,
+`--upgrade-to-v2` to go from sooth 1 to 2 without being asked (see
+[Upgrading from sooth 1 to sooth 2](docs/upgrading-to-v2.md)),
 `--no-start` to install without enabling/starting the service, and
 `--uninstall [--purge]` to remove everything it installed. See
 `install.sh --help` for the full list. Requires curl or wget, `sha256sum`

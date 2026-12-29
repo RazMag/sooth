@@ -2281,6 +2281,7 @@ dependencies = [
  "rand 0.10.2",
  "rpassword",
  "rust-embed",
+ "self_update",
  "serde",
  "serde_json",
  "sync",

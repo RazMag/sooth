@@ -28,7 +28,7 @@ untouched there, so fixes from `main` merge cleanly, until v2 replaces it.
 | `crates/quadlet` | Done for phase 1 | Reading and editing quadlet files. No I/O, no async |
 | `crates/host` | Done for phase 1 | One machine: transport, systemd, podman, files, journal, secrets, registry logins, variables, volumes and their backups, podman's own updates, which folders come from git, the live model |
 | `crates/sync` | Done | Bringing a folder up to date from git and applying it, and setting that up on a machine (`setup`). Builds `sooth-sync`, which runs in a container of its own (`Containerfile`), without sooth |
-| `crates/server` | Config, login, errors, event stream, adding and removing machines, a unit's text and generated service, activity, sooth's settings, updating chosen containers, editing, env files, drop-ins, machine defaults, timers, alerts, image updates, backups, git syncs, commits, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
+| `crates/server` | Config, login, what v1 has left behind, errors, event stream, adding and removing machines, a unit's text and generated service, activity, sooth's settings, updating chosen containers, editing, env files, drop-ins, machine defaults, timers, alerts, image updates, backups, git syncs, commits, folders, secrets, registry logins, variables, logs and actions, serving `web/` | HTTP API, login, config, embedded UI. Builds `sooth2`, which becomes `sooth` once v1 is gone |
 | `web/` | Login, top bar, Apps list with filters, groups, bulk actions, CPU and memory, folder menus, and a side panel with start, stop, restart, edit with suggestions, env files, drop-ins, new, move and delete, Ctrl+K, History, Machines with their git syncs and local edits, defaults, backups, timers and alerts, Resources with volumes, ports, secrets, variables and registries, Updates, Overview with activity, Settings | The interface: Svelte 5, TypeScript, Tailwind, Vite |
 
 A crate may only depend on those above it. Lints are in the root `Cargo.toml`
@@ -76,6 +76,7 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   including services that would disappear. `Check::compare` decides what counts as a change to a
   service. The generator doesn't write everything in the same order each time, so never compare its
   text as it is.
+- `find` in `files.rs` leaves out `.git` and v1's `.sooth`, so neither shows up as part of the quadlets.
 - `LiveUnit::unit` is the quadlet's own file, for showing and editing. `whole` is what podman
   goes by, with the drop-ins added: use that for everything the unit *does*.
 - Env files aren't in the snapshot, because they can hold passwords. `Files::env_files` reads
@@ -239,6 +240,13 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   machine that has the file, so nothing is committed before all of them are prepared (`Together`).
 - `backups.rs` has one turn for each machine (`Place`), so a second backup waits. It answers with a stream,
   and goes on if the browser leaves.
+- `v1.rs` says what v1 did that v2 doesn't: its git syncs, from `config.toml`, and its port notes. It leaves out
+  what is set up in v2 by now, and never changes either.
+- `sooth2 --version` prints `sooth 2…`. `install.sh` looks for that text in a binary to know which major version it is,
+  so keep it.
+- `tests/release.rs` checks that v1's updater takes no file of a v2 release (`sooth2-amd64`, `sooth2-arm64`), with the
+  names from `release.yml`. `install.sh` asks before it goes from 1 to 2; `scripts/test-install.sh` runs it with
+  made-up releases, and CI runs both.
 - `settings.rs` has in `Current` what sooth goes by now. A setting that is only read at the start is shown, not changed.
 - `looks.rs` is what is asked of a machine about one unit that someone looks at. `renew.rs` downloads the newest
   build for the same tag, and restarts only what runs an older one. `activity.rs` puts the journal, podman's last
@@ -297,6 +305,8 @@ A crate may only depend on those above it. Lints are in the root `Cargo.toml`
   does it, also while other pages are open.
 - `state/looks.svelte.ts` asks why a unit failed and whether it starts at boot, again whenever the unit changes.
   `FailedNotice` shows it, in the panel and on Overview.
+- `pages/overview/FromV1.svelte` shows what v1 has left. It links to `docs/upgrading-to-v2.md`, whose headings "Git syncs" and
+  "Ports" are part of these links. When a page or button named in that guide changes, change the guide too.
 - `pages/overview/activity.ts` puts what happened into words. What Overview has to ask for is in `More.svelte`, not in the first load.
 - `backups.ts` puts backups into words, and says who is stopped for one. `state/backups.svelte.ts` does them
   (`jobs`, also while other pages are open) and knows which there are (`Copies`, for as long as a page shows them).
@@ -624,9 +634,10 @@ order.
   merge, or a retry after a partial failure) rather than a re-publish or a
   failure.
 - `build`: two native jobs, no cross-compilation (a GitHub-hosted ARM64
-  runner builds that target directly), shipping the raw `sooth` binary per
-  target -- no archive, since `self_update` (see `crate::selfupdate`)
-  matches an asset by the target triple as a substring of its name.
+  runner builds that target directly), shipping the raw binary per
+  target, no archive. On `v2-small` that is v2's `sooth2`, as `sooth2-amd64` and
+  `sooth2-arm64`: v1's `self_update` (see `crate::selfupdate`) matches an asset by
+  the target triple as a substring of its name, and must not find one.
 - `publish`: uploads the binaries plus a `SHA256SUMS` file via
   `softprops/action-gh-release`, passing `tag_name`/`target_commitish`
   explicitly (this action creates the tag itself, against the exact commit

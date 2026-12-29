@@ -17,8 +17,11 @@
 # Re-run anytime to update (or just to change a flag like --bind-addr): it
 # rewrites the unit and restarts the service, and re-downloads the binary
 # only if the installed one doesn't already match the target release's
-# checksum. An existing password hash in sooth.env is kept unless
-# --hash/--reset-password (or SOOTH_HASH/SOOTH_RESET_PASSWORD) is given.
+# checksum. What is in sooth.env stays there, except what a flag changes.
+#
+# From sooth 1 to sooth 2 it asks first, because some things have to be set up
+# again: see docs/upgrading-to-v2.md. Without a terminal to ask on it stops,
+# unless --upgrade-to-v2 (or SOOTH_UPGRADE_TO_V2=1) says that it may.
 #
 # To remove everything it installed:
 #
@@ -36,7 +39,7 @@ usage() {
     echo "Usage: install.sh [--repo <owner/name>] [--version <tag|latest>]"
     echo "                   [--install-dir <dir>] [--hash <argon2-hash>]"
     echo "                   [--reset-password] [--bind-addr <addr:port>] [--no-start]"
-    echo "                   [--uninstall [--purge]]"
+    echo "                   [--upgrade-to-v2] [--uninstall [--purge]]"
     echo ""
     echo "  --repo <owner/name>  GitHub repo to fetch releases from (default: RazMag/sooth;"
     echo "                       env: SOOTH_REPO). Point this at a fork's own repo."
@@ -49,10 +52,12 @@ usage() {
     echo "  --reset-password     Prompt for a new password even if sooth.env already"
     echo "                       has one (env: SOOTH_RESET_PASSWORD=1)."
     echo "  --bind-addr <addr>   Written to sooth.env as SOOTH_BIND_ADDR (default: leave"
-    echo "                       unset, i.e. sooth's own default 127.0.0.1:8420; env:"
-    echo "                       SOOTH_BIND_ADDR)."
+    echo "                       it as it is. Sooth's own default is 127.0.0.1:8420;"
+    echo "                       env: SOOTH_BIND_ADDR)."
     echo "  --no-start           Install the binary and unit but skip enable/start (env:"
     echo "                       SOOTH_NO_START=1)."
+    echo "  --upgrade-to-v2      Go from sooth 1 to sooth 2 without asking (env:"
+    echo "                       SOOTH_UPGRADE_TO_V2=1)."
     echo "  --uninstall          Stop, disable, and remove the service and binary, then"
     echo "                       exit (env: SOOTH_UNINSTALL=1). Keeps sooth.env (the"
     echo "                       password hash and config) unless --purge is also given."
@@ -67,6 +72,7 @@ hash_flag=${SOOTH_HASH:-}
 reset_password_flag=${SOOTH_RESET_PASSWORD:-}
 bind_addr_flag=${SOOTH_BIND_ADDR:-}
 no_start_flag=${SOOTH_NO_START:-}
+upgrade_flag=${SOOTH_UPGRADE_TO_V2:-}
 uninstall_flag=${SOOTH_UNINSTALL:-}
 purge_flag=${SOOTH_PURGE:-}
 
@@ -123,6 +129,10 @@ while [ $# -gt 0 ]; do
             ;;
         --no-start)
             no_start_flag=1
+            shift
+            ;;
+        --upgrade-to-v2)
+            upgrade_flag=1
             shift
             ;;
         --uninstall)
@@ -222,15 +232,14 @@ case "$(uname -s)" in
 esac
 
 case "$(uname -m)" in
-    x86_64|amd64) target=x86_64-unknown-linux-gnu ;;
-    aarch64|arm64) target=aarch64-unknown-linux-gnu ;;
+    x86_64|amd64) target=x86_64-unknown-linux-gnu arch=amd64 ;;
+    aarch64|arm64) target=aarch64-unknown-linux-gnu arch=arm64 ;;
     *)
         echo "error: no sooth release for architecture $(uname -m) (only x86_64/aarch64 linux-gnu)" >&2
         exit 1
         ;;
 esac
 
-asset="sooth-$target"
 if [ "$version" = latest ]; then
     base_url="https://github.com/$repo/releases/latest/download"
 else
@@ -251,9 +260,102 @@ hash_of() {
     fi
 }
 
-expected=
-if fetch "$base_url/SHA256SUMS" "$work_dir/SHA256SUMS" 2>/dev/null && [ -s "$work_dir/SHA256SUMS" ]; then
-    expected=$(grep -E "[[:space:]]\\*?$asset\$" "$work_dir/SHA256SUMS" | awk '{print $1}' | head -n1)
+sum_of() {
+    # sum_of <asset> -- what SHA256SUMS says about it, or nothing
+    [ -s "$work_dir/SHA256SUMS" ] || return 0
+    awk -v name="$1" '$2 == name || $2 == "*" name {print $1; exit}' "$work_dir/SHA256SUMS"
+}
+
+# Sooth 1 updates itself to the newest release that has a file for its target,
+# whatever the version. So the files of sooth 2 have names it doesn't take, and
+# they also say which of the two a release is.
+fetch "$base_url/SHA256SUMS" "$work_dir/SHA256SUMS" 2>/dev/null || rm -f -- "$work_dir/SHA256SUMS"
+asset="sooth2-$arch"
+expected=$(sum_of "$asset")
+if [ -z "$expected" ]; then
+    v1_asset="sooth-$target"
+    v1_expected=$(sum_of "$v1_asset")
+    case "$version" in v0.*|v1.*) is_v1=1 ;; *) is_v1=$v1_expected ;; esac
+    if [ -n "$is_v1" ]; then
+        asset=$v1_asset
+        expected=$v1_expected
+    fi
+fi
+
+major_of() {
+    # major_of <binary> -- 1 or 2, or nothing if there is none. Never by running
+    # it: sooth 1 takes any flag it doesn't know for a normal start.
+    [ -f "$1" ] || return 0
+    if LC_ALL=C grep -q 'sooth [2-9][0-9]*\.[0-9]' "$1"; then echo 2; else echo 1; fi
+}
+
+is_older() {
+    # is_older <version> <major> <minor> -- false if the version can't be read
+    echo "$1" | awk -F. -v a="$2" -v b="$3" \
+        '$1 !~ /^[0-9]+$/ {exit 1} {exit !($1 + 0 < a || ($1 + 0 == a && $2 + 0 < b))}'
+}
+
+too_old() {
+    # Says what sooth 2 needs and this machine doesn't have. podman may be
+    # missing: sooth can also be only for other machines.
+    podman_version=$(podman --version 2>/dev/null | awk '{print $NF; exit}')
+    if is_older "$podman_version" 5 4; then
+        echo "podman 5.4 or newer. This is podman $podman_version"
+    fi
+    systemd_version=$(systemctl --version 2>/dev/null | awk '{print $2; exit}')
+    if is_older "$systemd_version" 257 0; then
+        echo "systemd 257 or newer. This is systemd $systemd_version"
+    fi
+}
+
+guide="https://github.com/$repo/blob/main/docs/upgrading-to-v2.md"
+if [ "$asset" = "sooth2-$arch" ]; then
+    too_old >"$work_dir/too_old"
+    installed=$(major_of "$bin")
+    if [ -z "$installed" ] && [ -f "$unit_file" ]; then
+        # It can have been put somewhere else.
+        installed=$(major_of "$(sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' "$unit_file" | tail -n1)")
+    fi
+    if [ "$installed" = 1 ]; then
+        echo ""
+        echo "This is sooth 1, and the update is sooth 2, which is a major change:"
+        echo "  - Folders that sooth 1 updates from git are no longer updated until you"
+        echo "    set them up again."
+        echo "  - Ports you have told sooth 1 about aren't shown until your quadlets say so."
+        echo "  - Pages have moved."
+        echo "Your password, your quadlets and all that runs stay as they are."
+        if [ -s "$work_dir/too_old" ]; then
+            echo ""
+            echo "This machine is too old for it. Parts of sooth 2 won't work here. It needs"
+            sed 's/^/  - /' "$work_dir/too_old"
+        fi
+        echo ""
+        echo "Read this first: $guide"
+        echo ""
+        if [ -n "$upgrade_flag" ]; then
+            echo "==> going on, as --upgrade-to-v2 says"
+        elif (: </dev/tty) 2>/dev/null; then
+            # Standard input can be this script.
+            printf 'Upgrade to sooth 2 now? [y/N] ' >/dev/tty
+            answer=
+            read -r answer </dev/tty
+            case "$answer" in
+                [yY]|[yY][eE][sS]) ;;
+                *)
+                    echo "==> nothing was changed"
+                    exit 0
+                    ;;
+            esac
+        else
+            echo "error: there is no terminal to ask on, so nothing was changed. To upgrade," >&2
+            echo "       run this again with --upgrade-to-v2 (or SOOTH_UPGRADE_TO_V2=1)" >&2
+            exit 1
+        fi
+    elif [ -s "$work_dir/too_old" ]; then
+        while IFS= read -r need; do
+            echo "warning: parts of sooth won't work on this machine. It needs $need" >&2
+        done <"$work_dir/too_old"
+    fi
 fi
 
 if [ -n "$expected" ] && [ -x "$bin" ] && [ "$(hash_of "$bin")" = "$expected" ]; then
@@ -315,7 +417,14 @@ umask 077
     if [ -n "$bind_addr_flag" ]; then
         echo "SOOTH_BIND_ADDR=$bind_addr_flag"
     fi
-} > "$env_file" || exit 1
+    # Everything else someone has set there stays.
+    if [ -f "$env_file" ]; then
+        changed='^SOOTH_AUTH_PASSWORD_HASH='
+        [ -z "$bind_addr_flag" ] || changed="$changed|^SOOTH_BIND_ADDR="
+        grep -Ev "$changed" "$env_file"
+    fi
+} > "$work_dir/sooth.env"
+cat -- "$work_dir/sooth.env" > "$env_file" || exit 1
 
 echo "==> writing $unit_file"
 cat > "$unit_file" <<EOF || exit 1

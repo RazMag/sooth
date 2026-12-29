@@ -23,9 +23,9 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
 
   # The tag is derived from `Cargo.toml`, not typed by hand: this is what
   # lets a push replace `git tag && git push` as the release trigger. A
@@ -58,43 +58,53 @@ jobs:
           fi
 
   # One native build per target -- no cross-compilation (a GitHub-hosted ARM64
-  # runner builds the ARM64 target directly), which keeps this job as simple
-  # as `ci.yml`'s `rust` job. Ships the raw binary, no archive: sooth already
-  # embeds its own static assets, and `self_update`'s asset matching only
-  # needs the target triple as a substring of the file name.
+  # runner builds the ARM64 target directly). Ships the raw binary, no archive:
+  # the interface is inside.
+  #
+  # The names matter. sooth 1 updates itself to the newest release, prereleases
+  # and other major versions included, if it has a file whose name contains its
+  # target triple, or both its architecture and `linux`. So no file of sooth 2
+  # may be called like that. `crates/server/tests/release.rs` tests these names
+  # against sooth 1's updater, and `install.sh` tells the two apart by them.
   build:
     needs: [test, version]
     if: needs.version.outputs.already_released != 'true'
     strategy:
       matrix:
         include:
-          - target: x86_64-unknown-linux-gnu
+          - asset: sooth2-amd64
             runner: ubuntu-24.04
-          - target: aarch64-unknown-linux-gnu
+          - asset: sooth2-arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    # No Node here, same reasoning as `ci.yml`'s `rust` job: build.rs falls
-    # back to the committed static/ assets, which the `frontend` CI job
-    # already verifies are fresh on every push.
-    env:
-      SOOTH_SKIP_FRONTEND_BUILD: "1"
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v7
         with:
-          targets: ${{ matrix.target }}
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # First: the build puts it into the program, and doesn't mind if it's missing.
+      - run: npm ci && npm run build
+        working-directory: web
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
-      - run: cargo build --release --target ${{ matrix.target }}
+          key: ${{ matrix.asset }}
+      - run: cargo build --release --package server
+      - run: cp target/release/sooth2 ${{ matrix.asset }}
+      # That it starts, has its interface, and is what `install.sh` takes for sooth 2.
       - run: |
-          out="sooth-${{ matrix.target }}"
-          cp "target/${{ matrix.target }}/release/sooth" "$out"
-          chmod +x "$out"
+          ./${{ matrix.asset }} --version
+          grep -q 'sooth [2-9][0-9]*\.[0-9]' ${{ matrix.asset }}
+          export SOOTH_AUTH_PASSWORD_HASH='$argon2id$v=19$m=19456,t=2,p=1$dGVzdHNhbHQxMjM0NTY$dGVzdGhhc2hvdXRwdXQxMjM0NTY3ODkw'
+          ./${{ matrix.asset }} & pid=$!
+          curl -fsS --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:8420/ | grep -q '<script'
+          kill "$pid"
       - uses: actions/upload-artifact@v7
         with:
-          name: sooth-${{ matrix.target }}
-          path: sooth-${{ matrix.target }}
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
 
   publish:
     needs: [version, build]
@@ -106,9 +116,8 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      # Not required for `selfupdate`'s own verification (it checks GitHub's
-      # published per-asset digest instead), but cheap to include for anyone
-      # who wants to verify a download by hand.
+      # `install.sh` checks its download against it, and reads from it whether
+      # this is sooth 1 or 2.
       - run: (cd dist && sha256sum * > SHA256SUMS)
       # `generate_release_notes` is deliberately left off: GitHub's
       # generate-release-notes endpoint 500s unreliably, especially on a
@@ -121,5 +130,7 @@ jobs:
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
+          # Then GitHub doesn't call it the latest, so `install.sh` doesn't take it.
+          prerelease: ${{ contains(needs.version.outputs.tag, '-') }}
           files: dist/*
           fail_on_unmatched_files: true
