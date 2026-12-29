@@ -9,7 +9,7 @@ import type { Plugin } from "vite";
 import type {
   Action, ActionRequest, ActionsRequest, AddEnv, AddMachine, AddSync, AfterProblem, Alerts, Answers, BackUp,
   BackupEvent, BackupFolder, Backups, BackupStep, Brought, Check, CheckFile, CheckRequest, Committed, Conflict,
-  Create, EnvFile, EnvFiles, ErrorCode, Event, FileText, GitSync, HostKey, ImageUpdate, ImageUpdates, InGit, Link,
+  Create, EnvFile, EnvFiles, ErrorCode, Event, FileText, FromV1, GitSync, HostKey, ImageUpdate, ImageUpdates, InGit, Link,
   LinkProblem, LogEvent, LogLine, LogOut, LookInGit, Machine, MachineDefault, Move, Named, Problem, RegistryLogin,
   Happened, Happening, RenewEvent, RenewRequest, RenewStep, SetAtBoot, SetAuthor, SetChecks, SetPassword, UnitLook,
   Remove, RemoveEnv, RemoveFile, RemoveFolder, RemoveSync, RenameFolder, Restore, Save, SaveFile, SetAlerts,
@@ -1313,6 +1313,22 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
     const machine = mock.machine(decodeURIComponent(timed[1]!));
     if (machine?.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
     return json(response, 200, [...(machine.timers ?? []), ...(machine.syncs ?? []).flatMap((sync) => timerOf(sync) ?? [])]);
+  }
+
+  const left = /^GET \/api\/machines\/([^/]+)\/v1$/.exec(route);
+  if (left) {
+    const machine = mock.machine(decodeURIComponent(left[1]!));
+    if (machine?.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    const { ports, syncs } = machine.v1 ?? { ports: [], syncs: [] };
+    const isKnown = ({ file, port }: FromV1["ports"][number]) => {
+      const unit = machine.units.find((unit) => unit.file === file);
+      const known = unit ? portsOf(machine.units, unit).ports : [];
+      return !unit || known.some(({ container, protocol }) => `${container}/${protocol}` === port);
+    };
+    return json(response, 200, {
+      ports: ports.filter((port) => !isKnown(port)),
+      syncs: syncs.filter(({ folder }) => !machine.syncs?.some((sync) => sync.folder === folder)),
+    } satisfies FromV1);
   }
 
   const synced = /^(GET|POST|PUT|DELETE) \/api\/machines\/([^/]+)\/syncs(?:\/(key|[^/]+\.container)(\/run)?)?$/.exec(route);

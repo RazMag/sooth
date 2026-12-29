@@ -58,6 +58,11 @@ impl Current {
         Duration::from_secs(self.keep.load(Ordering::Relaxed))
     }
 
+    /// The path of `config.toml`.
+    pub(crate) fn config(&self) -> &str {
+        &self.config
+    }
+
     pub(crate) fn password_hash(&self) -> String {
         let hash = self.password_hash.lock();
         hash.unwrap_or_else(PoisonError::into_inner).clone()

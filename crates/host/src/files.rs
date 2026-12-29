@@ -17,12 +17,12 @@ use crate::{Cmd, Error, Result, Transport};
 /// and drop-in below the current one.
 ///
 /// Links are followed, because podman does: a git folder is one. Nothing near
-/// 1 MB is a quadlet.
+/// 1 MB is a quadlet. In `.sooth` there are only notes of sooth 1.
 pub(crate) const PRELUDE: &str = r#"
 q=${1:-${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd}
 shift
 list() {
-  find -L . -name .git -prune -o -type d ! -path . "$@" -o -type f -size -1024k \( \
+  find -L . \( -name .git -o -name .sooth \) -prune -o -type d ! -path . "$@" -o -type f -size -1024k \( \
     -name '*.container' -o -name '*.volume' -o -name '*.network' -o -name '*.pod' \
     -o -name '*.kube' -o -name '*.build' -o -name '*.image' -o -path '*.d/*.conf' \
   \) "$@" 2>/dev/null

@@ -13,14 +13,15 @@
 
   const old = $derived(machines.link === "lost");
   const { running, failed } = $derived(counts(machines.all));
+  const online = $derived(old ? [] : machines.all.filter(({ link }) => link.state === "online"));
   /** What will fail later, if nobody looks at it. */
-  const later = $derived.by(() => {
-    const online = old ? [] : machines.all.filter(({ link }) => link.state === "online");
-    return KINDS.flatMap((kind) => resources(kind, online)).filter(({ problem }) => problem);
-  });
+  const later = $derived(KINDS.flatMap((kind) => resources(kind, online)).filter(({ problem }) => problem));
   /** Not with the first load: many have none. */
-  const some = $derived(!old && machines.all.some((m) => m.link.state === "online" && syncUnits(m).length > 0));
+  const some = $derived(online.some((m) => syncUnits(m).length > 0));
   const git = $derived(some && import("./Unsynced.svelte"));
+  /** Nor is this: most have nothing from sooth 1. */
+  const any = $derived(online.length > 0);
+  const v1 = $derived(any && import("./FromV1.svelte"));
   const known = $derived(machines.all.some((m) => m.facts));
   const failures = $derived(
     old ? [] : machines.all.flatMap((machine) => (machine.link.state === "online" ? apps(machine) : []).flatMap((unit) => (unit.state?.active === "failed" ? [{ machine, unit }] : []))),
@@ -56,6 +57,9 @@
     {/each}
     {#if git}
       {#await git then { default: Unsynced }}<Unsynced />{:catch}<!-- Machines has it too. -->{/await}
+    {/if}
+    {#if v1}
+      {#await v1 then { default: FromV1 }}<FromV1 {online} />{:catch}<!-- `More` says so. -->{/await}
     {/if}
     {#if later.length > 0}
       <Notice tone="warn" title={plural(later.length, "configuration warning")}>

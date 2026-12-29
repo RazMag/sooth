@@ -2,7 +2,7 @@
 // the interface. All names and addresses are invented; keep it that way.
 
 import type {
-  ActiveState, Alerts, Backup, ContainerImage, ContainerTag, Facts, GitSync, ImageUpdate, Kind, Link, LinkProblem, Port, Problem, SavedLogin, Timer, Unit, UnitState, Variable,
+  ActiveState, Alerts, Backup, ContainerImage, ContainerTag, Facts, FromV1, GitSync, ImageUpdate, Kind, Link, LinkProblem, Port, Problem, SavedLogin, Timer, Unit, UnitState, Variable,
 } from "../src/api/types.ts";
 import { ALERT } from "../src/defaults.ts";
 import { KINDS, SECTION } from "../src/templates.ts";
@@ -48,6 +48,8 @@ export interface MockMachine {
   syncs?: MockSync[];
   /** Podman's own updates are off if it isn't said, and have never run. */
   updates?: MockUpdates;
+  /** What sooth 1 has left, until it's set up again. */
+  v1?: FromV1;
   /** Goes offline and comes back, over and over. */
   drops?: boolean;
   /** What is found when it's tried by hand for the second time, or once its key
@@ -459,6 +461,11 @@ function nas(): MockMachine {
   return {
     syncs,
     id: "nas",
+    // Neither has been set up again.
+    v1: {
+      ports: [{ file: "nextcloud.container", port: "443/tcp" }],
+      syncs: [{ folder: "cloud", remote: "git@git.example.org:me/cloud.git", branch: "main" }],
+    },
     link: { state: "online" },
     facts: facts("nas"),
     emptyFolders: ["archive"],
@@ -605,6 +612,7 @@ function vps(): MockMachine {
     id: "vps",
     link: { state: "online" },
     facts: facts("vps", { system: "Fedora CoreOS 43", podman: "5.7.0", systemd: "258", selinux: true }),
+    v1: { ports: [{ file: "analytics.container", port: "8000/tcp" }], syncs: [] },
     // The disk isn't connected.
     backups: { folder: "/mnt/backup-disk/vps", problem: "there is no folder /mnt/backup-disk/vps" },
     supplies: {

@@ -245,6 +245,32 @@ pub(crate) struct Settings {
     pub own_author: bool,
 }
 
+/// What sooth 1 went by on a machine and nothing does now, until someone sets it up again.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct FromV1 {
+    pub ports: Vec<OldPort>,
+    pub syncs: Vec<OldSync>,
+}
+
+/// A port that a container was said to answer on.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct OldPort {
+    pub file: String,
+    /// Such as `80/tcp`.
+    pub port: String,
+}
+
+/// A folder that sooth 1 brought up to date from git.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct OldSync {
+    pub folder: String,
+    pub remote: String,
+    pub branch: Option<String>,
+}
+
 /// Who commits are made as.
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]
@@ -2396,6 +2422,9 @@ mod tests {
             RenewRequest,
             RenewEvent,
             RenewStep,
+            FromV1,
+            OldPort,
+            OldSync,
             Settings,
             Author,
             SetAuthor,
