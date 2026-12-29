@@ -221,6 +221,25 @@ pub fn is_ssh(remote: &str) -> Option<bool> {
     (is_one && !path.starts_with(':') && !path.starts_with("//")).then_some(true)
 }
 
+/// What stands for a repository, whichever way one gets there. Two addresses with the
+/// same are of the same one.
+pub fn repository(remote: &str) -> String {
+    let (host, path) = match remote.split_once("://") {
+        Some((_, rest)) => rest.split_once('/').unwrap_or((rest, "")),
+        None if is_ssh(remote).is_some() => remote.split_once(':').unwrap_or((remote, "")),
+        None => return remote.to_string(),
+    };
+    let (_, host) = host.rsplit_once('@').unwrap_or(("", host));
+    // Often another one for ssh than for https.
+    let host = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    format!("{}/{path}", host.to_ascii_lowercase())
+}
+
 /// What is before the `@` of an address with `://`.
 fn login(remote: &str) -> Option<&str> {
     let (_, rest) = remote.split_once("://")?;
@@ -702,6 +721,24 @@ mod tests {
 
     fn setup(remote: &str, path: &str, secret: Option<&str>) -> Setup {
         Setup::new(remote, "main", path, secret).unwrap()
+    }
+
+    #[test]
+    fn the_same_repository() {
+        for remote in [
+            "https://git.example.org/me/files.git",
+            "http://me@Git.example.org:3000/me/files/",
+            "git@git.example.org:me/files.git",
+            "git.example.org:/me/files",
+            "ssh://git@git.example.org:2222/me/files.git",
+        ] {
+            assert_eq!(repository(remote), "git.example.org/me/files", "{remote}");
+        }
+        assert_eq!(repository("/srv/files.git"), "/srv/files.git");
+        assert_ne!(
+            repository("https://a.example/b"),
+            repository("https://a.example/c")
+        );
     }
 
     #[test]
