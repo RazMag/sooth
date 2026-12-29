@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use quadlet::ports::Port;
 
-use crate::{Cmd, Error, Result, Transport};
+use crate::{Cmd, Error, Output, Result, Transport};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Health {
@@ -65,11 +65,30 @@ done
         Ok(out.lines().map(str::to_string).collect())
     }
 
-    /// Downloads an image. The error is podman's own.
-    pub async fn pull(&self, image: &str) -> Result<()> {
+    /// The id of an image that is on the machine. `None` if there is none of that name.
+    pub async fn image_id(&self, image: &str) -> Result<Option<String>> {
+        let cmd = Cmd::program(&[
+            "podman",
+            "image",
+            "inspect",
+            "--format={{.Id}}",
+            "--",
+            image,
+        ]);
+        let out = self.output(cmd).await?;
+        Ok((out.code == 0).then(|| out.text().trim().to_string()))
+    }
+
+    /// Downloads an image, or what of it is new, and gives its id. The error is podman's own.
+    pub async fn pull(&self, image: &str) -> Result<String> {
         let cmd = Cmd::program(&["podman", "pull", "--quiet", "--", image]);
         let result = self.run(cmd.timeout(Duration::from_secs(30 * 60))).await;
-        result.map(|_| ()).map_err(|e| match e {
+        let id = |out: Output| {
+            let text = out.text();
+            let last = text.lines().next_back().unwrap_or_default();
+            last.trim().to_string()
+        };
+        result.map(id).map_err(|e| match e {
             // Everything before the last line is progress.
             Error::Failed {
                 what,

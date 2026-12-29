@@ -169,6 +169,25 @@ impl Machines {
         Ok(())
     }
 
+    /// Changes something else in the config. `check` gets what sooth would start with then,
+    /// which a variable can decide too.
+    pub(crate) async fn configure(
+        &self,
+        change: impl FnOnce(&str) -> anyhow::Result<String> + Send + 'static,
+        check: impl FnOnce(&Config) -> bool + Send + 'static,
+    ) -> Result<(), ApiError> {
+        let _changing = self.changing.lock().await;
+        self.write(move |text| {
+            let text = change(text)?;
+            ensure!(
+                check(&Config::of(&text)?),
+                "a variable that begins with SOOTH_ decides this"
+            );
+            Ok(text)
+        })
+        .await
+    }
+
     async fn write(
         &self,
         change: impl FnOnce(&str) -> anyhow::Result<String> + Send + 'static,

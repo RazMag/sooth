@@ -9,9 +9,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use host::activity::What;
 use host::alerts::{AlertState, Target, TargetKind};
 use host::backups::{BackupError, Job, Step};
+use host::check::Loaded;
 use host::files::{FilePath, Files, Revision, WriteError};
+use host::journal::last_words;
 use host::model::{LinkState, LiveUnit};
 use host::supplies::Supplies;
 use host::systemd::{Action, Active, Change, Systemd};
@@ -817,6 +820,74 @@ async fn logs() {
     assert_eq!(seen, ["one", "two", "three"]);
 
     unit.remove().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn what_happened_lately() {
+    let up = TestUnit::new("up", "[Service]\nExecStart=/bin/sleep 60\n").await;
+    let text = "[Service]\nExecStart=/bin/sh -c 'echo no room >&2; sleep 0.2; exit 3'\n\
+                Restart=on-failure\nRestartSec=1\n";
+    let broken = TestUnit::new("flaky", text).await;
+    let machine = &up.machine;
+    let systemd = Systemd::connect(machine).await.unwrap();
+    systemd.reload().await.unwrap();
+    let _ = systemd.act(&broken.service, Action::Start).await;
+    for action in [Action::Start, Action::Restart] {
+        systemd.act(&up.service, action).await.unwrap();
+    }
+    // Until it has failed a second time.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let log = machine.logs(&broken.service, 50).await.unwrap();
+    assert_eq!(last_words(&log), Some("no room"), "{log:#?}");
+    systemd.act(&broken.service, Action::Stop).await.unwrap();
+    systemd.act(&up.service, Action::Stop).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let events = machine.activity(&[&up.service, &broken.service]).await;
+    let events = events.unwrap();
+    let about = |service: &ServiceName| {
+        let mine = events.iter().filter(|e| e.service == *service);
+        mine.map(|e| e.what).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        about(&up.service),
+        [What::Started, What::Restarted, What::Stopped],
+        "{events:#?}"
+    );
+    let failed = events.iter().find(|e| e.what == What::Failed).unwrap();
+    assert_eq!(failed.service, broken.service);
+    assert_eq!(failed.result.as_deref(), Some("exit-code"));
+    assert!(failed.times > 1, "{failed:?}");
+    assert!(machine.activity(&[]).await.unwrap().is_empty());
+
+    up.remove().await;
+    broken.remove().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a machine"]
+async fn what_podman_made_of_it() {
+    let t = Folder::new().await;
+    // Systemd doesn't look into this folder, so it has none of these.
+    let name = format!("sooth-test-{}-bad.container", std::process::id());
+    let text = "[Container]\nImage=quay.io/x\nNoSuchKey=1\n";
+    t.files.write(&path(&name), text, None).await.unwrap();
+    let service = ServiceName::parse(&name.replace(".container", ".service")).unwrap();
+    let loaded = t.files.loaded(&service).await.unwrap();
+    let Loaded::Missing(said) = loaded else {
+        panic!("{loaded:?}");
+    };
+    assert!(said.iter().any(|m| m.contains("NoSuchKey")), "{said:?}");
+
+    let unit = TestUnit::new("made", "[Service]\nExecStart=/bin/true\n").await;
+    let loaded = t.files.loaded(&unit.service).await.unwrap();
+    let Loaded::Service(text) = loaded else {
+        panic!("{loaded:?}");
+    };
+    assert!(text.starts_with("# /") && text.contains("ExecStart=/bin/true"));
+    unit.remove().await;
+    t.remove().await;
 }
 
 #[tokio::test]

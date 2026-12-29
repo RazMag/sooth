@@ -1,6 +1,7 @@
 // What a container follows, and what podman's own updates did. No Svelte here.
 
 import type { ContainerImage, ImagePage, ImageUpdate, ImageUpdates, Machine, Series, SwitchStep, Unit, UpdateDone, Upgrade } from "./api/types.ts";
+import { isFilledIn, whyNotRenew } from "./renew.ts";
 
 /** `stuck` has a tag for one version though there is one that moves on, `manual` one that moves
  *  on but no updates, `auto` gets them by itself. */
@@ -28,12 +29,9 @@ export function shortImage(image: string): { name: string; tag: string | null } 
 export function following(unit: Unit, updates?: ImageUpdates): Following {
   const other = (note: string): Following => ({ group: "other", follow: [], note });
   const { runs, autoUpdate } = unit;
-  if (unit.syncs !== null) return other("Each sync downloads its newest version by itself.");
-  if (!runs) return other("Its files don't say which image it runs.");
-  if (runs.includes("@")) return other("It has one image for good, by its digest.");
-  if (!unit.imageFrom || runs.startsWith("localhost/")) return other("Its image is made on the machine.");
-  if (/[$%]/.test(runs) && !autoUpdate) return other("A variable decides which image it gets.");
-  const tag = shortImage(runs).tag!;
+  const why = whyNotRenew(unit);
+  if (why && !(autoUpdate && isFilledIn(why))) return other(why);
+  const tag = shortImage(runs!).tag!;
   const known = updates?.tags.find(({ file }) => file === unit.file);
   if (known && known.follow.length > 0) {
     const note = autoUpdate ? `Updates are on, but they only bring new builds of ${tag}.` : undefined;

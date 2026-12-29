@@ -75,6 +75,22 @@ export function whyNot(state: UnitState | null): string | undefined {
   return undefined;
 }
 
+/** Why a service failed, as systemd has it. */
+const RESULTS: Record<string, string> = {
+  "exit-code": "It ended with an error.",
+  signal: "It was killed.",
+  "core-dump": "It crashed.",
+  "oom-kill": "It was killed because there was no memory left.",
+  timeout: "It took too long to start or stop.",
+  watchdog: "It stopped answering.",
+  "start-limit-hit": "It failed too often in a short time, so systemd gave up.",
+  resources: "Systemd couldn't start it.",
+  dependency: "Something it needs didn't start.",
+};
+
+/** What isn't known stays as systemd has it. */
+export const whyFailed = (result: string) => RESULTS[result] ?? `Systemd says: ${result}.`;
+
 /** Once it has worked. */
 export const DONE: Record<Action, string> = {
   start: "Started",

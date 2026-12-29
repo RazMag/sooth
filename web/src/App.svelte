@@ -5,7 +5,6 @@
   import Login from "./pages/login/Login.svelte";
   import Machines from "./pages/machines/Machines.svelte";
   import Overview from "./pages/overview/Overview.svelte";
-  import Settings from "./pages/settings/Settings.svelte";
   import { router } from "./router.svelte.ts";
   import { machines } from "./state/machines.svelte.ts";
   import { session } from "./state/session.svelte.ts";
@@ -24,6 +23,8 @@
   const resources = $derived(router.page === "resources" ? import("./pages/resources/Resources.svelte") : undefined);
 
   const updates = $derived(router.page === "updates" ? import("./pages/updates/Updates.svelte") : undefined);
+
+  const settings = $derived(router.page === "settings" ? import("./pages/settings/Settings.svelte") : undefined);
 
   let jumping = $state(false);
   function key(event: KeyboardEvent) {
@@ -77,7 +78,12 @@
           <p class="mt-2">Can't load this page. Sooth may have been updated: load it anew.</p>
         {/await}
       {:else if router.page === "settings"}
-        <Settings />
+        {#await settings then page}
+          {#if page}<page.default />{/if}
+        {:catch}
+          <h1>{title}</h1>
+          <p class="mt-2">Can't load this page. Sooth may have been updated: load it anew.</p>
+        {/await}
       {:else}
         <h1>{title}</h1>
         <p class="mt-2 text-muted">There is nothing at this address.</p>

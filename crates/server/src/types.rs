@@ -114,6 +114,166 @@ pub(crate) struct ActionResult {
     pub problem: Option<ErrorBody>,
 }
 
+/// What systemd says about one unit, for whoever looks at it.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, ts(rename_all = "camelCase"))]
+pub(crate) struct UnitLook {
+    pub at_boot: AtBoot,
+    /// It's in its state since then, in milliseconds since 1970.
+    pub since: Option<u64>,
+    /// Why it failed, such as `exit-code`. Null if it didn't.
+    pub result: Option<String>,
+    /// The last line of its own in the log, if it failed.
+    pub said: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum AtBoot {
+    Yes,
+    No,
+    /// Its pod starts it.
+    WithPod,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SetAtBoot {
+    pub on: bool,
+}
+
+/// The service that podman made of a quadlet.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Generated {
+    /// Each file it's made of, below its path. Null if systemd has no such service.
+    pub text: Option<String>,
+    /// What podman says about the quadlet then.
+    pub said: Vec<String>,
+}
+
+/// Something that happened on a machine.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Happened {
+    /// In milliseconds since 1970. The last time, if it was several.
+    pub at: u64,
+    pub what: Happening,
+    /// The quadlet, or the folder that was synced.
+    pub name: String,
+    pub times: u32,
+    /// Whether it was started again after it had failed.
+    pub again: bool,
+    /// Why it failed, the image it was updated to, or the first line of a commit.
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Happening {
+    Started,
+    Stopped,
+    Restarted,
+    /// It did its work and ended.
+    Finished,
+    Failed,
+    /// Podman gave it a new image.
+    Updated,
+    /// Podman did, and then went back to the old one.
+    WentBack,
+    /// A commit arrived.
+    Synced,
+}
+
+/// Containers to get the newest build of their image for.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct RenewRequest {
+    pub units: Vec<UnitName>,
+}
+
+/// How far one of them is.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct RenewEvent {
+    pub machine: String,
+    pub file: String,
+    pub step: RenewStep,
+    /// Why it didn't get any further. Nothing more comes about it then.
+    pub problem: Option<ErrorBody>,
+}
+
+/// The first two are on the way, the others are how it ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum RenewStep {
+    Downloading,
+    Restarting,
+    /// It runs the new image.
+    Updated,
+    /// There is a new image, which it gets when it starts the next time.
+    Ready,
+    NothingNew,
+}
+
+/// How sooth itself is set up.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, ts(rename_all = "camelCase"))]
+pub(crate) struct Settings {
+    pub version: String,
+    /// Its `config.toml`.
+    pub config: String,
+    /// Where it listens.
+    pub address: String,
+    /// This machine's quadlet folder, if it isn't the usual one.
+    pub quadlets: Option<String>,
+    /// How long a login lasts without being used, in seconds.
+    pub idle: u64,
+    /// Whether browsers send the login over HTTPS only.
+    pub secure: bool,
+    /// For so many hours sooth goes by what a registry has said.
+    pub check_hours: u64,
+    pub author: Author,
+    /// Whether `author` is sooth's own setting, and not that of git.
+    pub own_author: bool,
+}
+
+/// Who commits are made as.
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct Author {
+    pub name: String,
+    pub email: String,
+}
+
+/// Null is what git has.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SetAuthor {
+    pub author: Option<Author>,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SetChecks {
+    pub hours: u64,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct SetPassword {
+    /// The one it is now.
+    pub old: String,
+    pub new: String,
+}
+
 /// What the units that were asked about take up now. Those that aren't up are
 /// left out.
 #[derive(Debug, Serialize)]
@@ -2195,7 +2355,21 @@ mod tests {
             SeriesCheck,
             SetUpdateTimer,
             WantedUpdates,
-            UpdateSuggestion
+            UpdateSuggestion,
+            UnitLook,
+            AtBoot,
+            SetAtBoot,
+            Generated,
+            Happened,
+            Happening,
+            RenewRequest,
+            RenewEvent,
+            RenewStep,
+            Settings,
+            Author,
+            SetAuthor,
+            SetChecks,
+            SetPassword
         );
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/api/types.ts");
         if std::env::var_os("UPDATE_TYPES").is_some() {

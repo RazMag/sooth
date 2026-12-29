@@ -1,7 +1,9 @@
 <script lang="ts">
   import type { Action } from "../../api/types.ts";
   import { actions, progress } from "../../state/actions.svelte.ts";
+  import { renewing } from "../../state/renewing.svelte.ts";
   import { edit } from "../../state/edit.svelte.ts";
+  import { progress as renewed, whyNotRenew } from "../../renew.ts";
   import { allowed } from "../../status.ts";
   import { syncedFolder } from "../../syncs.ts";
   import Button from "../../ui/Button.svelte";
@@ -26,6 +28,12 @@
 
   const batch = $derived(actions.batch);
   const said = $derived(batch ? progress(batch) : "");
+  const updatable = $derived(chosen.filter((one) => !whyNotRenew(one.unit) && !renewing.busy(at(one))).map(at));
+  const updating = $derived.by(() => {
+    if (!renewing.batch) return "";
+    const { units, over } = renewing.batch;
+    return renewed(units.map((unit) => (renewing.of(unit)?.problem ? "failed" : renewing.of(unit)?.step)), over);
+  });
   const editing = $derived(chosen.some((one) => edit.is(at(one))));
 
   const why = $derived(
@@ -39,6 +47,7 @@
   function clear() {
     selection.clear();
     actions.batch = undefined;
+    renewing.batch = undefined;
   }
 </script>
 
@@ -53,6 +62,7 @@
       <div class="mr-auto pl-1">
         <span class="font-bold">{chosen.length} selected</span>
         <span role="status" class={["ml-2", batch?.failed ? "text-bad" : "text-muted"]}>{said}</span>
+        <span role="status" class="ml-2 text-muted">{updating}</span>
       </div>
       {#each ACTIONS as { action, label } (action)}
         {const units = $derived(can(action).map(at))}
@@ -61,6 +71,13 @@
           {label}{units.length > 0 ? ` ${units.length}` : ""}
         </Button>
       {/each}
+      <Button
+        disabled={updatable.length === 0}
+        title="Downloads the newest images for their tags, and restarts those that run an older one"
+        onclick={() => renewing.start(updatable)}
+      >
+        Update{updatable.length > 0 ? ` ${updatable.length}` : ""}
+      </Button>
       <Button
         disabled={!!why}
         title={why}
@@ -73,6 +90,11 @@
     {#if batch?.problem}
       <div class="mt-3">
         <ProblemNotice title="Not all of them could be asked" problem={batch.problem} />
+      </div>
+    {/if}
+    {#if renewing.batch?.problem}
+      <div class="mt-3">
+        <ProblemNotice title="Nobody knows how all updates went" problem={renewing.batch.problem} />
       </div>
     {/if}
   </div>

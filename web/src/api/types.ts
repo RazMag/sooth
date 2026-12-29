@@ -1248,3 +1248,130 @@ wait: boolean, };
  * Like [`Suggestion`], but for this file, which can be that of an `.image`.
  */
 export type UpdateSuggestion = { file: string, text: string, hash: string, suggested: string, };
+
+/**
+ * What systemd says about one unit, for whoever looks at it.
+ */
+export type UnitLook = { atBoot: AtBoot, 
+/**
+ * It's in its state since then, in milliseconds since 1970.
+ */
+since: number | null, 
+/**
+ * Why it failed, such as `exit-code`. Null if it didn't.
+ */
+result: string | null, 
+/**
+ * The last line of its own in the log, if it failed.
+ */
+said: string | null, };
+
+export type AtBoot = "yes" | "no" | "withPod";
+
+export type SetAtBoot = { on: boolean, };
+
+/**
+ * The service that podman made of a quadlet.
+ */
+export type Generated = { 
+/**
+ * Each file it's made of, below its path. Null if systemd has no such service.
+ */
+text: string | null, 
+/**
+ * What podman says about the quadlet then.
+ */
+said: Array<string>, };
+
+/**
+ * Something that happened on a machine.
+ */
+export type Happened = { 
+/**
+ * In milliseconds since 1970. The last time, if it was several.
+ */
+at: number, what: Happening, 
+/**
+ * The quadlet, or the folder that was synced.
+ */
+name: string, times: number, 
+/**
+ * Whether it was started again after it had failed.
+ */
+again: boolean, 
+/**
+ * Why it failed, the image it was updated to, or the first line of a commit.
+ */
+detail: string | null, };
+
+export type Happening = "started" | "stopped" | "restarted" | "finished" | "failed" | "updated" | "wentBack" | "synced";
+
+/**
+ * Containers to get the newest build of their image for.
+ */
+export type RenewRequest = { units: Array<UnitName>, };
+
+/**
+ * How far one of them is.
+ */
+export type RenewEvent = { machine: string, file: string, step: RenewStep, 
+/**
+ * Why it didn't get any further. Nothing more comes about it then.
+ */
+problem: ApiError | null, };
+
+/**
+ * The first two are on the way, the others are how it ended.
+ */
+export type RenewStep = "downloading" | "restarting" | "updated" | "ready" | "nothingNew";
+
+/**
+ * How sooth itself is set up.
+ */
+export type Settings = { version: string, 
+/**
+ * Its `config.toml`.
+ */
+config: string, 
+/**
+ * Where it listens.
+ */
+address: string, 
+/**
+ * This machine's quadlet folder, if it isn't the usual one.
+ */
+quadlets: string | null, 
+/**
+ * How long a login lasts without being used, in seconds.
+ */
+idle: number, 
+/**
+ * Whether browsers send the login over HTTPS only.
+ */
+secure: boolean, 
+/**
+ * For so many hours sooth goes by what a registry has said.
+ */
+checkHours: number, author: Author, 
+/**
+ * Whether `author` is sooth's own setting, and not that of git.
+ */
+ownAuthor: boolean, };
+
+/**
+ * Who commits are made as.
+ */
+export type Author = { name: string, email: string, };
+
+/**
+ * Null is what git has.
+ */
+export type SetAuthor = { author: Author | null, };
+
+export type SetChecks = { hours: number, };
+
+export type SetPassword = { 
+/**
+ * The one it is now.
+ */
+old: string, new: string, };

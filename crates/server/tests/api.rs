@@ -117,6 +117,8 @@ async fn only_with_the_password() {
     for path in [
         "/api/events",
         "/api/session",
+        "/api/settings",
+        "/api/machines/local/activity",
         "/api/machines/local/secrets/value",
         "/api/machines/local/units/web.container",
         "/api/machines/local/units/web.container/logs",
@@ -586,6 +588,82 @@ async fn a_config_that_cannot_change() {
 }
 
 #[tokio::test]
+async fn settings_count_at_once() {
+    let server = Server::start();
+    let config = server.folder.path().join("config.toml");
+    let hash = hash_password("right").unwrap();
+    let before = format!("# mine\nauth_password_hash = \"{hash}\"\n");
+    std::fs::write(&config, &before).unwrap();
+    let (cookie, other) = (server.cookie().await, server.cookie().await);
+    let now = async || {
+        let answer = server.get("/api/settings", &cookie).await;
+        let body = answer.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice::<Value>(&body).unwrap()
+    };
+    let put = async |what: &str, body: Value| {
+        let path = format!("/api/settings/{what}");
+        server.send("PUT", &path, &cookie, body).await
+    };
+    let first = now().await;
+    assert_eq!(
+        (&first["checkHours"], &first["ownAuthor"]),
+        (&json!(6), &json!(false))
+    );
+    assert!(!first.to_string().contains("argon2"));
+
+    let me = json!({ "name": "Me", "email": "me@home" });
+    for (what, body) in [
+        ("checks", json!({ "hours": 24 })),
+        ("author", json!({ "author": me })),
+    ] {
+        assert_eq!(put(what, body).await.status(), StatusCode::NO_CONTENT);
+    }
+    let second = now().await;
+    assert_eq!(
+        (&second["checkHours"], &second["author"]),
+        (&json!(24), &me)
+    );
+    let nobody = json!({ "author": null });
+    assert_eq!(put("author", nobody).await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(now().await["ownAuthor"], false);
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert_eq!(
+        text,
+        format!("{before}\n[image_tags]\npoll_interval_secs = 86400\n")
+    );
+    for (what, body) in [
+        ("checks", json!({ "hours": 0 })),
+        ("author", json!({ "author": { "name": "<", "email": "a" } })),
+        ("password", json!({ "old": "right", "new": "short" })),
+    ] {
+        assert_eq!(error(put(what, body).await).await, is(400, "badRequest"));
+    }
+
+    let wrong = json!({ "old": "wrong", "new": "better than that" });
+    assert_eq!(
+        error(put("password", wrong).await).await,
+        is(401, "wrongPassword")
+    );
+    let new = json!({ "old": "right", "new": "better than that" });
+    assert_eq!(put("password", new).await.status(), StatusCode::NO_CONTENT);
+    // Whoever changed it stays logged in, and nobody else.
+    assert_eq!(
+        server.get("/api/session", &cookie).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let others = error(server.get("/api/session", &other).await).await;
+    assert_eq!(others, is(401, "notLoggedIn"));
+    assert_eq!(
+        error(server.log_in("right").await).await,
+        is(401, "wrongPassword")
+    );
+    let again = server.log_in("better than that").await;
+    assert_eq!(again.status(), StatusCode::NO_CONTENT);
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.starts_with("# mine\nauth_password_hash = \"$argon2") && !text.contains(&hash));
+}
+
+#[tokio::test]
 async fn trying_an_address() {
     let server = Server::start();
     let cookie = server.cookie().await;
@@ -617,6 +695,8 @@ async fn what_comes_from_git() {
         "/syncs/media-sync.container/access",
         "/commits/0123456789abcdef",
         "/units/web.container/history",
+        "/units/web.container/look",
+        "/units/web.container/generated",
     ] {
         let path = format!("{machine}{path}");
         assert_eq!(

@@ -102,6 +102,17 @@ impl Sessions {
         Some(session)
     }
 
+    /// Logs out everyone but this one.
+    pub(crate) fn end_others(&self, secret: &str) {
+        lock(&self.all).retain(|other, session| {
+            let stays = other == secret;
+            if !stays {
+                session.ended.cancel();
+            }
+            stays
+        });
+    }
+
     pub(crate) fn end(&self, secret: &str) {
         if let Some(session) = lock(&self.all).remove(secret) {
             session.ended.cancel();
@@ -196,8 +207,11 @@ mod tests {
         session.over().await;
         assert_eq!(now, Instant::now());
         assert!(sessions.find(&c).is_none());
-        sessions.begin();
+        let mine = sessions.begin();
         assert_eq!(lock(&sessions.all).len(), 1);
+        let other = sessions.find(&sessions.begin()).unwrap();
+        sessions.end_others(&mine);
+        assert!(other.is_over() && sessions.find(&mine).is_some());
     }
 
     #[tokio::test(start_paused = true)]

@@ -13,7 +13,7 @@ use host::files::{FilePath, Revision};
 use host::model::Snapshot;
 use quadlet::{FileName, FolderPath, QuadletFile};
 use sync::Failure;
-use sync::mirror::{Access, Entry, Mirror, MirrorError, make_key};
+use sync::mirror::{Access, Author, Entry, Mirror, MirrorError, make_key};
 use sync::setup::{self, Setup, setup_of};
 use tokio::sync::{OwnedMutexGuard, watch};
 
@@ -41,6 +41,8 @@ type Brought = Option<Result<Option<Failure>, (ErrorCode, String)>>;
 pub(crate) struct Repos {
     clones: PathBuf,
     logins: PathBuf,
+    /// `None` for what git has for the user.
+    author: Mutex<Option<Author>>,
     /// One at a time for each clone, by its name.
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// By machine and commit, for whoever asks how it went.
@@ -127,16 +129,19 @@ fn shown(path: &str, text: String) -> FileText {
 }
 
 impl Repos {
-    pub(crate) fn new(config: &Path) -> Self {
+    pub(crate) fn new(config: &Path, author: Option<Author>) -> Self {
         let clones = dirs::cache_dir().unwrap_or_default().join("sooth/git");
         let logins = config.parent().unwrap_or(Path::new("")).join("git");
-        Self::at(clones, logins)
+        let repos = Self::at(clones, logins);
+        repos.set_author(author);
+        repos
     }
 
     fn at(clones: PathBuf, logins: PathBuf) -> Self {
         Self {
             clones,
             logins,
+            author: Mutex::default(),
             turns: Mutex::default(),
             brought: Mutex::default(),
         }
@@ -175,7 +180,16 @@ impl Repos {
 
     fn mirror(&self, remote: &str) -> Mirror {
         let folder = self.clones.join(format!("{}.git", Self::name(remote)));
-        Mirror::new(folder, remote, self.access(remote))
+        Mirror::new(folder, remote, self.access(remote)).by(self.author())
+    }
+
+    pub(crate) fn author(&self) -> Option<Author> {
+        let author = self.author.lock();
+        author.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub(crate) fn set_author(&self, author: Option<Author>) {
+        *self.author.lock().unwrap_or_else(PoisonError::into_inner) = author;
     }
 
     /// The clone, for as long as one keeps the second one.

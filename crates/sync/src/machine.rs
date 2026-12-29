@@ -52,7 +52,7 @@ impl Machine for ThisMachine {
     }
 
     async fn pull(&self, image: &str) -> Result<()> {
-        self.outside.pull(image).await
+        self.outside.pull(image).await.map(|_| ())
     }
 
     async fn variables(&self) -> Result<BTreeMap<String, String>> {

@@ -1,9 +1,10 @@
-//! The HTTP API, login, config and the embedded interface, and in time self-update.
+//! The HTTP API, login, config and the embedded interface.
 //!
 //! Everything a page shows comes from the machines' live models: a request
 //! reads those and never waits for a machine. A library as well as the
 //! program, so that tests can call the [`router`].
 
+mod activity;
 mod alerts;
 mod api;
 mod auth;
@@ -16,9 +17,12 @@ mod error;
 mod events;
 mod folders;
 mod images;
+mod looks;
 mod machines;
+mod renew;
 mod repos;
 mod run;
+mod settings;
 mod ssh;
 mod supplies;
 mod switch;

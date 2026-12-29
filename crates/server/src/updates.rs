@@ -1,7 +1,7 @@
 //! New images: podman's own updates on each machine, and which tags there are.
 //!
 //! What registries say is kept in memory only. It's asked for when someone looks at
-//! it, and again after [`KEEP`].
+//! it, and again after the time that is in the settings.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -31,8 +31,9 @@ use crate::types::{
 };
 use crate::units::{Address, change, find};
 
-/// Registries don't like to be asked often, and most have a limit.
-const KEEP: Duration = Duration::from_secs(6 * 60 * 60);
+/// Registries don't like to be asked often, and most have a limit. So that is the least
+/// that can be set.
+pub(crate) const LEAST: u64 = 60 * 60;
 /// So many registries are asked at once.
 const AT_ONCE: usize = 4;
 
@@ -120,8 +121,9 @@ impl Found {
 }
 
 impl Known {
-    fn missing(&self, snapshot: &Snapshot, last: Option<u64>) -> Missing {
-        let is_new = |since: Instant| since.elapsed() < KEEP;
+    /// `keep` is for how long an answer counts.
+    fn missing(&self, snapshot: &Snapshot, last: Option<u64>, keep: Duration) -> Missing {
+        let is_new = |since: Instant| since.elapsed() < keep;
         let waiting = self.waiting.as_ref();
         let images = versions(snapshot).map(|(_, name, _)| name.to_string());
         Missing {
@@ -207,7 +209,7 @@ fn updating(snapshot: &Snapshot) -> BTreeSet<(String, String)> {
 }
 
 /// Only podman or systemd can fill them in.
-fn has_variables(name: &str) -> bool {
+pub(crate) fn has_variables(name: &str) -> bool {
     name.contains(['$', '%'])
 }
 
@@ -373,7 +375,10 @@ pub(crate) async fn read(
     let at = last.as_ref().map(|last| last.at);
     // Not while podman changes what would be found.
     if !running {
-        let mut missing = one.updates.known().missing(&snapshot, at);
+        let mut missing = one
+            .updates
+            .known()
+            .missing(&snapshot, at, app.settings.keep());
         missing.versions = one.updates.known().unknown(&snapshot, &images);
         check(&one, missing, at);
     }
@@ -445,7 +450,7 @@ pub(crate) async fn check_again(
     let last = one.machine.transport()?.last_update_run().await;
     let last = last.ok().flatten().map(|last| last.at);
     let snapshot = one.machine.snapshot();
-    let everything = Known::default().missing(&snapshot, last);
+    let everything = Known::default().missing(&snapshot, last, Duration::MAX);
     check(&one, everything, last);
     Ok(StatusCode::ACCEPTED)
 }
@@ -652,6 +657,8 @@ pub(crate) fn suggestion(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HOUR: Duration = Duration::from_secs(LEAST);
     use crate::testing::snapshot;
 
     fn suggested(
@@ -850,7 +857,7 @@ mod tests {
             ),
         ]);
         let mut known = Known::default();
-        let all = known.missing(&snapshot, None);
+        let all = known.missing(&snapshot, None, HOUR);
         assert!(all.waiting);
         assert_eq!(Vec::from_iter(all.images), ["quay.io/a:1.2"]);
         let since = Instant::now();
@@ -871,9 +878,9 @@ mod tests {
             of: updating(&snapshot),
             updates: updates::Updates::default(),
         });
-        assert_eq!(known.missing(&snapshot, Some(5)), Missing::default());
+        assert_eq!(known.missing(&snapshot, Some(5), HOUR), Missing::default());
         // Podman has been at it since.
-        assert!(known.missing(&snapshot, Some(6)).waiting);
+        assert!(known.missing(&snapshot, Some(6), HOUR).waiting);
 
         let tags = tags(&known, &snapshot);
         assert_eq!(tags.len(), 1);

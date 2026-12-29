@@ -47,6 +47,24 @@ impl Transport {
     }
 }
 
+/// What a service said last in its last run. That is usually why it failed. What systemd and podman say
+/// about it is left out: they only tell that it did. So is the container's id, which `podman run`
+/// prints in the service's name.
+pub fn last_words(lines: &[LogLine]) -> Option<&str> {
+    let run = lines.iter().rev().find_map(|line| line.run.as_deref());
+    // What a short-lived process says can be without it, so the order counts too.
+    let mut last = lines
+        .iter()
+        .rev()
+        .take_while(|line| line.run.is_none() || line.run.as_deref() == run);
+    let is_id = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    last.find_map(|line| {
+        let message = line.message.trim();
+        let own = !["systemd", "podman"].contains(&line.program.as_str());
+        (own && !message.is_empty() && !is_id(message)).then_some(message)
+    })
+}
+
 fn journalctl(service: &ServiceName, lines: u32, more: &[&str]) -> Cmd {
     let lines = format!("--lines={lines}");
     let unit = format!("--unit={service}");
@@ -117,6 +135,37 @@ mod tests {
     fn systemds_own_lines_belong_to_the_run_they_are_about() {
         let line = r#"{"__REALTIME_TIMESTAMP":"1","MESSAGE":"Started web","_SYSTEMD_INVOCATION_ID":"manager","USER_INVOCATION_ID":"r1"}"#;
         assert_eq!(read(line).unwrap().run.as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn the_last_words_are_its_own() {
+        let line = |program: &str, message: &str| LogLine {
+            time: 1,
+            run: None,
+            program: program.to_string(),
+            message: message.to_string(),
+        };
+        let log = [
+            line("web", "listening"),
+            line("web", "can't open /data"),
+            line("web", " "),
+            line("web", &"0a".repeat(32)),
+            line("podman", "container died"),
+            line("systemd", "web.service: Failed with result 'exit-code'."),
+        ];
+        assert_eq!(last_words(&log), Some("can't open /data"));
+        assert_eq!(last_words(&log[2..]), None);
+        // Another run failed for another reason, maybe.
+        let of = |run: &str, message: &str| LogLine {
+            run: Some(run.to_string()),
+            ..line("systemd", message)
+        };
+        let failed = "web.service: Failed with result 'exit-code'.";
+        let mut log = vec![line("web", "old"), of("r1", failed), of("r2", "Starting")];
+        log.push(of("r2", failed));
+        assert_eq!(last_words(&log), None);
+        log.insert(3, line("web", "new"));
+        assert_eq!(last_words(&log), Some("new"));
     }
 
     #[test]

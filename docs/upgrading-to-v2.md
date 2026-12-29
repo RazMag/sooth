@@ -13,7 +13,11 @@ You keep your password.
 | `bind_addr`, `auth_password_hash`, `cookie_secure`, `session_idle_timeout_secs` | Unchanged |
 | `log_filter` | Same form, other names: `sooth=debug` becomes `server=debug` |
 | `quadlet_dir` | Unchanged, for the machine sooth runs on |
-| `git_syncs`, `self_update`, `image_tags`, `github_token` | Ignored for now |
+| `image_tags` | Only `poll_interval_secs`: how old an answer of a registry may be before v2 asks again. At least an hour, and 6 hours if it isn't set. `enabled` is ignored |
+| `git_syncs`, `self_update`, `github_token` | Ignored for now |
+
+New: `[git]` with a `name` and an `email`, for the commits sooth makes. Without it they are
+git's own. This, the password and `poll_interval_secs` can be changed under **Settings**.
 
 New: other machines, reached over SSH. Nothing is installed on them.
 
