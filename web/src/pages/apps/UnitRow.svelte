@@ -1,6 +1,7 @@
 <script lang="ts">
   import { actions } from "../../state/actions.svelte.ts";
   import { clock } from "../../state/clock.svelte.ts";
+  import { renewing } from "../../state/renewing.svelte.ts";
   import { usage } from "../../state/usage.svelte.ts";
   import { router, unitHref } from "../../router.svelte.ts";
   import { missing } from "../../resources.ts";
@@ -12,6 +13,7 @@
   import ActionNotice from "./ActionNotice.svelte";
   import { filters } from "./filters.svelte.ts";
   import type { Listed } from "./groups.ts";
+  import RenewNotice from "./RenewNotice.svelte";
   import RowAction from "./RowAction.svelte";
   import { selection } from "./rows.svelte.ts";
 
@@ -124,5 +126,10 @@
     <td colspan={columns.count} class="px-4 pt-1 pb-3">
       <ActionNotice {address} logs={{ full: false }} />
     </td>
+  </tr>
+{/if}
+{#if !current && renewing.of(address)?.problem}
+  <tr>
+    <td colspan={columns.count} class="px-4 pt-1 pb-3"><RenewNotice {address} /></td>
   </tr>
 {/if}

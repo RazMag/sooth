@@ -11,6 +11,7 @@ import type {
   BackupEvent, BackupFolder, Backups, BackupStep, Brought, Check, CheckFile, CheckRequest, Committed, Conflict,
   Create, EnvFile, EnvFiles, ErrorCode, Event, FileText, GitSync, HostKey, ImageUpdate, ImageUpdates, InGit, Link,
   LinkProblem, LogEvent, LogLine, LogOut, LookInGit, Machine, MachineDefault, Move, Named, Problem, RegistryLogin,
+  Happened, Happening, RenewEvent, RenewRequest, RenewStep, SetAtBoot, SetAuthor, SetChecks, SetPassword, UnitLook,
   Remove, RemoveEnv, RemoveFile, RemoveFolder, RemoveSync, RenameFolder, Restore, Save, SaveFile, SetAlerts,
   SetGitAccess, SetSync, SettleEdits, SetUpdateTimer, SetValue, SshAddress, Suggestion, Supplies, Switch, SwitchEvent,
   SwitchRequest, SwitchStep, SyncKey, Tested, TrustKey, Unit, UnitDetails, UnitState, Update, UpdateSuggestion, Usage,
@@ -18,6 +19,8 @@ import type {
 } from "../src/api/types.ts";
 import { about, alertFiles, commit, copyOf, facts, offline, type MockMachine, type MockSupplies, type MockSync, type MockUnit, syncUnit, timerOf, IMAGES, NO_IMAGE, NO_TAGS, portsOf, type Scenario, SCENARIOS, TAGS, unit as newUnit, volumesOf } from "./data.ts";
 import { hashOf, Repos } from "./git.ts";
+import { atBoot, booting, generated, history, SETTINGS } from "./looks.ts";
+import { whyNotRenew } from "../src/renew.ts";
 import { APPS } from "../src/status.ts";
 
 const HOUR = 3_600_000;
@@ -117,12 +120,14 @@ class Journal {
 interface Live {
   tries: number;
   mock: MockMachine;
+  happened: Happened[];
   rev: number;
   journals: Map<string, Journal>;
 }
 
 const live = (mock: MockMachine): Live => ({
   mock,
+  happened: history(mock),
   tries: 0,
   rev: 1,
   journals: new Map(mock.units.map((unit) => [unit.file, new Journal(unit)])),
@@ -177,6 +182,52 @@ class Mock {
       };
     });
     return { type: "snapshot", machines };
+  }
+
+  settings = { ...SETTINGS };
+
+  /** What happened, the newest first. */
+  happened(id: string): Happened[] {
+    const { happened, mock } = this.#machines.find((one) => one.mock.id === id)!;
+    return happened.filter(({ name, what }) => what === "synced" || mock.units.some(({ file }) => file === name)).toSorted((a, b) => b.at - a.at);
+  }
+
+  #tell({ happened }: Live, { file, kind, syncs }: MockUnit, what: Happening, detail: string | null = null) {
+    if (APPS.includes(kind) && syncs === null) happened.push({ at: Date.now(), what, name: file, times: 1, again: false, detail });
+  }
+
+  look(id: string, unit: MockUnit): UnitLook {
+    const bad = unit.state?.active === "failed" || unit.state?.sub === "auto-restart";
+    const own = this.find(id, unit.file)!.journal.lines.filter(({ program }) => program !== "systemd");
+    return {
+      atBoot: atBoot(unit, this.machine(id)!.units),
+      since: bad ? (this.find(id, unit.file)!.journal.lines.at(-1)?.time ?? null) : null,
+      result: bad ? "exit-code" : null,
+      said: (bad && own.at(-1)?.message) || null,
+    };
+  }
+
+  /** What podman would have waiting is new, and the rest isn't. */
+  async renew(id: string, file: string, send: (event: RenewEvent) => void) {
+    const say = (step: RenewStep, code?: ErrorCode, message = "") =>
+      send({ machine: id, file, step, problem: code ? { code, message, details: null } : null });
+    const machine = this.machine(id)!;
+    const { unit } = this.find(id, file)!;
+    say("downloading");
+    await new Promise((done) => setTimeout(done, 1_800));
+    const why = whyNotRenew(sent(machine, unit));
+    if (why) return say("downloading", "badRequest", why);
+    if (unit.image?.startsWith(NO_TAGS)) {
+      return say("downloading", "machine", `podman pull failed: Error: initializing source docker://${unit.image}: reading manifest: unauthorized: authentication required`);
+    }
+    const waits = machine.updates?.waiting?.includes(file) || file === HOPELESS;
+    if (!waits) return say("nothingNew");
+    machine.updates = { ...machine.updates, waiting: machine.updates?.waiting?.filter((other) => other !== file) };
+    if (unit.state?.active !== "active" && unit.state?.active !== "failed") return say("ready");
+    say("restarting");
+    const problem = await this.act(id, file, "restart");
+    if (problem) say("restarting", "unitFailed", problem);
+    else say("updated");
   }
 
   readonly repos = new Repos();
@@ -551,12 +602,15 @@ class Mock {
     }
     if (action === "stop") {
       await become("inactive", "dead");
+      this.#tell(machine, unit, "stopped");
       return null;
     }
     if (!(await become("activating", "start", file === SLOW ? 20_000 : 1_500))) return null;
     journal.begin();
     this.#started.set(unit, Date.now());
-    if (!(await become("active", "running", 1_000)) || file !== HOPELESS) return null;
+    const worked = !(await become("active", "running", 1_000)) || file !== HOPELESS;
+    this.#tell(machine, unit, worked ? (up ? "restarted" : "started") : "failed", worked ? null : "exit-code");
+    if (worked) return null;
     journal.end(undefined, true);
     await become("failed", "failed");
     return "the service failed: exit-code";
@@ -1044,6 +1098,55 @@ async function answer(mock: Mock, request: IncomingMessage, response: ServerResp
     });
     await Promise.all(each);
     return response.end();
+  }
+
+  if (route === "GET /api/settings") return json(response, 200, mock.settings);
+  if (route.startsWith("PUT /api/settings/")) {
+    const body = JSON.parse(await read(request)) as SetPassword & SetChecks & SetAuthor;
+    await new Promise((done) => setTimeout(done, 500));
+    if (route.endsWith("/password") && body.old === "wrong") return refuse(response, 401, "wrongPassword", "that isn't the password");
+    if (route.endsWith("/checks")) mock.settings = { ...mock.settings, checkHours: body.hours };
+    if (route.endsWith("/author")) {
+      if (body.author && !body.author.email.includes("@")) {
+        return refuse(response, 400, "badRequest", "git needs a name and an email address, without < and >");
+      }
+      mock.settings = { ...mock.settings, author: body.author ?? SETTINGS.author, ownAuthor: body.author !== null };
+    }
+    return response.writeHead(204).end();
+  }
+
+  if (route === "POST /api/updates/renew") {
+    const { units } = JSON.parse(await read(request)) as RenewRequest;
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    const each = [...new Set(units.map(({ machine }) => machine))].map(async (id) => {
+      for (const { file } of units.filter(({ machine }) => machine === id)) {
+        await mock.renew(id, file, (event) => response.write(`data: ${JSON.stringify(event)}\n\n`));
+      }
+    });
+    await Promise.all(each);
+    return response.end();
+  }
+
+  const active = /^GET \/api\/machines\/([^/]+)\/activity$/.exec(route);
+  if (active) {
+    const id = decodeURIComponent(active[1]!);
+    if (mock.machine(id)?.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    await new Promise((done) => setTimeout(done, 300));
+    return json(response, 200, mock.happened(id));
+  }
+
+  const looked = /^(?:GET|POST) \/api\/machines\/([^/]+)\/units\/([^/]+)\/(look|generated|boot)$/.exec(route);
+  if (looked) {
+    const [id, name] = [looked[1]!, looked[2]!].map(decodeURIComponent) as [string, string];
+    const there = mock.find(id, name);
+    if (!there) return refuse(response, 404, "notFound", `there is no ${name} on ${id}`);
+    if (there.link.state !== "online") return refuse(response, 409, "offline", "this machine is offline");
+    await new Promise((done) => setTimeout(done, 200));
+    if (looked[3] === "look") return json(response, 200, mock.look(id, there.unit));
+    if (looked[3] === "generated") return json(response, 200, generated(there.unit));
+    const { on } = JSON.parse(await read(request)) as SetAtBoot;
+    const { text, hash } = detailsOf(there.unit);
+    return json(response, 200, { text, hash, suggested: booting(text, on) } satisfies Suggestion);
   }
 
   if (route === "POST /api/updates/switch") {

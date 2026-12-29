@@ -4,11 +4,13 @@
   import Minimize2 from "@lucide/svelte/icons/minimize-2";
   import X from "@lucide/svelte/icons/x";
   import { machineHref, router, unitHref, type UnitAddress } from "../../router.svelte.ts";
+  import { actions } from "../../state/actions.svelte.ts";
   import { clock } from "../../state/clock.svelte.ts";
   import { edit } from "../../state/edit.svelte.ts";
+  import { looking } from "../../state/looks.svelte.ts";
   import { machines } from "../../state/machines.svelte.ts";
   import { usage } from "../../state/usage.svelte.ts";
-  import { nameOf, unitStatus } from "../../status.ts";
+  import { isTrouble, nameOf, unitStatus } from "../../status.ts";
   import { syncedFolder } from "../../syncs.ts";
   import { STARTS } from "../../templates.ts";
   import { bytes, percent, shortPorts, uptime } from "../../usage.ts";
@@ -19,14 +21,17 @@
   import Notice from "../../ui/Notice.svelte";
   import Status from "../../ui/Status.svelte";
   import Tabs from "../../ui/Tabs.svelte";
+  import FailedNotice from "../FailedNotice.svelte";
   import MachineNotice from "../MachineNotice.svelte";
   import ActionNotice from "./ActionNotice.svelte";
   import DropInsTab from "./DropInsTab.svelte";
   import EnvTab from "./EnvTab.svelte";
   import FileActions from "./FileActions.svelte";
+  import GeneratedTab from "./GeneratedTab.svelte";
   import { filters } from "./filters.svelte.ts";
   import HistoryTab from "./HistoryTab.svelte";
   import LogsTab from "./LogsTab.svelte";
+  import RenewNotice from "./RenewNotice.svelte";
   import QuadletTab from "./QuadletTab.svelte";
   import UnitActions from "./UnitActions.svelte";
 
@@ -59,17 +64,26 @@
     ...(unit?.kind === "container" ? [{ id: "env", label: "Env file" }] : []),
     { id: "logs", label: "Logs" },
     { id: "drop-ins", label: unit?.dropIns.length ? `Drop-ins ${unit.dropIns.length}` : "Drop-ins" },
+    { id: "generated", label: "Generated" },
     ...(synced !== undefined ? [{ id: "history", label: "History" }] : []),
   ]);
   const tab = $derived(tabs.find(({ id }) => id === router.query.get("tab"))?.id ?? null);
   const up = $derived(!old && !!unit && STARTS.includes(unit.kind) && unit.state?.sub === "running");
   const now = $derived(usage.get(address));
+  const look = looking(() => (old ? undefined : unit), () => address.machine);
+  /** Why it isn't running, if that's so. */
+  const failure = $derived(!old && machine && unit && look.now?.result && isTrouble(machine, unit) ? look.now : undefined);
+  const BOOT = { yes: "Yes", no: "No", withPod: "With its pod" };
+  /** What a timer starts isn't meant to run all the time. */
+  const starts = $derived(!!unit && STARTS.includes(unit.kind) && unit.syncs === null);
   const facts = $derived([
     { label: "Machine", value: address.machine },
     { label: "Folder", value: unit?.folder || "None" },
     ...(unit?.pod ? [{ label: "Pod", value: nameOf(unit.pod) }] : []),
     ...(unit?.image ? [{ label: "Image", value: unit.image }] : []),
     ...(unit?.ports.length ? [{ label: "Ports", value: shortPorts(unit.ports) }] : []),
+    ...(starts && !old ? [{ label: "Starts at boot", value: look.now ? BOOT[look.now.atBoot] : "–" }] : []),
+    ...(unit?.autoUpdate ? [{ label: "Automatic updates", value: "On" }] : []),
     // Always there while it's up, or everything below would jump.
     ...(up ? [
       { label: "CPU", value: now?.cpu == null ? "–" : percent(now.cpu) },
@@ -113,10 +127,10 @@
   {#if machine && unit}
     <!-- Read out when it changes. -->
     <div class="mt-1" role="status"><Status {...unitStatus(unit)} {old} /></div>
-    <div class="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-      <UnitActions {address} state={unit.state} {away} />
+    <div class="mt-3 flex flex-wrap items-start gap-x-2 gap-y-2">
+      <div class="min-w-0 flex-1"><UnitActions {address} state={unit.state} {away} /></div>
       <!-- Anew for each, so that no dialog is left from another one. -->
-      {#key unitHref(address)}<FileActions {address} {machine} {unit} {away} {synced} />{/key}
+      {#key unitHref(address)}<FileActions {address} {machine} {unit} {away} {synced} atBoot={starts ? look.now?.atBoot : undefined} />{/key}
     </div>
     {#if synced !== undefined || unit.syncs !== null}
       <p class="mt-3">
@@ -124,7 +138,11 @@
         <a href={machineHref(address.machine, "syncs")} class="font-medium text-accent hover:underline">Git syncs</a>
       </p>
     {/if}
-    <div class="mt-3 empty:hidden"><ActionNotice {address} logs={tab === "logs" ? undefined : { full }} /></div>
+    <div class="mt-3 empty:hidden">{#if !(failure && actions.failedItself(address))}<ActionNotice {address} logs={tab === "logs" ? undefined : { full }} />{/if}</div>
+    <div class="mt-3 empty:hidden"><RenewNotice {address} /></div>
+    {#if failure}
+      <div class="mt-3 empty:hidden"><FailedNotice {address} look={failure} href={tab === "logs" ? undefined : filters.unit(address, { tab: "logs", full })} /></div>
+    {/if}
     {#key unitHref(address)}<div class="mt-4" {@attach usage.watch(address)}><Facts {facts} /></div>{/key}
     <div class="mt-4">
       <Tabs
@@ -143,6 +161,8 @@
           <LogsTab machine={address.machine} file={address.file} {online} />
         {:else if tab === "history"}
           <HistoryTab {address} {unit} online={!old} />
+        {:else if tab === "generated"}
+          <GeneratedTab {address} {unit} online={!old} />
         {:else if tab === "env"}
           <EnvTab {address} {unit} online={!old} {synced} />
         {:else if tab === "drop-ins"}

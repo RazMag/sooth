@@ -3,6 +3,7 @@ import { isLoggedIn, logOut, Problem } from "../api/client.ts";
 import { actions } from "./actions.svelte.ts";
 import { jobs } from "./backups.svelte.ts";
 import { syncRuns } from "./syncs.svelte.ts";
+import { renewing } from "./renewing.svelte.ts";
 import { switching } from "./switching.svelte.ts";
 import { edit } from "./edit.svelte.ts";
 import { machines } from "./machines.svelte.ts";
@@ -36,6 +37,7 @@ class Session {
   #over() {
     actions.forget();
     switching.forget();
+    renewing.forget();
     jobs.forget();
     syncRuns.forget();
     commits.forget();

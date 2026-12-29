@@ -51,6 +51,12 @@ class Actions {
     return this.#failures.get(unitHref(unit));
   }
 
+  /** The unit did what was asked and then failed. Where it says why it failed, that's enough. */
+  failedItself(unit: UnitAddress): boolean {
+    const problem = this.failure(unit)?.problem;
+    return problem instanceof Problem && problem.code === "unitFailed";
+  }
+
   dismiss(unit: UnitAddress) {
     this.#failures.delete(unitHref(unit));
   }

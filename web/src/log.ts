@@ -18,12 +18,14 @@ const KEPT = 2_000;
 // Colours and other things for a terminal.
 const ESCAPES = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\^_])/g;
 
+export const plain = (text: string): string => text.replace(ESCAPES, "");
+
 export function append(lines: Line[], more: LogLine[]): Line[] {
   const next = (lines.at(-1)?.id ?? -1) + 1;
   const added = more.map((line, i) => ({
     ...line,
     id: next + i,
-    message: line.message.replace(ESCAPES, ""),
+    message: plain(line.message),
   }));
   return [...lines, ...added].slice(-KEPT);
 }

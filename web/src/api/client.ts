@@ -11,6 +11,7 @@ import type {
   Alerts,
   AlertTarget,
   Answers,
+  Author,
   ApiError,
   BackUp,
   BackupEvent,
@@ -27,7 +28,9 @@ import type {
   ErrorCode,
   GitAccess,
   GitChange,
+  Generated,
   GitSync,
+  Happened,
   HostKey,
   ImageUpdates,
   InGit,
@@ -45,6 +48,8 @@ import type {
   RemoveFile,
   RemoveFolder,
   RemoveSync,
+  RenewEvent,
+  RenewRequest,
   RenameFolder,
   Restore,
   Save,
@@ -52,8 +57,13 @@ import type {
   SecretValue,
   SeriesCheck,
   SetAlerts,
+  SetAtBoot,
+  SetAuthor,
+  SetChecks,
+  SetPassword,
   SetGitAccess,
   SetSync,
+  Settings,
   SettleEdits,
   SetUpdateTimer,
   SetValue,
@@ -68,6 +78,7 @@ import type {
   Timer,
   TrustKey,
   UnitDetails,
+  UnitLook,
   UnitName,
   UpdateSuggestion,
   Usage,
@@ -152,6 +163,26 @@ export async function suggestAnswer(machine: string, file: string, port: string,
 /** Fails with `exists` if the name is taken. */
 export const createUnit = (machine: string, unit: Create) =>
   change("POST", `${machinePath(machine)}/units`, unit);
+
+/** What systemd says about it now. */
+export async function lookAt(machine: string, file: string): Promise<UnitLook> {
+  return (await call("GET", `${unitPath(machine, file)}/look`)).json();
+}
+
+/** The service that podman made of a quadlet. */
+export async function generatedService(machine: string, file: string): Promise<Generated> {
+  return (await call("GET", `${unitPath(machine, file)}/generated`)).json();
+}
+
+/** A quadlet, and what it would be if it started at boot, or didn't. Writes nothing. */
+export async function suggestAtBoot(machine: string, file: string, on: boolean): Promise<Suggestion> {
+  return (await call("POST", `${unitPath(machine, file)}/boot`, { on } satisfies SetAtBoot)).json();
+}
+
+/** What happened on a machine in the last days, the newest first. */
+export async function machineActivity(machine: string): Promise<Happened[]> {
+  return (await call("GET", `${machinePath(machine)}/activity`)).json();
+}
 
 export const moveUnit = (machine: string, file: string, folder: string, hash: string, message?: string) =>
   change("POST", `${unitPath(machine, file)}/move`, { folder, hash, message } satisfies Move);
@@ -288,6 +319,11 @@ export async function* switchImages(switches: Switch[]): AsyncGenerator<SwitchEv
   yield* messages<SwitchEvent>(await call("POST", "/api/updates/switch", { switches } satisfies SwitchRequest));
 }
 
+/** Gets the newest build of their images, and restarts those that run an older one. */
+export async function* renewImages(units: UnitName[]): AsyncGenerator<RenewEvent> {
+  yield* messages<RenewEvent>(await call("POST", "/api/updates/renew", { units } satisfies RenewRequest));
+}
+
 /** A machine's backups of volumes. */
 export async function machineBackups(machine: string): Promise<Backups> {
   return (await call("GET", `${machinePath(machine)}/backups`)).json();
@@ -387,6 +423,20 @@ export const reconnect = (machine: string) =>
 
 export const logIn = (password: string) => call("POST", "/api/session", { password });
 export const logOut = () => call("DELETE", "/api/session");
+
+export async function settings(): Promise<Settings> {
+  return (await call("GET", "/api/settings")).json();
+}
+
+/** Logs out all other browsers. Fails with `wrongPassword` if `old` isn't it. */
+export const setPassword = (old: string, password: string) =>
+  call("PUT", "/api/settings/password", { old, new: password } satisfies SetPassword);
+
+/** For how many hours sooth goes by what a registry has said. */
+export const setChecks = (hours: number) => call("PUT", "/api/settings/checks", { hours } satisfies SetChecks);
+
+/** Who commits are made as. Null is what git has. */
+export const setAuthor = (author: Author | null) => call("PUT", "/api/settings/author", { author } satisfies SetAuthor);
 
 /** Waits until the machine has a commit, or says why it hasn't. Null if all is well. */
 export async function broughtCommit(machine: string, commit: string): Promise<SyncFailure | null> {
