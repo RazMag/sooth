@@ -17,6 +17,7 @@
   import ProblemNotice from "./ProblemNotice.svelte";
   import { finish, type Saved } from "./saving.ts";
   import SavedNotice from "./SavedNotice.svelte";
+  import SharedHint from "./SharedHint.svelte";
 
   interface Props {
     address: UnitAddress;
@@ -101,7 +102,7 @@
   async function remove(one: DropIn) {
     const { path, hash } = one;
     const commit = await removeFile(address.machine, { path, hash, message: inGit(one) ? message : undefined });
-    if (commit) void commits.follow(address.machine, commit);
+    if (commit) commits.follow(commit);
     saved = { restart: false, commit };
   }
 
@@ -127,7 +128,7 @@
   {#if failed}
     <LoadProblem title="Can't show the drop-ins" problem={failed} again={() => attempt++} />
   {/if}
-  <SavedNotice {saved} {unit} machine={address.machine} />
+  <SavedNotice {saved} {unit} />
   {#if making}
     {@render editor(making.path)}
   {/if}
@@ -199,6 +200,9 @@
       The file <span class="font-mono text-label wrap-anywhere">{one.path}</span> is removed from {inGit(one) ? `the repository, and then from ${address.machine}.` : `${address.machine}. This can't be undone.`}
     </p>
     {#if one.shared}<p>It applies to {others(one.path)}, not only to {name}.</p>{/if}
-    {#if inGit(one)}<MessageField bind:value={message} />{/if}
+    {#if inGit(one)}
+      <SharedHint machine={address.machine} path={one.path} done="deleted" />
+      <MessageField bind:value={message} />
+    {/if}
   </ConfirmDialog>
 {/if}

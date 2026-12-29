@@ -94,7 +94,7 @@
   {#if failed}
     <LoadProblem title="Can't show the env file" problem={failed} again={() => attempt++} />
   {/if}
-  <SavedNotice {saved} {unit} machine={address.machine} />
+  <SavedNotice {saved} {unit} />
   {#if synced !== undefined && found && found.files.length > 0}
     <p class="max-w-150 text-label text-muted">
       The folder {synced} comes from git. An env file that is in the repository is committed when you change it. One that

@@ -239,7 +239,7 @@ fails if the generated file is out of date.
 | `PUT /api/machines/{m}/updates/timer`, `POST .../updates/check`, `POST .../updates/run` | Turn podman's timer on or off; ask the registries again; update now. The last two go on in the background |
 | `GET .../units/{file}/series?tag=…` | Whether that tag is the same image as the newest version it covers |
 | `POST .../units/{file}/updates` | What a container's quadlet, or its `.image`, would be with another tag, or with automatic updates on or off. For the editor: writes nothing |
-| `POST /api/updates/switch` | Another tag for containers on several machines: downloads the image, writes the file, restarts. An event stream says how far each one is |
+| `POST /api/updates/switch` | Another tag for containers on several machines: downloads the image, writes the file, restarts. If the file comes from git it's one commit, once all of them are prepared. An event stream says how far each one is |
 | `POST /api/updates/renew` | The newest build of their images for several containers, without another tag. Restarts those that run an older one. An event stream says how far each one is |
 | `GET /api/settings` | Sooth's version and how it is set up, without the password's hash |
 | `PUT /api/settings/password`, `.../checks`, `.../author` | Another password, which logs out all other browsers; how old an answer of a registry may be; who commits are from. They count at once and are written to `config.toml`. Refused if a `SOOTH_` variable would win at the next start |
@@ -247,8 +247,8 @@ fails if the generated file is out of date.
 | `PUT`, `DELETE .../syncs/{file}`, `POST .../syncs/{file}/run` | Change a sync or its schedule; remove it, with its containers if wanted; sync now |
 | `GET`, `POST .../syncs/{file}/edits` | What was changed on the machine, with both versions; commit or discard it. `conflict` if it isn't what was looked at any more |
 | `GET`, `PUT .../syncs/{file}/access` | Whether sooth can push there; make a key for it, take a token, or forget them. The token never comes back |
-| `POST /api/machines/{m}/commits/look` | A file as the repository has it now, and whether sooth could push |
-| `GET /api/machines/{m}/commits/{commit}` | How bringing that commit to the machine went. 202 if it takes longer than 45 s: ask again |
+| `POST /api/machines/{m}/commits/look` | A file as the repository has it now, whether sooth could push, and which other folders have the same file |
+| `GET .../syncs/{file}/commits/{commit}` | How bringing that commit to this folder went. 202 if it takes longer than 45 s: ask again. A change to a file from git answers with the commit and all folders that get it |
 | `GET .../units/{file}/history` | The commits that changed a quadlet, with the text before and after |
 | `POST .../syncs/key` | The public half of a key that is a podman secret. Makes a new one if asked to. The other half never leaves the machine |
 
@@ -435,9 +435,16 @@ user, so the guide says to protect the branch it follows.
 3. If someone else has pushed, the change is made again on top of theirs, up to three
    times. If they have changed the same file, that's a conflict and both versions are
    shown. Lines are never merged, and nothing is ever forced.
-4. sooth has the machine whose file was edited sync, and shows how that went. No machine
-   changes until the push has succeeded. Others that use the folder follow by their timer,
-   until sooth knows which they are.
+4. sooth has every machine that uses the file sync, all at the same time, and shows how
+   that went on each. No machine changes until the push has succeeded. The review says
+   beforehand who changes too. Seen while building it:
+   - It's the same repository if server and path are the same, whether the address is one
+     for SSH or for HTTPS, and with or without `.git`. The branch has to be the same too.
+   - A folder uses a file if it's in there or behind one of its links, such as
+     `../shared/web.container`. Deleting or moving a link is only about the link.
+   - A folder that is only synced when someone asks isn't synced for this either. Only the
+     one where the edit was made is.
+   - A machine that is offline gets the commit with its own timer, once it's running.
 5. systemd ignores a start request while that sync is already running, and the
    running one may have fetched before the push. So sooth waits for it to finish,
    compares the machine's commit with the pushed one, and starts it again if they
@@ -483,6 +490,9 @@ write access. This isn't the machine's own key, which only has to read.
   - A tag that no series goes on from also gets the later versions of its own major one.
   - Containers on several machines are switched at the same time, those of one machine
     one after the other. If the download fails nothing is changed.
+  - If the file comes from git, the other machines that use it switch with the same commit.
+    So all that were chosen download and back up first. If one of them can't, none is
+    switched. Those that weren't chosen switch too, without a backup, and the dialog says so.
   - Labels can hold any address, so only repositories on known sites become a link to
     their releases. Otherwise the link goes to the image's page at its registry.
 - **Volume backup** is offered before a major switch, and available for any volume at
@@ -756,8 +766,10 @@ across two machines.
 - [x] Setting it up in sooth: quadlet, timer, key, state and "Sync now" for each machine.
 - [x] Edit, commit, push, apply; conflicts; changes made on a machine; history.
       Tried with real podman and a repository over SSH, logging in with a key made by sooth.
-- [ ] One repository serving several machines: after a push, sync all that use the folder.
-      Postponed: what was left of the interface came first, in the next section.
+- [x] One repository serving several machines: after a push, sync all that use the file.
+      Tried with two systemds that have their own podman, one over each of two SSH servers:
+      an edit through links, a folder without a timer, a machine that is offline, a commit that
+      podman rejects, and a new version for both, also when one of them couldn't be prepared.
 
 **Done when** an edit in sooth reaches two machines through git, a push from
 elsewhere arrives with sooth stopped, and a broken quadlet pushed from elsewhere

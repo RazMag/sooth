@@ -693,7 +693,7 @@ async fn what_comes_from_git() {
     for path in [
         "/syncs/media-sync.container/edits",
         "/syncs/media-sync.container/access",
-        "/commits/0123456789abcdef",
+        "/syncs/media-sync.container/commits/0123456789abcdef",
         "/units/web.container/history",
         "/units/web.container/look",
         "/units/web.container/generated",

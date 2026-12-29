@@ -442,9 +442,20 @@ const nasSyncs = (): MockSync[] => [
   },
 ];
 
+/** A folder that several machines have from the same repository. */
+const sharedSync = (at?: string): MockSync => ({
+  file: "shared-sync.container", folder: "shared", remote: "git@git.example.org:me/quadlets.git", branch: "main", path: "shared",
+  secret: "infra-sync-key", commit: commit("4f2c9ab", "Give the proxy more memory", 5), failures: [], ...(at && { at }),
+});
+const sharedUnits = (sync: MockSync): MockUnit[] => [
+  syncUnit(sync),
+  unit("shared/whoami.container", "docker.io/library/caddy:2"),
+  unit("shared/uptime.container", "docker.io/example/uptime:1"),
+];
+
 /** Every state, and every kind of log. */
 function nas(): MockMachine {
-  const syncs = nasSyncs();
+  const syncs = [...nasSyncs(), sharedSync(EVERY_5)];
   return {
     syncs,
     id: "nas",
@@ -504,7 +515,8 @@ function nas(): MockMachine {
       "cloud/redis.env": "REDIS_PASSWORD=made-up\n=nothing\n",
     },
     units: [
-      ...syncs.map(syncUnit),
+      ...nasSyncs().map(syncUnit),
+      ...sharedUnits(sharedSync(EVERY_5)),
       unit("infra/proxy.container", "docker.io/library/traefik:3", { log: "chatty" }),
       unit("infra/proxy.network", null),
       unit("infra/internal/registry.container", "docker.io/library/registry:3"),
@@ -587,7 +599,9 @@ function nas(): MockMachine {
 }
 
 function vps(): MockMachine {
+  const sync = sharedSync(EVERY_5);
   return {
+    syncs: [sync],
     id: "vps",
     link: { state: "online" },
     facts: facts("vps", { system: "Fedora CoreOS 43", podman: "5.7.0", systemd: "258", selinux: true }),
@@ -598,6 +612,7 @@ function vps(): MockMachine {
       logins: [{ registry: "ghcr.io", user: "me", session: true, saved: true }],
     },
     units: [
+      ...sharedUnits(sync),
       unit("web/website.container", "ghcr.io/example/website:3", {
         log: "chatty",
         text: having("ghcr.io/example/website:3", "AutoUpdate=registry"),
@@ -613,11 +628,14 @@ function vps(): MockMachine {
 }
 
 function laptop(): MockMachine {
+  const sync = sharedSync(EVERY_5);
   return {
+    syncs: [sync],
     id: "laptop",
     link: offline("unreachable", "can't reach the machine: ssh: connect to host laptop port 22: No route to host", 50),
     facts: facts("laptop", { system: "Arch Linux", podman: "5.7.0", linger: false }),
     units: [
+      ...sharedUnits(sync),
       unit("dev/gitea.container", "docker.io/gitea/gitea:1"),
       unit("dev/runner.container", "docker.io/gitea/act_runner:0.2", { state: FAILED }),
     ],
@@ -680,7 +698,7 @@ export const SCENARIOS = {
       ...never("bare", "missingProgram", "systemd-stdio-bridge is missing on this machine"),
       solved: facts("bare"),
     },
-    { id: "strict", link: { state: "online" }, facts: facts("strict", { linger: false }), units: [], timers: timers().slice(3), updates: { missing: true }, alerts: { state: "incomplete", to: { kind: "webhook", host: "wrong.example.org", token: true }, curl: true } },
+    { id: "strict", link: { state: "online" }, facts: facts("strict", { linger: false }), syncs: [sharedSync()], units: sharedUnits(sharedSync()), timers: timers().slice(3), updates: { missing: true }, alerts: { state: "incomplete", to: { kind: "webhook", host: "wrong.example.org", token: true }, curl: true } },
     never("odd", "other", "systemd took longer than 30 s"),
     {
       id: "no-podman",

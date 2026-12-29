@@ -1,6 +1,6 @@
 <script lang="ts">
   import { localEdits, settleEdits } from "../../api/client.ts";
-  import type { GitSync, LocalEdit } from "../../api/types.ts";
+  import type { Committed, GitSync, GitTarget, LocalEdit } from "../../api/types.ts";
   import { diff } from "../../diff.ts";
   import { plural } from "../../status.ts";
   import Button from "../../ui/Button.svelte";
@@ -10,6 +10,7 @@
   import LoadProblem from "../apps/LoadProblem.svelte";
   import MessageField from "../apps/MessageField.svelte";
   import ProblemNotice from "../apps/ProblemNotice.svelte";
+  import { list, nameIn } from "../apps/shared.ts";
 
   interface Props {
     machine: string;
@@ -19,11 +20,13 @@
     /** Reads anew how the sync is. */
     reload: () => Promise<void>;
     /** Has the page show how it goes on: this one is gone as soon as nothing is in the way any more. */
-    committed: (commit: string) => void;
+    committed: (commit: Committed) => void;
   }
   let { machine, sync, old, reload, committed }: Props = $props();
 
   let edits = $state.raw<LocalEdit[]>();
+  /** Who gets them too. */
+  let shared = $state.raw<GitTarget[]>([]);
   let failed = $state.raw<Error>();
   let problem = $state.raw<Error>();
   let busy = $state(false);
@@ -40,7 +43,9 @@
 
   async function look() {
     try {
-      edits = await localEdits(machine, sync.file);
+      const found = await localEdits(machine, sync.file);
+      edits = found.files;
+      shared = found.shared;
       failed = undefined;
     } catch (e) {
       failed = e as Error;
@@ -89,6 +94,7 @@
       {:else if binary}
         <p>Sooth can only commit text. Commit this another way, or discard it.</p>
       {:else}
+        {#if shared.length > 0}<p>If you commit it, {list(shared.map((one) => nameIn(one, [...shared, { machine, sync: sync.file, folder: sync.folder }])))} {shared.length === 1 ? "gets" : "get"} it too.</p>{/if}
         <MessageField bind:value={() => message, (to) => (typed = to)} />
       {/if}
       {#if problem}<ProblemNotice title="Can't commit it" {problem} />{/if}

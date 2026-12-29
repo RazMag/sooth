@@ -5,11 +5,12 @@
 //! Git here is the user's own, with their name, their keys and their logins, unless
 //! there is an [`Access`] just for this repository.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use host::syncs::is_or_is_in;
 use tokio::process::Command;
 
 use crate::git::{Ended, GitError, ended, program, quoted, run};
@@ -268,9 +269,14 @@ impl Mirror {
         Ok(mode.zip(id).map(|(m, i)| (m.to_string(), i.to_string())))
     }
 
-    /// The file at a path. Links on the way are followed, and so is the last one if
-    /// it's about what is `behind` it.
-    pub async fn entry(&self, commit: &str, path: &str, behind: bool) -> Result<Entry> {
+    /// Where a path leads, with mode and id of what is there. Links on the way are
+    /// followed, and so is the last one if it's about what is `behind` it.
+    async fn follow(
+        &self,
+        commit: &str,
+        path: &str,
+        behind: bool,
+    ) -> Result<(String, Option<(String, String)>)> {
         let outside = || MirrorError::Outside(path.to_string());
         let mut left: VecDeque<_> = path.split('/').map(str::to_string).collect();
         let mut place: Vec<String> = Vec::new();
@@ -301,7 +307,12 @@ impl Mirror {
                 }
             }
         }
-        let path = place.join("/");
+        Ok((place.join("/"), found))
+    }
+
+    /// The file at a path. The same goes for links as in [`Self::follow`].
+    pub async fn entry(&self, commit: &str, path: &str, behind: bool) -> Result<Entry> {
+        let (path, found) = self.follow(commit, path, behind).await?;
         let Some((mode, id)) = found.filter(|(mode, _)| mode != "040000") else {
             let mode = "100644".to_string();
             return Ok(Entry {
@@ -319,6 +330,51 @@ impl Mirror {
             text: Some(text),
             mode,
         })
+    }
+
+    /// Whether a folder has any of these files, in itself or behind a link. All of the
+    /// repository if it's empty.
+    pub async fn uses(&self, commit: &str, folder: &str, files: &[String]) -> Result<bool> {
+        let mut seen = BTreeSet::new();
+        let mut left = vec![folder.to_string()];
+        while let Some(next) = left.pop() {
+            let place = match self.follow(commit, &next, true).await {
+                Ok((place, _)) => place,
+                // Whatever is there, it isn't one of the files.
+                Err(MirrorError::Outside(_)) => continue,
+                Err(why) => return Err(why),
+            };
+            if place.is_empty() || files.iter().any(|file| is_or_is_in(file, &place)) {
+                return Ok(true);
+            }
+            if seen.insert(place.clone()) {
+                left.extend(self.links(commit, &place).await?);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Where the links in a folder lead.
+    async fn links(&self, commit: &str, folder: &str) -> Result<Vec<String>> {
+        let out = self
+            .git(&["ls-tree", "-r", "-z", "--full-tree", commit, "--", folder])
+            .await?;
+        let out = String::from_utf8_lossy(&out).into_owned();
+        let mut links = Vec::new();
+        for line in out.split('\0') {
+            let Some((about, path)) = line.split_once('\t') else {
+                continue;
+            };
+            let Some(id) = about.strip_prefix("120000 blob ") else {
+                continue;
+            };
+            let to = text(self.git(&["cat-file", "blob", id]).await?);
+            if !to.starts_with('/') {
+                let (parent, _) = path.rsplit_once('/').unwrap_or_default();
+                links.push(format!("{parent}/{to}"));
+            }
+        }
+        Ok(links)
     }
 
     /// Makes a commit on top of another one. Each file gets this text, or goes. Without
@@ -562,6 +618,47 @@ mod tests {
         assert_eq!(behind.unwrap().path, "shared/db.container");
         let link = mirror.entry(&tip, "shared/also.container", false).await;
         assert_eq!(link.unwrap().text.as_deref(), Some("db.container"));
+    }
+
+    #[tokio::test]
+    async fn who_uses_a_file() {
+        let files = [
+            ("shared/db.container", "1"),
+            ("shared/web/web.container", "1"),
+            ("machines/nas/own.container", "1"),
+            ("machines/nas2/own.container", "1"),
+            ("machines/round/own.container", "1"),
+        ];
+        let (origin, _home, mirror, _) = place(&files).await;
+        origin.link("../../shared/web", "machines/nas/web");
+        origin.link("../nas/web/web.container", "machines/nas2/also.container");
+        origin.link("../round", "machines/round/round");
+        origin.link("/shared", "machines/round/shared");
+        origin.link("machines/nas2", "box");
+        let tip = Origin::commit_all(&origin.folder());
+        mirror.fetch("main").await.unwrap();
+        let who = async |file: &str| {
+            let mut users = Vec::new();
+            let file = [file.to_string()];
+            for folder in ["", "machines/nas", "machines/nas2", "machines/round", "box"] {
+                let uses = mirror.uses(&tip, folder, &file);
+                if uses.await.unwrap() {
+                    users.push(folder);
+                }
+            }
+            users
+        };
+        assert_eq!(who("shared/db.container").await, [""]);
+        let all = ["", "machines/nas", "machines/nas2", "box"];
+        assert_eq!(who("shared/web/web.container").await, all);
+        assert_eq!(
+            who("machines/nas/own.container").await,
+            ["", "machines/nas"]
+        );
+        // One that is to be new there.
+        assert_eq!(who("shared/web/new.container").await, ["", "machines/nas"]);
+        let new = ["other/x.container".to_string()];
+        assert!(mirror.uses(&tip, "other", &new).await.unwrap());
     }
 
     #[test]

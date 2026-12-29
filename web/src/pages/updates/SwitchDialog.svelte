@@ -10,6 +10,8 @@
   import Diff from "../../ui/Diff.svelte";
   import Select from "../../ui/Select.svelte";
   import ProblemNotice from "../apps/ProblemNotice.svelte";
+  import SharedHint from "../apps/SharedHint.svelte";
+  import { syncedFolder } from "../../syncs.ts";
 
   let { decision, online, close }: { decision: Decision; online: (machine: Machine) => boolean; close: () => void } = $props();
 
@@ -67,6 +69,13 @@
     }
     return [...files.values()];
   });
+  /** The path of its file, if that comes from git. */
+  function inGit({ one: { machine }, suggestion }: Change): string | undefined {
+    const folder = machine.units.find(({ file }) => file === suggestion.file)?.folder ?? "";
+    return syncedFolder(machine, folder) === undefined ? undefined : `${folder}/${suggestion.file}`;
+  }
+  /** The machines where the same file is ticked. */
+  const along = ({ suggestion }: Change) => changes.filter((one) => one.suggestion.file === suggestion.file).map(({ one }) => one.machine.id);
   const loading = $derived(ticked.some((one) => !found[askedFor(one, tag)]));
   const total = $derived(changes.reduce((sum, { users }) => sum + users.length, 0));
 
@@ -145,6 +154,12 @@
               <p class="border-b border-line px-4 py-2 font-mono text-label text-muted wrap-anywhere">{change.suggestion.file}</p>
               <Diff lines={diff(change.suggestion.text, change.suggestion.suggested)} />
             </div>
+            {const path = $derived(inGit(change))}
+            {#if path}
+              <div class="mt-1">
+                <SharedHint machine={one.machine.id} {path} done="switched" without={along(change)} more="Nothing is backed up there." />
+              </div>
+            {/if}
             {#if change.users.length > 1}<p class="mt-1 text-label text-muted">This file has the tag for {change.users.join(", ")}.</p>{/if}
           {:else if with_}
             <p class="text-label text-muted">Its tag is in {with_.suggestion.file} too.</p>

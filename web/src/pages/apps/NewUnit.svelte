@@ -1,7 +1,7 @@
 <script lang="ts">
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import { checkUnit } from "../../api/client.ts";
-  import type { Kind } from "../../api/types.ts";
+  import type { Committed, Kind } from "../../api/types.ts";
   import { router } from "../../router.svelte.ts";
   import { actions } from "../../state/actions.svelte.ts";
   import { commits } from "../../state/commits.svelte.ts";
@@ -34,12 +34,12 @@
   const path = $derived(at ? `${at}/${file}` : file);
   const synced = $derived(machine && syncedFolder(machine, at));
   /** One that was committed, and that the machine is getting now. */
-  let coming = $state.raw<{ machine: string; file: string; commit: string }>();
+  let coming = $state.raw<{ machine: string; file: string; commit: Committed }>();
   const arrived = $derived(
     coming && machines.all.find(({ id }) => id === coming!.machine)?.units.some(({ file }) => file === coming!.file),
   );
   $effect(() => {
-    if (coming && arrived && commits.of(coming.machine, coming.commit)?.state !== "busy") router.go(filters.unit(coming));
+    if (coming && arrived && commits.arrived(coming.commit)) router.go(filters.unit(coming));
   });
 
   async function go(event: SubmitEvent) {
@@ -70,7 +70,7 @@
     edit.close();
     if (commit) {
       coming = { ...address, commit };
-      void commits.follow(address.machine, commit);
+      commits.follow(commit);
       return;
     }
     if (failed) {
@@ -98,7 +98,7 @@
       />
     {:else}
       <div role="status" class="mb-4 empty:hidden">
-        {#if coming}<CommitNotice machine={coming.machine} commit={coming.commit} />{/if}
+        {#if coming}<CommitNotice committed={coming.commit} />{/if}
       </div>
       {#if unread}
         <div class="mb-4 flex flex-col gap-2">

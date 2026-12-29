@@ -1,6 +1,6 @@
 <script lang="ts">
   import { checkUnit, moveUnit, unitDetails } from "../../api/client.ts";
-  import type { Check } from "../../api/types.ts";
+  import type { Check, Committed } from "../../api/types.ts";
   import { commits } from "../../state/commits.svelte.ts";
   import { nameOf, plural } from "../../status.ts";
   import { syncedFolder } from "../../syncs.ts";
@@ -14,6 +14,7 @@
   import type { Listed } from "./groups.ts";
   import MessageField from "./MessageField.svelte";
   import ProblemNotice from "./ProblemNotice.svelte";
+  import SharedHint from "./SharedHint.svelte";
 
   let { what, close }: { what: Listed[]; close: () => void } = $props();
 
@@ -43,7 +44,7 @@
   /** Null until someone types another one. */
   let typed = $state<string | null>(null);
   const message = $derived(typed ?? `Move ${first?.unit.file} to ${to}`);
-  let commit = $state.raw<string>();
+  let commit = $state.raw<Committed>();
   const affected = $derived(left.filter(({ unit }) => unit.folder !== to));
   const found = $derived(doubts?.folder === to ? doubts.found : undefined);
   const elsewhere = $derived(found?.filter(({ check }) => check.changed.length > 0) ?? []);
@@ -83,8 +84,8 @@
       try {
         commit = await moveUnit(one.machine.id, one.unit.file, target, hash, synced === undefined ? undefined : message);
         // Until then it's still in the old one.
-        const there = !commit || (await commits.follow(one.machine.id, commit));
-        if (!there) {
+        if (commit) await Promise.all(commits.follow(commit));
+        if (commit && !commits.arrived(commit)) {
           done = undefined;
           return;
         }
@@ -119,9 +120,12 @@
       </Notice>
     </div>
   {/if}
-  {#if synced !== undefined && !commit}<MessageField bind:value={() => message, (to) => (typed = to)} />{/if}
+  {#if synced !== undefined && !commit && first}
+    <SharedHint machine={first.machine.id} path={`${first.unit.folder}/${first.unit.file}`} done="moved" />
+    <MessageField bind:value={() => message, (to) => (typed = to)} />
+  {/if}
   <div role="status" class="empty:hidden">
-    {#if commit && first}<CommitNotice machine={first.machine.id} {commit} />{/if}
+    {#if commit}<CommitNotice committed={commit} />{/if}
   </div>
   {#each problems as { name, problem } (name)}
     <ProblemNotice title="Can't move {name}" {problem} />

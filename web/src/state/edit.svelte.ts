@@ -1,5 +1,5 @@
 import { addEnv, checkFile, checkUnit, createUnit, lookInGit, Problem, saveFile, saveUnit } from "../api/client.ts";
-import type { Check, Conflict, FileText, InGit, MachineDefault, Suggestion } from "../api/types.ts";
+import type { Check, Committed, Conflict, FileText, InGit, MachineDefault, Suggestion } from "../api/types.ts";
 import { machineHref, NEW, router, unitHref, unitOf, type UnitAddress } from "../router.svelte.ts";
 import { syncedFolder, syncOf } from "../syncs.ts";
 import { machines } from "./machines.svelte.ts";
@@ -71,7 +71,7 @@ class Edit {
   /** For the commit. */
   message = $state("");
   /** What was committed, once it's saved. */
-  commit = $state.raw<string>();
+  commit = $state.raw<Committed>();
   /** The text began with the repository's version, because the machine has another one. */
   ahead = $state(false);
   /** Goes up when the text was replaced by another one than what was typed. */
@@ -303,7 +303,7 @@ class Edit {
     }
   }
 
-  async #write({ machine, file }: UnitAddress): Promise<string | undefined> {
+  async #write({ machine, file }: UnitAddress): Promise<Committed | undefined> {
     const { text } = this;
     const message = this.inGit ? this.message : undefined;
     const { hash } = this.base;

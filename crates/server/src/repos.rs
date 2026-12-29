@@ -1,6 +1,7 @@
 //! Commits to the repositories that folders come from. Sooth has a clone of each, and
 //! pushes from there; then the machine's own sync brings the change. So nothing on a
-//! machine changes before the push has worked.
+//! machine changes before the push has worked. Several machines can have folders from the
+//! same repository, and a commit goes to all that use what it has changed.
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -11,16 +12,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use host::files::{FilePath, Revision};
 use host::model::Snapshot;
+use host::systemd::Active;
 use quadlet::{FileName, FolderPath, QuadletFile};
 use sync::Failure;
 use sync::mirror::{Access, Author, Entry, Mirror, MirrorError, make_key};
-use sync::setup::{self, Setup, setup_of};
+use sync::setup::{self, Setup, repository, setup_of};
 use tokio::sync::{OwnedMutexGuard, watch};
 
 use crate::App;
 use crate::beside::bad;
 use crate::error::ApiError;
-use crate::types::{ErrorBody, ErrorCode, FileText};
+use crate::types::{ErrorBody, ErrorCode, FileText, GitTarget};
 use crate::units::already_there;
 
 impl From<MirrorError> for ApiError {
@@ -34,8 +36,18 @@ fn not_written(e: &io::Error, path: &Path) -> ApiError {
     ApiError::new(ErrorCode::Internal, message)
 }
 
+/// Where a commit is, once a machine was to get it.
+#[derive(Debug, Clone)]
+pub(crate) enum Way {
+    There,
+    /// It has synced, but not all is well.
+    Problem(Failure),
+    /// It isn't synced unless someone asks, and nobody has.
+    Waits,
+}
+
 /// How bringing a commit to a machine went: `None` while nobody knows.
-type Brought = Option<Result<Option<Failure>, (ErrorCode, String)>>;
+type Brought = Option<Result<Way, (ErrorCode, String)>>;
 
 #[derive(Debug)]
 pub(crate) struct Repos {
@@ -45,8 +57,8 @@ pub(crate) struct Repos {
     author: Mutex<Option<Author>>,
     /// One at a time for each clone, by its name.
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// By machine and commit, for whoever asks how it went.
-    brought: Mutex<HashMap<(String, String), watch::Receiver<Brought>>>,
+    /// By machine, sync and commit, for whoever asks how it went.
+    brought: Mutex<HashMap<[String; 3], watch::Receiver<Brought>>>,
 }
 
 /// How many results are kept. Whoever wants one asks right away.
@@ -58,6 +70,31 @@ pub(crate) struct Source {
     pub(crate) sync: FileName,
     pub(crate) folder: FolderPath,
     pub(crate) setup: Setup,
+}
+
+/// A folder on a machine that a commit is for.
+#[derive(Debug, Clone)]
+pub(crate) struct Target {
+    pub(crate) machine: String,
+    pub(crate) source: Source,
+}
+
+impl From<&Target> for GitTarget {
+    fn from(Target { machine, source }: &Target) -> Self {
+        Self {
+            machine: machine.clone(),
+            sync: source.sync.to_string(),
+            folder: source.folder.to_string(),
+        }
+    }
+}
+
+/// One that the server has.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Commit {
+    pub(crate) id: String,
+    /// What it's about, also if it was all there already.
+    pub(crate) files: Vec<String>,
 }
 
 /// What to do to a file of the repository. The paths are those in there.
@@ -79,6 +116,16 @@ pub(crate) enum Change {
         to: String,
         based_on: Option<Revision>,
     },
+}
+
+impl Change {
+    /// Only that goes through a link. The others are about the link itself.
+    fn written(&self) -> Option<&String> {
+        match self {
+            Self::Write { path, .. } => Some(path),
+            Self::Remove { .. } | Self::Move { .. } => None,
+        }
+    }
 }
 
 impl Source {
@@ -264,7 +311,7 @@ impl Repos {
         setup: &Setup,
         changes: &[Change],
         message: &str,
-    ) -> Result<String, ApiError> {
+    ) -> Result<Commit, ApiError> {
         let message = message.trim();
         if message.is_empty() {
             return Err(bad("a commit needs a message"));
@@ -277,18 +324,74 @@ impl Repos {
             for change in changes {
                 files.extend(apply(&mirror, &tip, change).await?);
             }
-            let commit = mirror.commit(&tip, &files, &message).await?;
-            if commit == tip || mirror.push(&commit, &setup.branch).await? {
-                return Ok(commit);
+            let mut paths: Vec<_> = files.iter().map(|(entry, _)| entry.path.clone()).collect();
+            // Somebody may still want to have what was there already.
+            for path in changes.iter().filter_map(Change::written) {
+                paths.push(mirror.entry(&tip, path, true).await?.path);
+            }
+            let id = mirror.commit(&tip, &files, &message).await?;
+            if id == tip || mirror.push(&id, &setup.branch).await? {
+                return Ok(Commit { id, files: paths });
             }
         }
         let message = "others are pushing to this branch all the time. Try again";
         Err(ApiError::new(ErrorCode::Git, message))
     }
 
-    /// Has the machine get a commit, in the background: it's finished whether or not
-    /// anyone waits for it.
-    pub(crate) fn bring(app: &Arc<App>, machine: &str, source: &Source, commit: &str) {
+    /// Whether these are the same file by now, maybe through a link.
+    pub(crate) async fn is_same(
+        &self,
+        setup: &Setup,
+        one: &str,
+        other: &str,
+    ) -> Result<bool, ApiError> {
+        let (mirror, _turn) = self.turn(&setup.remote).await;
+        let tip = mirror.fetch(&setup.branch).await?;
+        let one = mirror.entry(&tip, one, true).await?;
+        Ok(one.path == mirror.entry(&tip, other, true).await?.path)
+    }
+
+    /// The other folders that have any of these files of the repository, on all machines.
+    /// Of one that is offline it counts what was last seen.
+    pub(crate) async fn others(&self, app: &App, at: &Target, commit: &Commit) -> Vec<Target> {
+        let mirror = self.mirror(&at.source.setup.remote);
+        let machines = app.machines.list().borrow().clone();
+        let all = machines.iter().flat_map(|(id, one)| {
+            let snapshot = one.machine.snapshot();
+            same_source(at, id.as_str(), &snapshot)
+        });
+        let mut found = Vec::new();
+        for target in all.collect::<Vec<_>>() {
+            let folder = &target.source.setup.path;
+            match mirror.uses(&commit.id, folder, &commit.files).await {
+                Ok(false) => {}
+                Ok(true) => found.push(target),
+                Err(why) => {
+                    // It gets the commit with its timer.
+                    let Target { machine, source } = &target;
+                    tracing::warn!(%machine, folder = %source.folder, %why, "can't tell if it uses it");
+                }
+            }
+        }
+        found
+    }
+
+    /// Has machines get a commit, in the background: it's finished whether or not anyone
+    /// waits for it. The first is where it was made.
+    pub(crate) fn bring(app: &Arc<App>, targets: &[Target], commit: &str) {
+        for (i, target) in targets.iter().enumerate() {
+            Self::bring_one(app, target, &targets[0].source.setup, commit, i == 0);
+        }
+    }
+
+    /// Has all others that use the same files get a commit, in the background.
+    pub(crate) async fn pass_on(app: &Arc<App>, at: &Target, commit: &Commit) {
+        for target in app.repos.others(app, at, commit).await {
+            Self::bring_one(app, &target, &at.source.setup, &commit.id, false);
+        }
+    }
+
+    fn bring_one(app: &Arc<App>, target: &Target, setup: &Setup, commit: &str, asked: bool) {
         let (say, hear) = watch::channel(None);
         {
             let brought = app.repos.brought.lock();
@@ -296,16 +399,30 @@ impl Repos {
             if brought.len() >= KEPT {
                 brought.retain(|_, one| one.borrow().is_none());
             }
-            brought.insert((machine.to_string(), commit.to_string()), hear);
+            let sync = target.source.sync.to_string();
+            brought.insert([target.machine.clone(), sync, commit.to_string()], hear);
         }
-        let app = app.clone();
-        let (machine, source, commit) = (machine.to_string(), source.clone(), commit.to_string());
+        let (app, target, setup) = (app.clone(), target.clone(), setup.clone());
+        let commit = commit.to_string();
         tokio::spawn(async move {
-            let done = app.repos.brought_to(&app, &machine, &source, &commit).await;
+            let done = match asked {
+                true => app.repos.brought_to(&app, &target, &setup, &commit).await,
+                false => app.repos.passed_on(&app, &target, &setup, &commit).await,
+            };
+            let Target { machine, source } = &target;
+            let folder = &source.folder;
             match &done {
-                Ok(None) => tracing::info!(%machine, %commit, "the machine has it"),
-                Ok(Some(why)) => tracing::warn!(%machine, %commit, %why, "synced with a problem"),
-                Err(why) => tracing::warn!(%machine, %commit, why = why.message(), "not synced"),
+                Ok(Way::There) => tracing::info!(%machine, %folder, %commit, "the machine has it"),
+                Ok(Way::Waits) => {
+                    tracing::info!(%machine, %folder, %commit, "not synced: it has no timer");
+                }
+                Ok(Way::Problem(why)) => {
+                    tracing::warn!(%machine, %folder, %commit, %why, "synced with a problem");
+                }
+                Err(why) => {
+                    let why = why.message();
+                    tracing::warn!(%machine, %folder, %commit, why, "not synced");
+                }
             }
             let done = done.map_err(|why| {
                 let ErrorBody { code, message, .. } = why.into();
@@ -315,30 +432,50 @@ impl Repos {
         });
     }
 
+    /// For a folder that nobody has looked at. One without a timer is synced only if
+    /// someone asks, and this isn't asking.
+    async fn passed_on(
+        &self,
+        app: &App,
+        target: &Target,
+        setup: &Setup,
+        commit: &str,
+    ) -> Result<Way, ApiError> {
+        let machine = app.machines.find(&target.machine)?;
+        let all = setup::read(&machine).await?.into_iter();
+        let found = all.into_iter().find(|one| one.file == target.source.sync);
+        let timer = found.and_then(|found| found.timer);
+        if timer.is_none_or(|timer| timer.active != Active::Active) {
+            return Ok(Way::Waits);
+        }
+        self.brought_to(app, target, setup, commit).await
+    }
+
+    /// `setup` says where the commit was pushed to.
     pub(crate) async fn brought_to(
         &self,
         app: &App,
-        machine: &str,
-        source: &Source,
+        target: &Target,
+        setup: &Setup,
         commit: &str,
-    ) -> Result<Option<Failure>, ApiError> {
-        let machine = app.machines.find(machine)?;
-        let Setup { remote, branch, .. } = &source.setup;
+    ) -> Result<Way, ApiError> {
+        let machine = app.machines.find(&target.machine)?;
         // The timer can still get in between, but hardly twice.
         for _ in 0..2 {
-            let found = setup::run_anew(&machine, &source.sync).await?;
+            let found = setup::run_anew(&machine, &target.source.sync).await?;
             if let Some(failure) = found.record.waiting.or(found.record.commit) {
-                return Ok(Some(failure));
+                return Ok(Way::Problem(failure));
             }
             let there = found.state.commit.map(|commit| commit.id);
             if let Some(there) = there {
                 if there == commit {
-                    return Ok(None);
+                    return Ok(Way::There);
                 }
                 // Somebody has pushed more since then.
-                let (mirror, _turn) = self.turn(remote).await;
-                if mirror.fetch(branch).await.is_ok() && mirror.includes(&there, commit).await {
-                    return Ok(None);
+                let (mirror, _turn) = self.turn(&setup.remote).await;
+                let fetched = mirror.fetch(&setup.branch).await;
+                if fetched.is_ok() && mirror.includes(&there, commit).await {
+                    return Ok(Way::There);
                 }
             }
         }
@@ -347,13 +484,32 @@ impl Repos {
     }
 
     /// How [`Self::bring`] went. `None` if that isn't known.
-    pub(crate) fn outcome(&self, machine: &str, commit: &str) -> Option<watch::Receiver<Brought>> {
+    pub(crate) fn outcome(&self, key: &[String; 3]) -> Option<watch::Receiver<Brought>> {
         let brought = self.brought.lock();
         let brought = brought.unwrap_or_else(PoisonError::into_inner);
-        brought
-            .get(&(machine.to_string(), commit.to_string()))
-            .cloned()
+        brought.get(key).cloned()
     }
+}
+
+/// The folders of a machine that come from the same branch of the same repository, but
+/// for this one.
+fn same_source(at: &Target, machine: &str, snapshot: &Snapshot) -> Vec<Target> {
+    let Setup { remote, branch, .. } = &at.source.setup;
+    let wanted = repository(remote);
+    let all = snapshot.syncs().map(|(live, folder)| Target {
+        machine: machine.to_string(),
+        source: Source {
+            sync: live.unit.name.clone(),
+            setup: setup_of(live),
+            folder,
+        },
+    });
+    all.filter(|target| {
+        let Source { sync, setup, .. } = &target.source;
+        let is_it = target.machine == at.machine && *sync == at.source.sync;
+        !is_it && setup.branch == *branch && repository(&setup.remote) == wanted
+    })
+    .collect()
 }
 
 /// The error has what the repository has now.
@@ -554,6 +710,82 @@ mod tests {
         assert_eq!(repos.public_key(one).unwrap(), key);
         repos.forget_login(one).unwrap();
         assert_eq!(repos.access(one), Access::default());
+    }
+
+    #[tokio::test]
+    async fn what_a_commit_is_about() {
+        let (home, repos, setup) = place();
+        let origin = home.path().join("origin");
+        git(&origin, &["checkout", "--quiet", "main"]);
+        std::os::unix::fs::symlink("../nas/web.env", origin.join("nas/also.env")).unwrap();
+        git(&origin, &["add", "--all"]);
+        git(&origin, &["commit", "--quiet", "--message=x"]);
+        git(&origin, &["checkout", "--quiet", "other"]);
+        for _ in 0..2 {
+            // The second time it's there already, but somebody still wants to have it.
+            let change = write("nas/also.env", Some("A=1"), "A=2");
+            let commit = repos.commit(&setup, &[change], "change").await.unwrap();
+            assert!(commit.files.contains(&"nas/web.env".to_string()));
+            assert_eq!(commit.id, git(&origin, &["rev-parse", "main"]));
+        }
+        // What the link leads to stays, so who has that has nothing to do.
+        let remove = Change::Remove {
+            path: "nas/also.env".to_string(),
+            based_on: Some(Revision::of("A=2")),
+        };
+        let commit = repos.commit(&setup, &[remove], "remove").await.unwrap();
+        assert_eq!(commit.files, ["nas/also.env"]);
+        git(&origin, &["checkout", "--quiet", "main"]);
+        std::os::unix::fs::symlink("../nas/web.env", origin.join("nas/also.env")).unwrap();
+        git(&origin, &["add", "--all"]);
+        git(&origin, &["commit", "--quiet", "--message=y"]);
+        git(&origin, &["checkout", "--quiet", "other"]);
+        let same = async |one, other| repos.is_same(&setup, one, other).await.unwrap();
+        assert!(same("nas/also.env", "nas/web.env").await);
+        assert!(!same("nas/web.container", "nas/web.env").await);
+    }
+
+    #[test]
+    fn who_has_the_same_source() {
+        let sync = |remote: &str, branch: &str, folder: &str| {
+            format!(
+                "[Container]\nEnvironment=SYNC_REMOTE={remote}\nEnvironment=SYNC_BRANCH={branch}\n\
+                 Environment=SYNC_FOLDER={folder}\n"
+            )
+        };
+        let snapshot = crate::testing::snapshot(&[
+            (
+                "sooth",
+                "a.container",
+                &sync("git@x.example:me/f.git", "main", "a"),
+            ),
+            (
+                "sooth",
+                "b.container",
+                &sync("https://x.example/me/f", "main", "b"),
+            ),
+            (
+                "sooth",
+                "c.container",
+                &sync("https://x.example/me/f", "try", "c"),
+            ),
+            (
+                "sooth",
+                "d.container",
+                &sync("https://x.example/me/g", "main", "d"),
+            ),
+        ]);
+        let at = Target {
+            machine: "nas".to_string(),
+            source: Source::of(&snapshot, "a").unwrap(),
+        };
+        let folders = |machine: &str| {
+            let all = same_source(&at, machine, &snapshot).into_iter();
+            all.map(|target| target.source.folder.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(folders("nas"), ["b"]);
+        assert_eq!(folders("box"), ["a", "b"]);
     }
 
     #[test]

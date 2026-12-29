@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { GitSync, Machine } from "../../api/types.ts";
+  import type { Committed, GitSync, Machine } from "../../api/types.ts";
   import { unitHref } from "../../router.svelte.ts";
   import { clock } from "../../state/clock.svelte.ts";
   import { commits } from "../../state/commits.svelte.ts";
@@ -31,10 +31,10 @@
   /** Shows how sooth itself gets to the repository. */
   let access = $state(false);
 
-  let commit = $state<string>();
-  async function committed(made: string) {
+  let commit = $state.raw<Committed>();
+  async function committed(made: Committed) {
     commit = made;
-    await commits.follow(machine.id, made);
+    await commits.follow(made)[0];
     await reload();
   }
 
@@ -72,9 +72,9 @@
   <div class="mt-3"><Facts {facts} /></div>
   <div role="status" class="mt-4 empty:hidden">
     <!-- A failure is shown below, like any other. -->
-    {#if commit && commits.of(machine.id, commit)?.state !== "failed"}<CommitNotice machine={machine.id} {commit} />{/if}
+    {#if commit && commits.first(commit)?.state !== "failed"}<CommitNotice committed={commit} />{/if}
   </div>
-  {#if !busy && !(commit && commits.of(machine.id, commit)?.state === "busy")}
+  {#if !busy && !(commit && commits.first(commit)?.state === "busy")}
     {#each sync.failures as failure (failure.step)}
       <div class="mt-4">
         <Notice tone="bad" title="{TITLES[failure.step]}{failure.commit ? `: ${short(failure.commit)}` : ''}">

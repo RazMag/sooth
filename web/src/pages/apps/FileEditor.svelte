@@ -16,6 +16,7 @@
   import Path from "../../ui/Path.svelte";
   import Complaints from "./Complaints.svelte";
   import MessageField from "./MessageField.svelte";
+  import { alsoFor } from "./shared.ts";
 
   interface Props {
     machine: string;
@@ -65,6 +66,7 @@
   /** Why nothing can be committed now, as far as anyone knows. */
   const refused = $derived(from?.problem?.message ?? from?.found?.problem);
   let access = $state(false);
+  const also = $derived(alsoFor(from?.found?.shared ?? [], machine, "changed"));
   /** What the sync does by itself then. */
   const follows = $derived.by(() => {
     if (!edit.inGit || !then) return;
@@ -277,9 +279,10 @@
     </Notice>
   {/if}
   {#if reviewing && edit.inGit}
+    {#if also}<p class="font-medium">{also}</p>{/if}
     <MessageField
       bind:value={edit.message}
-      hint="{machine} gets the commit right away, and others that use this folder with their next sync."
+      hint="{machine} gets the commit right away{also ? ', and so do the others' : ''}."
     />
   {/if}
 

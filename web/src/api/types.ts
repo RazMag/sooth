@@ -499,13 +499,30 @@ export type Brought = {
 /**
  * Null if the machine has the commit, and all is well.
  */
-failure: SyncFailure | null, };
+failure: SyncFailure | null, 
+/**
+ * Whether it doesn't have it yet, because its folder is synced only if someone asks.
+ */
+waits: boolean, };
 
 /**
  * The answer to a change that was committed and pushed. Whether the machine has it is
- * asked with `GET /api/machines/{machine}/commits/{commit}`.
+ * asked with `GET /api/machines/{machine}/syncs/{file}/commits/{commit}`.
  */
-export type Committed = { commit: string, };
+export type Committed = { commit: string, 
+/**
+ * Where it goes now. The first one is where it was made.
+ */
+targets: Array<GitTarget>, };
+
+/**
+ * A folder that comes from git, on one of the machines.
+ */
+export type GitTarget = { machine: string, 
+/**
+ * The quadlet of its sync.
+ */
+sync: string, folder: string, };
 
 export type EditSeen = { path: string, hash: string | null, };
 
@@ -590,7 +607,11 @@ file: FileText | null,
 /**
  * Why sooth can't push, or can't even read.
  */
-problem: string | null, };
+problem: string | null, 
+/**
+ * Where else a change of this file goes, as far as sooth has seen the machines.
+ */
+shared: Array<GitTarget>, };
 
 /**
  * A file of the repository that was changed on the machine.
@@ -617,11 +638,22 @@ before: string | null, after: string | null,
  */
 newer: boolean, };
 
+export type LocalEdits = { files: Array<LocalEdit>, 
+/**
+ * Where else they go if they are committed.
+ */
+shared: Array<GitTarget>, };
+
 export type LookInGit = { 
 /**
  * In the quadlet folder.
  */
-path: string, };
+path: string, 
+/**
+ * It's to be deleted or moved. If it's a link that's only about the link, so who
+ * else has what it leads to doesn't matter.
+ */
+removing?: boolean, };
 
 export type SetGitAccess = { "login": "users" } | { "login": "key" } | { "login": "token", token: string, };
 

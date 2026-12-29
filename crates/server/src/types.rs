@@ -1275,11 +1275,23 @@ pub(crate) enum SyncStep {
 }
 
 /// The answer to a change that was committed and pushed. Whether the machine has it is
-/// asked with `GET /api/machines/{machine}/commits/{commit}`.
+/// asked with `GET /api/machines/{machine}/syncs/{file}/commits/{commit}`.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
 pub(crate) struct Committed {
     pub commit: String,
+    /// Where it goes now. The first one is where it was made.
+    pub targets: Vec<GitTarget>,
+}
+
+/// A folder that comes from git, on one of the machines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct GitTarget {
+    pub machine: String,
+    /// The quadlet of its sync.
+    pub sync: String,
+    pub folder: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -1287,6 +1299,8 @@ pub(crate) struct Committed {
 pub(crate) struct Brought {
     /// Null if the machine has the commit, and all is well.
     pub failure: Option<SyncFailure>,
+    /// Whether it doesn't have it yet, because its folder is synced only if someone asks.
+    pub waits: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1294,6 +1308,11 @@ pub(crate) struct Brought {
 pub(crate) struct LookInGit {
     /// In the quadlet folder.
     pub path: String,
+    /// It's to be deleted or moved. If it's a link that's only about the link, so who
+    /// else has what it leads to doesn't matter.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub removing: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1305,6 +1324,8 @@ pub(crate) struct InGit {
     pub file: Option<FileText>,
     /// Why sooth can't push, or can't even read.
     pub problem: Option<String>,
+    /// Where else a change of this file goes, as far as sooth has seen the machines.
+    pub shared: Vec<GitTarget>,
 }
 
 /// A commit that changed a file.
@@ -1321,6 +1342,14 @@ pub(crate) struct GitChange {
     pub after: Option<String>,
     /// Whether the machine has it. Null if nobody knows.
     pub there: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub(crate) struct LocalEdits {
+    pub files: Vec<LocalEdit>,
+    /// Where else they go if they are committed.
+    pub shared: Vec<GitTarget>,
 }
 
 /// A file of the repository that was changed on the machine.
@@ -2276,12 +2305,14 @@ mod tests {
             TimerSince,
             Brought,
             Committed,
+            GitTarget,
             EditSeen,
             GitAccess,
             GitChange,
             GitSync,
             InGit,
             LocalEdit,
+            LocalEdits,
             LookInGit,
             SetGitAccess,
             SettleEdits,

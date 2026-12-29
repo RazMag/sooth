@@ -288,11 +288,13 @@ The write path is section 4.4 of the architecture plan. On screen:
 3. **Review changes** shows the diff in place of the editor, with an editable commit message in a git
    folder. The final button names the result: **Save**, **Save and restart** or
    **Commit** and **Commit and restart** in a git folder. There the sync restarts what
-   has changed by itself, so the button only says so.
+   has changed by itself, so the button only says so. If other machines get the file from
+   the same repository, the review names them: they change too.
 4. Selecting another row, a tab or a section with unsaved changes is held back with
    "Finish or cancel your edit first."
-5. Saving locks the file again. After a commit a notice says that the machine is getting
-   it, then that it has it, or what went wrong.
+5. Saving locks the file again. After a commit a notice says which machines are getting
+   it, which have it, which are offline or wait for **Sync now**, and what went wrong.
+   Machines with the same problem share one message.
 6. If someone else has pushed another version meanwhile, both are shown, as for a file that
    was changed on the machine.
 
@@ -424,7 +426,8 @@ an `EnvironmentFile=`, isn't said to be missing.
   changed, and whether it's tried again by itself. The form for a new one makes the key and
   shows what to give to the git server. Overview lists the folders that aren't up to date. In
   Apps, changes to what is in such a folder are commits: editing, moving, deleting and
-  making a new one have a field for the message. What was changed on the machine itself
+  making a new one have a field for the message. The dialogs name the other machines that
+  get the change too. What was changed on the machine itself
   is shown on the card, with **Commit** and **Discard**. **Sooth's login** is for pushing.
 - **Settings** (built): one page. The theme and logging out are for this browser only. The
   password, how often registries are asked, and who commits are from count at once and are

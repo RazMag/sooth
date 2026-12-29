@@ -6,9 +6,10 @@
 // - Someone else is quicker the first time that `infra/proxy.container` is committed.
 // - `infra/proxy.network` is committed, but then its container doesn't start.
 // - In `sites` someone has edited a file on the machine.
+// - `shared` is on several machines, and one of them is offline. In `trouble` another one has no timer.
 
 import { createHash, randomBytes } from "node:crypto";
-import type { GitAccess, GitChange, LocalEdit, SetGitAccess, SyncFailure } from "../src/api/types.ts";
+import type { Brought, GitAccess, GitChange, LocalEdit, SetGitAccess } from "../src/api/types.ts";
 import type { MockSync } from "./data.ts";
 
 const HOUR = 3_600_000;
@@ -30,7 +31,7 @@ interface Version {
 export class Repos {
   readonly #files = new Map<string, Version[]>();
   readonly #logins = new Map<string, "key" | "token">();
-  readonly #coming = new Map<string, Promise<SyncFailure | null>>();
+  readonly #coming = new Map<string, Promise<Brought | undefined>>();
   #meddled = false;
 
   /** Of a file by its path in the quadlet folder. `now` is what the machine has. */
@@ -109,14 +110,14 @@ export class Repos {
     return text;
   }
 
-  /** `bring` gets it to the machine. */
+  /** `bring` gets it to the machine. `made` is one that was made for another machine. */
   commit(
     machine: string,
     files: { path: string; text: string | null; now: string | null }[],
     subject: string,
-    bring: (commit: string) => Promise<void>,
+    bring: (commit: string) => Promise<"there" | "away" | "waits">,
+    commit = id(),
   ): string {
-    const commit = id();
     const made = files.map(({ path, text, now }) => {
       const all = this.versions(machine, path, now);
       const version = { id: commit, time: Date.now(), author: "me", subject, text, there: false };
@@ -124,15 +125,17 @@ export class Repos {
       return all;
     });
     const fails = files.some(({ path }) => path === "infra/proxy.network");
-    const coming = bring(commit).then((): SyncFailure | null => {
+    const coming = bring(commit).then((way): Brought | undefined => {
+      if (way !== "there") return way === "waits" ? { failure: null, waits: true } : undefined;
       for (const all of made) for (const version of all) version.there = true;
       const reason = "proxy.service: the service failed: exit-code";
-      return fails ? { step: "start", commit, reason, since: Date.now(), again: false, edited: [] } : null;
+      return { failure: fails ? { step: "start", commit, reason, since: Date.now(), again: false, edited: [] } : null, waits: false };
     });
     this.#coming.set(`${machine}/${commit}`, coming);
     return commit;
   }
 
+  /** Undefined within, if the machine is offline. */
   outcome(machine: string, commit: string) {
     return this.#coming.get(`${machine}/${commit}`);
   }

@@ -201,7 +201,7 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/api/machines/{machine}/commits/look", post(commits::look))
         .route(
-            "/api/machines/{machine}/commits/{commit}",
+            "/api/machines/{machine}/syncs/{file}/commits/{commit}",
             get(commits::brought),
         )
         .route(
