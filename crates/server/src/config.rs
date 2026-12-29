@@ -13,6 +13,7 @@ use figment::providers::{Env, Format, Toml};
 use host::files::Files;
 use host::{SshHost, Transport};
 use serde::{Deserialize, Serialize};
+use sync::mirror::Author;
 
 /// What a machine is called, in addresses and on screen.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -74,6 +75,40 @@ pub struct MachineConfig {
     pub backups: Option<String>,
 }
 
+/// `[image_tags]`, of which v1 has more.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ImageTags {
+    /// For how long sooth goes by what a registry has said.
+    pub poll_interval_secs: u64,
+}
+
+impl Default for ImageTags {
+    fn default() -> Self {
+        Self {
+            poll_interval_secs: 6 * 60 * 60,
+        }
+    }
+}
+
+/// `[git]`: who commits are made as, if not as git does for the user.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Git {
+    pub name: Option<String>,
+    pub email: Option<String>,
+}
+
+impl Git {
+    pub(crate) fn author(&self) -> Option<Author> {
+        let author = Author {
+            name: self.name.clone()?,
+            email: self.email.clone()?,
+        };
+        author.is_valid().then_some(author)
+    }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -90,6 +125,8 @@ pub struct Config {
     pub log_filter: Option<String>,
     pub session_idle_timeout_secs: u64,
     pub machines: Vec<MachineConfig>,
+    pub image_tags: ImageTags,
+    pub git: Git,
     /// Where it was read from. Machines are added there.
     #[serde(skip)]
     pub path: PathBuf,
@@ -106,6 +143,8 @@ impl Default for Config {
             log_filter: None,
             session_idle_timeout_secs: 12 * 60 * 60,
             machines: Vec::new(),
+            image_tags: ImageTags::default(),
+            git: Git::default(),
             path: PathBuf::new(),
         }
     }
@@ -128,7 +167,7 @@ impl Config {
     }
 
     /// What it would be if this were in the file.
-    fn of(text: &str) -> anyhow::Result<Self> {
+    pub(crate) fn of(text: &str) -> anyhow::Result<Self> {
         Self::read(Figment::from(Toml::string(text)).merge(variables()))
     }
 
@@ -151,6 +190,11 @@ impl Config {
         if let Err(e) = argon2::PasswordHash::new(&config.auth_password_hash) {
             bail!("auth_password_hash isn't an argon2 hash: {e}");
         }
+        let Git { name, email } = &config.git;
+        ensure!(
+            config.git.author().is_some() || (name.is_none() && email.is_none()),
+            "[git] needs both a name and an email"
+        );
         config.machines()?;
         Ok(config)
     }
@@ -252,6 +296,19 @@ mod tests {
         assert!(config.cookie_secure);
         assert_eq!(config.session_idle_timeout_secs, 43_200);
         assert_eq!(config.machines().unwrap().len(), 1);
+        assert_eq!(config.image_tags.poll_interval_secs, 21_600);
+        let daily = read("[image_tags]\nenabled = false\npoll_interval_secs = 86400\n");
+        assert_eq!(daily.unwrap().image_tags.poll_interval_secs, 86_400);
+    }
+
+    #[test]
+    fn who_commits() {
+        assert!(read("").unwrap().git.author().is_none());
+        let me = read("[git]\nname = \"Me\"\nemail = \"me@home\"\n").unwrap();
+        assert_eq!(me.git.author().unwrap().name, "Me");
+        for half in ["name = \"Me\"", "name = \"M<e\"\nemail = \"a@b\""] {
+            assert!(read(&format!("[git]\n{half}\n")).is_err(), "{half}");
+        }
     }
 
     #[test]

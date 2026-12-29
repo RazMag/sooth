@@ -1,5 +1,5 @@
-//! Changing the list of machines in `config.toml`. The rest of the file, with
-//! its comments and the keys only v1 knows, stays as it is.
+//! Changing `config.toml`. All that isn't about the change stays as it is, with the
+//! comments and the keys only v1 knows.
 
 use std::io::{ErrorKind, Write};
 use std::path::Path;
@@ -22,11 +22,7 @@ pub(crate) fn with(text: &str, machine: &MachineConfig) -> anyhow::Result<String
         // Added to the text itself: a comment at its end would otherwise come
         // after the new table, and with it a setting someone has switched off.
         None | Some(Item::ArrayOfTables(_)) => {
-            let end = match text {
-                "" => "",
-                _ if text.ends_with('\n') => "\n",
-                _ => "\n\n",
-            };
+            let end = gap(text);
             let fields = fields.map(|(key, value)| format!("{key} = {value}\n"));
             Ok(format!("{text}{end}[[{KEY}]]\n{}", fields.concat()))
         }
@@ -103,23 +99,74 @@ pub(crate) fn with_backups(
             "backups",
         )
     };
-    match folder {
+    put(table, key, folder.map(Value::from));
+    Ok(document.to_string())
+}
+
+fn put(table: &mut dyn TableLike, key: &str, value: Option<Value>) {
+    match value {
         // What is behind the old one, such as a note, stays.
-        Some(folder) => match table.get_mut(key).and_then(Item::as_value_mut) {
+        Some(value) => match table.get_mut(key).and_then(Item::as_value_mut) {
             Some(old) => {
                 let decor = old.decor().clone();
-                *old = Value::from(folder);
+                *old = value;
                 *old.decor_mut() = decor;
             }
             None => {
-                table.insert(key, Item::Value(Value::from(folder)));
+                table.insert(key, Item::Value(value));
             }
         },
         None => {
             table.remove(key);
         }
     }
-    Ok(document.to_string())
+}
+
+/// The text with these settings, or without those that are `None`. They are in a table
+/// of that name, or at the top without one.
+pub(crate) fn with_settings(
+    text: &str,
+    table: Option<&str>,
+    settings: impl IntoIterator<Item = (&'static str, Option<Value>)>,
+) -> anyhow::Result<String> {
+    let mut document: DocumentMut = text.parse()?;
+    let settings: Vec<_> = settings.into_iter().collect();
+    let Some(name) = table else {
+        for (key, value) in settings {
+            put(document.as_table_mut(), key, value);
+        }
+        return Ok(document.to_string());
+    };
+    if let Some(found) = document.get_mut(name) {
+        let table = found
+            .as_table_like_mut()
+            .with_context(|| format!("{name} isn't a table"))?;
+        for (key, value) in settings {
+            put(table, key, value);
+        }
+        if table.is_empty() {
+            document.remove(name);
+        }
+        return Ok(document.to_string());
+    }
+    // As for a machine: added to the text, so that it's below any comment.
+    let lines = settings
+        .into_iter()
+        .filter_map(|(key, value)| Some(format!("{key} = {}\n", value?)));
+    let lines: String = lines.collect();
+    if lines.is_empty() {
+        return Ok(text.to_string());
+    }
+    Ok(format!("{text}{}[{name}]\n{lines}", gap(text)))
+}
+
+/// What has to be between the text and a new table.
+fn gap(text: &str) -> &'static str {
+    match text {
+        "" => "",
+        _ if text.ends_with('\n') => "\n",
+        _ => "\n\n",
+    }
 }
 
 /// What it says, or nothing if there is no file: all of it can also come from
@@ -201,6 +248,40 @@ mod tests {
             with_backups(inline, &id("nas"), Some("/b")).unwrap(),
             "machines = [{ name = \"nas\", ssh = \"nas\" , backups = \"/b\" }]\n"
         );
+    }
+
+    #[test]
+    fn settings_in_a_table_and_at_the_top() {
+        let me = || {
+            [
+                ("name", Some(Value::from("Me"))),
+                ("email", Some("a@b".into())),
+            ]
+        };
+        let new = with_settings(OLD, Some("git"), me()).unwrap();
+        assert_eq!(
+            new,
+            format!("{OLD}\n[git]\nname = \"Me\"\nemail = \"a@b\"\n")
+        );
+        let nobody = [("name", None), ("email", None)];
+        let gone = with_settings(&new, Some("git"), nobody).unwrap();
+        assert_eq!(gone, OLD);
+        assert_eq!(
+            with_settings(OLD, Some("git"), [("name", None)]).unwrap(),
+            OLD
+        );
+        // What else is in the table stays.
+        let hours = [("poll_interval_secs", Some(Value::from(3600)))];
+        let checks = with_settings(OLD, Some("image_tags"), hours).unwrap();
+        assert_eq!(checks, format!("{OLD}poll_interval_secs = 3600\n"));
+        assert!(with_settings("git = 1\n", Some("git"), me()).is_err());
+
+        let hash = |new: &str| [("auth_password_hash", Some(Value::from(new)))];
+        let noted = "auth_password_hash = \"a\" # old\n[x]\n";
+        let new = with_settings(noted, None, hash("b")).unwrap();
+        assert_eq!(new, noted.replace("\"a\"", "\"b\""));
+        let first = with_settings("[x]\n", None, hash("b")).unwrap();
+        assert_eq!(first, "auth_password_hash = \"b\"\n[x]\n");
     }
 
     #[test]

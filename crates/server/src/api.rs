@@ -1,6 +1,6 @@
 //! The routes under `/api`. The interface answers all others.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use axum::routing::{delete, get, post, put};
 use tokio_util::sync::CancellationToken;
 use tower_http::trace::TraceLayer;
 
+use crate::activity;
 use crate::alerts;
 use crate::auth::{Attempts, Sessions, is_password};
 use crate::backups;
@@ -21,8 +22,11 @@ use crate::commits;
 use crate::error::ApiError;
 use crate::events::events;
 use crate::folders;
+use crate::looks;
 use crate::machines;
+use crate::renew;
 use crate::repos::Repos;
+use crate::settings::{self, Current};
 use crate::ssh;
 use crate::supplies;
 use crate::switch;
@@ -47,8 +51,7 @@ pub struct App {
     pub(crate) repos: Repos,
     pub(crate) shutdown: CancellationToken,
     attempts: Attempts,
-    password_hash: String,
-    cookie_secure: bool,
+    pub(crate) settings: Current,
 }
 
 impl App {
@@ -56,12 +59,11 @@ impl App {
     pub fn new(config: &Config, machines: Machines, shutdown: CancellationToken) -> Self {
         Self {
             machines,
-            repos: Repos::new(&config.path),
+            repos: Repos::new(&config.path, config.git.author()),
             sessions: Sessions::new(Duration::from_secs(config.session_idle_timeout_secs)),
             shutdown,
             attempts: Attempts::default(),
-            password_hash: config.auth_password_hash.clone(),
-            cookie_secure: config.cookie_secure,
+            settings: Current::new(config),
         }
     }
 
@@ -69,8 +71,31 @@ impl App {
         self.machines.stop().await;
     }
 
+    /// Fails if it isn't the password, or if there were too many wrong ones from there.
+    pub(crate) async fn has_password(
+        &self,
+        from: IpAddr,
+        password: String,
+    ) -> Result<(), ApiError> {
+        self.attempts
+            .begin(from)
+            .map_err(ApiError::too_many_attempts)?;
+        let hash = self.settings.password_hash();
+        let right = tokio::task::spawn_blocking(move || is_password(&hash, &password));
+        let right = right
+            .await
+            .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
+        if !right {
+            tracing::warn!(%from, "wrong password");
+            let message = "that isn't the password";
+            return Err(ApiError::new(ErrorCode::WrongPassword, message));
+        }
+        self.attempts.succeeded(from);
+        Ok(())
+    }
+
     fn cookie(&self, secret: &str, max_age: u32) -> String {
-        let secure = if self.cookie_secure { "; Secure" } else { "" };
+        let secure = if self.settings.secure { "; Secure" } else { "" };
         format!("{COOKIE}={secret}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}")
     }
 }
@@ -82,6 +107,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/events", get(events))
         .route("/api/session", get(session).delete(logout))
         .route("/api/actions", post(act_on_all))
+        .route("/api/settings", get(settings::read))
+        .route("/api/settings/password", put(settings::set_password))
+        .route("/api/settings/checks", put(settings::set_checks))
+        .route("/api/settings/author", put(settings::set_author))
+        .route("/api/updates/renew", post(renew::renew))
         .route("/api/ssh/test", post(ssh::test))
         .route("/api/ssh/key", post(ssh::key).put(ssh::trust))
         .route("/api/machines", post(machines::add))
@@ -138,6 +168,19 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/api/machines/{machine}/alerts/test", post(alerts::test))
         .route("/api/machines/{machine}/timers", get(timers::read))
+        .route("/api/machines/{machine}/activity", get(activity::read))
+        .route(
+            "/api/machines/{machine}/units/{file}/look",
+            get(looks::look),
+        )
+        .route(
+            "/api/machines/{machine}/units/{file}/generated",
+            get(looks::generated),
+        )
+        .route(
+            "/api/machines/{machine}/units/{file}/boot",
+            post(looks::at_boot),
+        )
         .route(
             "/api/machines/{machine}/syncs",
             get(syncs::read).post(syncs::add),
@@ -229,7 +272,7 @@ pub fn router(app: Arc<App>) -> Router {
 #[from_request(via(axum::Json), rejection(ApiError))]
 pub(crate) struct Json<T>(pub(crate) T);
 
-fn secret(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn secret(headers: &HeaderMap) -> Option<&str> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -271,21 +314,7 @@ async fn login(
     Json(Login { password }): Json<Login>,
 ) -> Result<impl IntoResponse, ApiError> {
     let from = from.ip();
-    app.attempts
-        .begin(from)
-        .map_err(ApiError::too_many_attempts)?;
-    let hash = app.password_hash.clone();
-    let right = tokio::task::spawn_blocking(move || is_password(&hash, &password))
-        .await
-        .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
-    if !right {
-        tracing::warn!(%from, "wrong password");
-        return Err(ApiError::new(
-            ErrorCode::WrongPassword,
-            "that isn't the password",
-        ));
-    }
-    app.attempts.succeeded(from);
+    app.has_password(from, password).await?;
     if let Some(old) = secret(&headers) {
         app.sessions.end(old);
     }
